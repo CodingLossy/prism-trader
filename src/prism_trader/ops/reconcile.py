@@ -113,13 +113,14 @@ def reconcile(
 
     params = BacktestParams(
         pool=pool.name, start=start, strategy=reg["strategy"], strategy_params=test["params"],
+        adjust=reg.get("adjust", "forward"),
         starting_cash={k: int(v) for k, v in config.starting_cash.items()},
         fee_rate={k: str(v) for k, v in config.fee_rate.items()},
         enter_on_start=True,
     )
     result = run_backtest(store, pool, params)
     end = date.fromisoformat(result.last_bar)
-    data = store.load(pool.symbols)
+    data = store.load(pool.symbols, adjust=reg.get("adjust", "forward"))
     last_close = max(df.index.max() for df in data.values() if not df.empty)
     bt = _backtest_fills(result.fills, last_close)
     paper = _paper_fills(audit, hypothesis_id)

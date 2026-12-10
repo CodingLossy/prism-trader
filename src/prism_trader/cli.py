@@ -22,26 +22,75 @@ def _date(text: str) -> date:
     return date.fromisoformat(text)
 
 
-def cmd_fetch(args: argparse.Namespace) -> int:
+def _make_source(name: str):
+    if name == "tencent":
+        from prism_trader.data.tencent_source import TencentSource
+
+        return TencentSource()
     from prism_trader.data.longbridge_source import LongbridgeSource
+
+    return LongbridgeSource()
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    pool = load_pool(args.pool, args.pools_file)
+    end = args.end or date.today()
+    source = _make_source(args.source)
+    if args.source == "tencent":
+        print("使用腾讯备用数据源写入主数据（回测和模拟盘会用到）。长桥恢复后重新 fetch 即可换回。\n"
+              "腾讯不提供每手股数，沿用库里已有的值。")
+    else:
+        print(f"查询 {len(pool.symbols)} 只股票的每手股数 ...")
+    lots = source.lot_sizes(pool.symbols)
+
+    # 默认两份都拉：不复权 + 前复权，再在本地算等比前复权（港股分红的正确处理）
+    adjusts = ["none", "forward"] if args.adjust == "all" else [args.adjust]
+    with BarStore(args.db) as store:
+        if lots:
+            store.save_lot_sizes(lots)
+        for adjust in adjusts:
+            bars = {}
+            for i, symbol in enumerate(pool.symbols, 1):
+                print(f"[{i}/{len(pool.symbols)}] 拉取 {symbol} {args.start} ~ {end} ({adjust}) ...")
+                bars[symbol] = source.daily_bars(symbol, args.start, end, adjust)
+            result = store.ingest(bars, source=args.source, adjust=adjust, note=f"pool={pool.name}")
+            print(f"\n[{adjust}] ", end="")
+            _print_ingest(result)
+        if args.adjust == "all":
+            from prism_trader.data.adjust import derive_ratio
+
+            result = derive_ratio(store, pool.symbols, note=f"pool={pool.name}")
+            print("\n[ratio 等比前复权] ", end="")
+            _print_ingest(result)
+    return 0
+
+
+def cmd_xcheck(args: argparse.Namespace) -> int:
+    from datetime import timedelta
+
+    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_report
 
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
-    source = LongbridgeSource()
-
-    print(f"查询 {len(pool.symbols)} 只股票的每手股数 ...")
-    lots = source.lot_sizes(pool.symbols)
-
-    bars = {}
-    for i, symbol in enumerate(pool.symbols, 1):
-        print(f"[{i}/{len(pool.symbols)}] 拉取 {symbol} {args.start} ~ {end} ({args.adjust}) ...")
-        bars[symbol] = source.daily_bars(symbol, args.start, end, args.adjust)
-
+    full = args.recent is None
+    start = args.start if full else end - timedelta(days=args.recent)
+    errors: dict[str, str] = {}
     with BarStore(args.db) as store:
-        store.save_lot_sizes(lots)
-        result = store.ingest(bars, source="longbridge", adjust=args.adjust,
-                              note=f"pool={pool.name}")
-    _print_ingest(result)
+        if not args.skip_fetch:
+            from prism_trader.data.tencent_source import TencentSource
+
+            errors = fetch_reference(store, TencentSource(), pool.symbols, start, end,
+                                     adjusts=("none", "forward") if full else ("none",),
+                                     note=f"xcheck pool={pool.name}", progress=print)
+        report = run_xcheck(store, pool.symbols, start=start, end=end, with_returns=full,
+                            run_at=pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M 北京时间"),
+                            fetch_errors=errors)
+    print()
+    print(report.text())
+    path = save_report(report, Path("results/xcheck"), date.today())
+    print(f"\n报告已保存到 {path}")
+    if not full:
+        print("（--recent 只比对不复权价格；比对分红和拆股要用全部历史，去掉 --recent）")
     return 0
 
 
@@ -51,9 +100,12 @@ def cmd_demo_data(args: argparse.Namespace) -> int:
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
     bars = {s: demo_daily_bars(s, args.start, end) for s in pool.symbols}
+    # 演示数据没有分红，三种复权口径完全相同
+    adjusts = ["none", "forward", "ratio"] if args.adjust == "all" else [args.adjust]
     with BarStore(args.db) as store:
         store.save_lot_sizes({s: pool.lot_size(s) for s in pool.symbols})
-        result = store.ingest(bars, source="demo", adjust=args.adjust, note="合成演示数据")
+        for adjust in adjusts:
+            result = store.ingest(bars, source="demo", adjust=adjust, note="合成演示数据")
     print("⚠ 写入的是随机生成的假行情，只用于跑通流程")
     _print_ingest(result)
     return 0
@@ -74,6 +126,10 @@ def cmd_coverage(args: argparse.Namespace) -> int:
             print("本地库是空的。先运行 `prism-trader fetch` 或 `prism-trader demo-data`。")
             return 0
         print(cov.to_string(index=False))
+        ref = store.coverage(reference=True)
+        if not ref.empty:
+            print("\n核对数据（腾讯，只用于 xcheck，不参与回测）:")
+            print(ref.to_string(index=False))
         if args.issues:
             issues = store.issues()
             print(f"\n数据问题 {len(issues)} 条:")
@@ -398,7 +454,7 @@ def cmd_paper_check_longbridge(args: argparse.Namespace) -> int:
 
 
 def cmd_daily(args: argparse.Namespace) -> int:
-    from prism_trader.ops.daily import longbridge_fetcher, run_daily
+    from prism_trader.ops.daily import longbridge_fetcher, run_daily, tencent_fetcher
 
     report = run_daily(
         db_path=args.db,
@@ -409,6 +465,8 @@ def cmd_daily(args: argparse.Namespace) -> int:
         extra_pools=tuple(args.pool),
         hypotheses=args.hypo or None,
         fetcher=None if args.skip_fetch else longbridge_fetcher,
+        fallback_fetcher=None if args.skip_fetch or args.no_fallback else tencent_fetcher,
+        xcheck_days=0 if args.skip_fetch else args.xcheck_days,
     )
     print(report.text())
     print("\n日报已保存到 results/daily/")
@@ -444,19 +502,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pools-file", type=Path, default=DEFAULT_POOLS_FILE)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def pool_args(p: argparse.ArgumentParser, need_start: bool) -> None:
+    def pool_args(p: argparse.ArgumentParser, need_start: bool, adjusts=("ratio", "forward", "none"),
+                  default_adjust: str = "ratio") -> None:
         p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
         p.add_argument("--start", type=_date, required=need_start, help="开始日期 YYYY-MM-DD")
         p.add_argument("--end", type=_date, help="结束日期，默认今天")
-        p.add_argument("--adjust", choices=["forward", "none"], default="forward",
-                       help="forward=前复权（默认）, none=不复权")
+        p.add_argument("--adjust", choices=list(adjusts), default=default_adjust,
+                       help=f"复权方式（默认 {default_adjust}）：ratio=等比前复权（推荐）, forward=长桥前复权, "
+                            "none=不复权, all=拉 none 和 forward 并计算 ratio")
 
-    p = sub.add_parser("fetch", help="从长桥拉取日线存入本地库")
-    pool_args(p, need_start=True)
+    p = sub.add_parser("fetch", help="拉取日线存入本地库（默认长桥）")
+    pool_args(p, need_start=True, adjusts=("all", "forward", "none"), default_adjust="all")
+    p.add_argument("--source", choices=["longbridge", "tencent"], default="longbridge",
+                   help="数据源：longbridge（默认）/ tencent（备用，长桥不可用时）")
     p.set_defaults(func=cmd_fetch)
 
+    p = sub.add_parser("xcheck", help="用腾讯数据交叉核对长桥数据（核对数据单独存放，不影响回测）")
+    p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
+    p.add_argument("--start", type=_date, default=date(2016, 1, 1), help="开始日期，默认 2016-01-01")
+    p.add_argument("--end", type=_date, help="结束日期，默认今天")
+    p.add_argument("--recent", type=int, metavar="天数",
+                   help="只核对最近 N 天的不复权价格（快；不检查分红拆股）")
+    p.add_argument("--skip-fetch", action="store_true", help="不联网，只比较库里已有的核对数据")
+    p.set_defaults(func=cmd_xcheck)
+
     p = sub.add_parser("demo-data", help="生成合成演示数据（不需要长桥账户）")
-    pool_args(p, need_start=True)
+    pool_args(p, need_start=True, adjusts=("all", "forward", "ratio", "none"), default_adjust="all")
     p.set_defaults(func=cmd_demo_data)
 
     p = sub.add_parser("coverage", help="查看本地库的数据覆盖范围")
@@ -551,6 +622,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="除假设股票池外，额外更新数据的股票池（可重复）")
     p.add_argument("--hypo", action="append", help="只跑这些假设（默认所有通过检验的）")
     p.add_argument("--skip-fetch", action="store_true", help="不拉数据，只用本地已有数据")
+    p.add_argument("--no-fallback", action="store_true", help="长桥失败时不改用腾讯备用数据")
+    p.add_argument("--xcheck-days", type=int, default=30,
+                   help="用腾讯核对最近多少天的不复权价格（0 = 不核对，默认 30）")
     p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
     p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
     p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))

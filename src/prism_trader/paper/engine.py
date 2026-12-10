@@ -30,7 +30,7 @@ from prism_trader.paper.risk import (
     load_risk_config,
 )
 from prism_trader.pools import DEFAULT_POOLS_FILE, load_pool
-from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, check_pool
+from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, check_pool, registered_adjust
 
 
 @dataclass
@@ -71,13 +71,13 @@ def _ma_cross_state(close: pd.Series, fast: int, slow: int) -> dict[str, Any] | 
     }
 
 
-def next_open_lookup(store: BarStore) -> NextOpenLookup:
+def next_open_lookup(store: BarStore, adjust: str = "forward") -> NextOpenLookup:
     """返回一个函数：给定股票和订单所在交易日，找该日之后第一个交易日的开盘价。"""
     cache: dict[str, pd.DataFrame] = {}
 
     def lookup(symbol: str, trade_date: str):
         if symbol not in cache:
-            cache[symbol] = store.load([symbol], adjust="forward")[symbol]
+            cache[symbol] = store.load([symbol], adjust=adjust)[symbol]
         df = cache[symbol]
         if df.empty:
             return None
@@ -118,7 +118,8 @@ def plan_orders(
     params = spec.resolve(raw_params)
     # 股票池必须和登记时一致，否则这不是检验过的策略，拒绝下单
     pool = check_pool(hypothesis_id, reg["pool"], ledger, pools_file)
-    bars = store.load(pool.symbols, adjust="forward")
+    adjust = registered_adjust(hypothesis_id, ledger)  # 和检验时用同一种复权数据
+    bars = store.load(pool.symbols, adjust=adjust)
     db_lots = store.lot_sizes(pool.symbols)
     now = now_utc or pd.Timestamp.now(tz="UTC")
 
@@ -256,7 +257,7 @@ def execute_plan(
     """
     fills: list[dict[str, Any]] = []
     if execute:
-        fills = broker.settle(next_open_lookup(store))
+        fills = broker.settle(next_open_lookup(store, registered_adjust(hypothesis_id, ledger)))
         for f in fills:
             risk_guard.audit.append("order_filled" if f["quantity"] > 0 else "order_cancelled",
                                     broker=broker.mode_label, **f)
