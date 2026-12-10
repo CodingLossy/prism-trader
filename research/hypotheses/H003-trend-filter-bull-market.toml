@@ -1,0 +1,25 @@
+id = "H003"
+title = "趋势过滤在 2019-2021 上涨市里至少保住买入持有 75% 收益且不扩大回撤"
+statement = """
+补上 H002 的短板：检验收盘价/N 日均线趋势过滤在 2019-2021 这段以单边上涨为主的行情里，
+是否会因为反复震荡洗盘而大幅跑输买入持有。
+要求美股和港股宽基 ETF 的总收益都不低于买入持有的 75%，且最大回撤比买入持有改善至少 3 个百分点。
+"""
+strategy = "ma_cross"
+pool = "index"
+
+prior_exposure = "此前在 H002 中已看过 2016-2021 作为训练段的整体夏普，但未单独检验过 2019-2021 的收益留存比例。"
+
+selection_metric = "sharpe"
+[param_grid]
+fast_period = [1]
+slow_period = [100, 150, 200]
+
+[split]
+train = ["2016-01-01", "2018-12-31"]
+test = ["2019-01-01", "2021-12-31"]
+
+[criteria]
+min_return_ratio = 0.75
+min_drawdown_improvement = 0.03
+min_trades = 2

@@ -49,6 +49,7 @@
           <li><a href="#sec-ledger" class="nav-link" data-target="sec-ledger">假设台账</a></li>
           <li><a href="#sec-watchlist" class="nav-link" data-target="sec-watchlist">自选行情</a></li>
           <li><a href="#sec-runs" class="nav-link" data-target="sec-runs">回测记录</a></li>
+          <li><a href="#sec-paper" class="nav-link" data-target="sec-paper">模拟盘风控</a></li>
           <li><a href="#sec-data" class="nav-link" data-target="sec-data">数据质量</a></li>
         </ul>
       </nav>
@@ -193,7 +194,44 @@
           </div>
         </section>
 
-        <!-- 7. 数据质量 -->
+        <!-- 7. 模拟盘与风控（只读监控） -->
+        <section class="panel glass-card" id="sec-paper" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-paper">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Paper &amp; Risk</h2>
+              <span class="section-sub">全局熔断开关 · 模拟盘持仓 · 硬风控审计记录（只读）</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-paper">
+            <div class="kpi-strip" id="paper-kpis"></div>
+            <div class="flows-grid">
+              <div class="sub-glass">
+                <div class="sub-header"><h3 class="sub-title">本地模拟盘持仓</h3></div>
+                <div class="table-scroll-wrap">
+                  <table class="data-table compact">
+                    <thead><tr><th class="col-left">代码</th><th class="col-num">股数</th><th class="col-num">成本</th><th class="col-num">市值</th></tr></thead>
+                    <tbody id="paper-positions-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="sub-glass">
+                <div class="sub-header"><h3 class="sub-title">硬风控阈值（config/risk.toml）</h3></div>
+                <div class="limits-list" id="paper-limits-list"></div>
+              </div>
+            </div>
+            <div class="sub-glass issues-box">
+              <div class="sub-header"><h3 class="sub-title">最近风控与模拟盘审计日志</h3><span class="edition-badge" id="paper-audit-badge"></span></div>
+              <div class="issue-list" id="paper-audit-list"></div>
+            </div>
+            <div class="meta-footnote">
+              <span>看板严格只读，不触发下单或切换熔断；请在命令行使用 prism-trader paper plan/run/halt/resume 操作</span>
+              <span id="paper-source-note"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. 数据质量 -->
         <section class="panel glass-card" id="sec-data" data-collapsible>
           <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-data">
             <div class="panel-title-group">

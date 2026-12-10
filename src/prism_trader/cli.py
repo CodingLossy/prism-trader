@@ -219,6 +219,151 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_paper_broker(broker_name: str, paper_dir: Path, risk_config):
+    from prism_trader.paper.broker import LocalPaperBroker, LongbridgePaperBroker
+
+    if broker_name == "local":
+        return LocalPaperBroker(paper_dir / "local_account.json", risk_config)
+    if broker_name == "longbridge":
+        return LongbridgePaperBroker(paper_dir / "longbridge_peaks.json")
+    raise ValueError(f"不支持的模拟盘通道: {broker_name}")
+
+
+def _print_plan(plan) -> None:
+    ks = plan.kill_switch
+    ks_label = f"已熔断（{ks['mode']}：{ks['reason']}）" if ks["active"] else "正常"
+    print(f"假设: {plan.hypothesis_id} | 策略: {plan.strategy} | 股票池: {plan.pool} | 通道: {plan.broker}")
+    print(f"全局熔断状态: {ks_label}")
+    for m in ("US", "HK"):
+        cur = "USD" if m == "US" else "HKD"
+        print(
+            f"  [{m}] 现金 {plan.account.cash[m]:,.2f} {cur} | "
+            f"总权益 {plan.account.equity[m]:,.2f} {cur} | 回撤 {plan.account.drawdown[m]:.1%}"
+        )
+    print(f"\n最新信号 ({len(plan.signals)} 只):")
+    for s in plan.signals:
+        print(f"  {s['symbol']:<8} {s['state']}  收盘 {s['last_close']:.2f} ({s['last_date']})  慢线 {s['slow_ma']:.2f}")
+    if not plan.orders:
+        print("\n当前持仓与目标一致，无需下单。")
+        return
+    print(f"\n调仓计划 ({len(plan.orders)} 笔):")
+    for item in plan.orders:
+        o = item.intent
+        verdict = "通过" if item.decision.approved else "拒绝"
+        print(
+            f"  [{verdict}] {o.side:<4} {o.symbol:<8} {o.quantity} 股 @ {o.ref_price:.2f} "
+            f"({o.notional:,.2f} {o.currency}) | {o.reason}"
+        )
+        for reason in item.decision.failed_reasons:
+            print(f"         ✗ {reason}")
+    if plan.executed:
+        print(f"\n已提交 {len(plan.receipts)} 笔模拟订单:")
+        for r in plan.receipts:
+            print(f"  {r.order_id}  {r.side} {r.symbol} {r.quantity} @ {r.price:.2f}  状态 {r.status}  费用 {r.fee:.2f}")
+    else:
+        print("\n当前为预演模式（未下单）。确认无误后可加 --execute 执行。")
+
+
+def cmd_paper_status(args: argparse.Namespace) -> int:
+    from prism_trader.paper.broker import LongbridgePaperBroker
+    from prism_trader.paper.engine import load_paper_status
+    from prism_trader.paper.risk import load_risk_config
+
+    if args.broker == "longbridge":
+        cfg = load_risk_config(args.risk_file)
+        try:
+            broker = _build_paper_broker("longbridge", args.paper_dir, cfg)
+            snap = broker.snapshot({})
+        except Exception as exc:  # noqa: BLE001
+            print(f"连接长桥模拟盘失败:\n{LongbridgePaperBroker.diagnose_error(exc)}")
+            return 1
+        print("长桥模拟盘连接正常（enable_papertrading=True）:")
+        for m in ("US", "HK"):
+            cur = "USD" if m == "US" else "HKD"
+            print(f"  [{m}] 现金 {snap.cash[m]:,.2f} {cur} | 净资产 {snap.equity[m]:,.2f} {cur}")
+        print(f"  持仓数: {len(snap.positions)}")
+        for p in snap.positions.values():
+            print(f"    {p.symbol:<8} {p.quantity} 股  成本 {p.avg_cost:.2f} {p.currency}")
+        return 0
+
+    status = load_paper_status(paper_dir=args.paper_dir, risk_file=args.risk_file)
+    ks = status["kill_switch"]
+    print("全局熔断开关:", f"已激活 ({ks['mode']}) — {ks['reason']}" if ks["active"] else "正常（未触发）")
+    acc = status["local_account"]
+    for m in ("US", "HK"):
+        cur = "USD" if m == "US" else "HKD"
+        print(f"  [{m}] 现金 {acc['cash'][m]:,.2f} {cur} | 权益 {acc['equity'][m]:,.2f} {cur} | 回撤 {acc['drawdown'][m]:.1%}")
+    if acc["positions"]:
+        print("当前持仓:")
+        for p in acc["positions"]:
+            print(f"  {p['symbol']:<8} {p['quantity']} 股  均价 {p['avg_cost']:.2f} {p['currency']}")
+    else:
+        print("当前持仓: 空仓")
+    print(f"审计日志记录数（最近）: {len(status['recent_audit'])}")
+    return 0
+
+
+def cmd_paper_run(args: argparse.Namespace) -> int:
+    from prism_trader.paper.broker import LongbridgePaperBroker
+    from prism_trader.paper.engine import execute_plan
+    from prism_trader.paper.risk import AuditLog, KillSwitch, RiskGuard, load_risk_config
+    from prism_trader.research.hypothesis import Ledger
+
+    cfg = load_risk_config(args.risk_file)
+    audit = AuditLog(args.paper_dir / "audit.jsonl")
+    ks = KillSwitch(args.paper_dir / "kill_switch.json", audit=audit)
+    ledger = Ledger(args.ledger)
+    guard = RiskGuard(cfg, ks, audit, ledger)
+    try:
+        broker = _build_paper_broker(args.broker, args.paper_dir, cfg)
+        with BarStore(args.db) as store:
+            plan = execute_plan(
+                args.hypo,
+                store=store,
+                ledger=ledger,
+                broker=broker,
+                risk_guard=guard,
+                pools_file=args.pools_file,
+                execute=getattr(args, "execute", False),
+            )
+    except Exception as exc:  # noqa: BLE001
+        if args.broker == "longbridge":
+            print(f"长桥模拟盘执行失败:\n{LongbridgePaperBroker.diagnose_error(exc)}")
+            return 1
+        raise
+    _print_plan(plan)
+    return 0
+
+
+def cmd_paper_halt(args: argparse.Namespace) -> int:
+    from prism_trader.paper.risk import AuditLog, KillSwitch
+
+    audit = AuditLog(args.paper_dir / "audit.jsonl")
+    ks = KillSwitch(args.paper_dir / "kill_switch.json", audit=audit)
+    mode = "close_only" if args.close_only else "halt"
+    state = ks.trip(args.reason, mode=mode, actor="cli")
+    print(f"全局熔断已激活（模式: {state['mode']}）| 原因: {state['reason']} | 时间: {state['tripped_at']}")
+    return 0
+
+
+def cmd_paper_resume(args: argparse.Namespace) -> int:
+    from prism_trader.paper.risk import AuditLog, KillSwitch
+
+    if not args.confirm:
+        print("解除全局熔断必须显式传入 --confirm 参数，避免误操作恢复下单。")
+        return 1
+    audit = AuditLog(args.paper_dir / "audit.jsonl")
+    ks = KillSwitch(args.paper_dir / "kill_switch.json", audit=audit)
+    state = ks.resume(actor="cli", note=args.note)
+    print(f"全局熔断已解除（状态: {state['mode']}）| 时间: {state['updated_at']}")
+    return 0
+
+
+def cmd_paper_check_longbridge(args: argparse.Namespace) -> int:
+    args.broker = "longbridge"
+    return cmd_paper_status(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -281,6 +426,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
     p.add_argument("--open", action="store_true", help="启动后自动打开系统浏览器")
     p.set_defaults(func=cmd_dashboard)
+
+    pp = sub.add_parser("paper", help="模拟盘调仓、硬风控检查与全局熔断开关")
+    pp.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"), help="风控配置文件")
+    pp.add_argument("--paper-dir", type=Path, default=Path("data/paper"), help="模拟盘状态与审计日志目录")
+    pp.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"), help="假设台账文件")
+    psub = pp.add_subparsers(dest="paper_command", required=True)
+
+    q = psub.add_parser("status", help="查看熔断开关、模拟盘现金/持仓与风控审计状态")
+    q.add_argument("--broker", choices=["local", "longbridge"], default="local")
+    q.set_defaults(func=cmd_paper_status)
+
+    q = psub.add_parser("plan", help="按最新收盘计算目标仓位并过风控（仅预演，不下单）")
+    q.add_argument("--hypo", required=True, help="通过样本外检验的假设编号，例如 H002")
+    q.add_argument("--broker", choices=["local", "longbridge"], default="local")
+    q.set_defaults(func=cmd_paper_run, execute=False)
+
+    q = psub.add_parser("run", help="运行模拟盘调仓（默认预演，加 --execute 才实际提交）")
+    q.add_argument("--hypo", required=True, help="通过样本外检验的假设编号，例如 H002")
+    q.add_argument("--broker", choices=["local", "longbridge"], default="local")
+    q.add_argument("--execute", action="store_true", help="实际提交风控通过的模拟订单")
+    q.set_defaults(func=cmd_paper_run)
+
+    q = psub.add_parser("halt", help="立即触发全局熔断开关，阻止模拟盘下单")
+    q.add_argument("--reason", required=True, help="触发熔断的原因（写入审计日志）")
+    q.add_argument("--close-only", action="store_true", help="仅禁止新开仓买入，允许卖出平仓")
+    q.set_defaults(func=cmd_paper_halt)
+
+    q = psub.add_parser("resume", help="解除全局熔断开关（需显式 --confirm）")
+    q.add_argument("--confirm", action="store_true", help="显式确认解除熔断")
+    q.add_argument("--note", default="", help="解除备注")
+    q.set_defaults(func=cmd_paper_resume)
+
+    q = psub.add_parser("check-longbridge", help="只读检测长桥模拟盘凭证（强制 enable_papertrading=True）")
+    q.set_defaults(func=cmd_paper_check_longbridge)
     return parser
 
 

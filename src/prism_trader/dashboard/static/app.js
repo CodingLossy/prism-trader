@@ -470,6 +470,99 @@ function renderRuns(runs) {
     : `<tr><td colspan="6">${emptyState("还没有回测记录。运行 prism-trader backtest 后会出现在这里。")}</td></tr>`;
 }
 
+/* ------------------------------------------------------------ 模拟盘与风控（只读） */
+
+function renderPaper(paper) {
+  if (!paper) return;
+  const ks = paper.kill_switch;
+  const acc = paper.local_account;
+  const lim = paper.limits;
+  const ksLabel = !ks.active ? "正常（未触发）" : ks.mode === "close_only" ? "仅允许平仓" : "已熔断停机";
+  const ksTone = !ks.active ? "tone-up" : "tone-down";
+  const ksSub = ks.active ? ks.reason : "可通过 paper halt 手动熔断";
+
+  document.getElementById("paper-kpis").innerHTML = `
+    <div class="kpi-tile">
+      <div class="kpi-label">全局熔断开关</div>
+      <div class="kpi-value ${ksTone}">${esc(ksLabel)}</div>
+      <div class="kpi-sub">${esc(ksSub)}</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-label">模拟盘美股权益</div>
+      <div class="kpi-value">$${Number(acc.equity.US).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
+      <div class="kpi-sub">现金 $${Number(acc.cash.US).toLocaleString("en-US", { maximumFractionDigits: 0 })} · 回撤 ${fmtPct(acc.drawdown.US, 1)}</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-label">模拟盘港股权益</div>
+      <div class="kpi-value">HK$${Number(acc.equity.HK).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
+      <div class="kpi-sub">现金 HK$${Number(acc.cash.HK).toLocaleString("en-US", { maximumFractionDigits: 0 })} · 回撤 ${fmtPct(acc.drawdown.HK, 1)}</div>
+    </div>
+    <div class="kpi-tile">
+      <div class="kpi-label">回撤自动熔断线</div>
+      <div class="kpi-value">${fmtPct(lim.max_drawdown_halt, 0)}</div>
+      <div class="kpi-sub">触发后切换为 ${esc(lim.auto_halt_mode)}</div>
+    </div>`;
+
+  const posTbody = document.getElementById("paper-positions-tbody");
+  posTbody.innerHTML = acc.positions.length
+    ? acc.positions
+        .map(
+          (p) => `<tr>
+            <td class="col-left">${esc(p.symbol)}</td>
+            <td class="col-num">${p.quantity}</td>
+            <td class="col-num">${fmtPrice(p.avg_cost, p.currency)}</td>
+            <td class="col-num">${fmtPrice(p.market_value, p.currency)}</td>
+          </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="4">${emptyState("当前空仓。运行 prism-trader paper plan --hypo H002 预演调仓。")}</td></tr>`;
+
+  document.getElementById("paper-limits-list").innerHTML = [
+    ["仅允许通过检验的假设", lim.require_passed_hypothesis ? "开启" : "关闭"],
+    ["行情最大滞后天数", `${lim.max_data_age_days} 天`],
+    ["单标的最大权重", `${Math.round(Number(lim.max_position_weight) * 100)}%`],
+    ["单笔金额上限", `US $${Number(lim.max_order_notional.US).toLocaleString()} / HK HK$${Number(lim.max_order_notional.HK).toLocaleString()}`],
+    ["单日笔数上限", `${lim.max_daily_orders} 笔`],
+    ["单日金额上限", `US $${Number(lim.max_daily_notional.US).toLocaleString()} / HK HK$${Number(lim.max_daily_notional.HK).toLocaleString()}`],
+  ]
+    .map(([k, v]) => `<div class="limit-row"><span class="limit-k">${esc(k)}</span><span class="limit-v">${esc(v)}</span></div>`)
+    .join("");
+
+  const audits = paper.recent_audit || [];
+  document.getElementById("paper-audit-badge").textContent = `最近 ${audits.length} 条`;
+  const evtLabel = {
+    dry_run: "预演",
+    order_submitted: "已提交",
+    order_rejected: "风控拒绝",
+    kill_switch_trip: "触发熔断",
+    kill_switch_resume: "解除熔断",
+  };
+  document.getElementById("paper-audit-list").innerHTML = audits.length
+    ? audits
+        .map((a) => {
+          const isBad = a.event === "order_rejected" || a.event === "kill_switch_trip";
+          const summary =
+            a.event === "dry_run"
+              ? `${a.hypothesis_id} (${a.broker}) 计划 ${a.proposed} 笔 · 通过 ${a.approved} / 拒绝 ${a.rejected}`
+              : a.event === "order_submitted"
+              ? `${a.side} ${a.symbol} ${a.quantity} 股 @ ${a.ref_price} (${a.order_id})`
+              : a.event === "order_rejected"
+              ? `${a.side} ${a.symbol} ${a.quantity} 股 — ${(a.reasons || []).join("；")}`
+              : a.event === "kill_switch_trip"
+              ? `模式 ${a.mode} — ${a.reason}`
+              : `已解除熔断（原模式 ${a.prev_mode || "normal"}）`;
+          return `<div class="issue-row ${isBad ? "is-rejected" : ""}">
+            <span class="stock-code">${esc(evtLabel[a.event] || a.event)}</span>
+            <span>${esc((a.at || "").slice(0, 16).replace("T", " "))}</span>
+            <span>${esc(summary)}</span>
+          </div>`;
+        })
+        .join("")
+    : emptyState("暂无模拟盘或风控审计记录。运行 prism-trader paper plan --hypo H002 后会追加记录。");
+
+  document.getElementById("paper-source-note").textContent = `来源：${paper.sources.risk_config} 与 ${paper.sources.state_dir}`;
+}
+
 /* ------------------------------------------------------------ 数据质量 */
 
 function renderDataQuality(dq) {
@@ -523,6 +616,7 @@ function renderAll(data) {
   renderLedger(data.ledger);
   renderWatchlist(data.watchlist);
   renderRuns(data.runs);
+  renderPaper(data.paper);
   renderDataQuality(data.data_quality);
 }
 

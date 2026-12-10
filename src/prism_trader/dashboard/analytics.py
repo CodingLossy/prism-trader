@@ -27,6 +27,8 @@ from prism_trader.backtest.runner import BacktestParams, run_backtest
 from prism_trader.backtest.strategies import get_strategy
 from prism_trader.data.store import BarStore
 from prism_trader.markets import MARKETS, split_symbol
+from prism_trader.paper.engine import load_paper_status
+from prism_trader.paper.risk import DEFAULT_RISK_FILE
 from prism_trader.pools import DEFAULT_POOLS_FILE, Pool, load_pool
 from prism_trader.research.hypothesis import LEDGER_FILE, Ledger
 from prism_trader.research.hypothesis import summary as ledger_summary
@@ -400,10 +402,17 @@ def load_dashboard_snapshot(
     pool_name: str = "default",
     ledger_path: Path = LEDGER_FILE,
     runs_path: Path = RUNS_FILE,
+    paper_dir: Path | None = None,
+    risk_file: Path = DEFAULT_RISK_FILE,
 ) -> dict[str, Any]:
     pool = load_pool(pool_name, pools_file)
     ledger = Ledger(ledger_path)
     now = pd.Timestamp.now(tz="UTC")
+    resolved_paper_dir = (
+        paper_dir
+        if paper_dir is not None
+        else (Path(db_path).parent / "paper" if str(db_path) != ":memory:" else Path("data/paper"))
+    )
 
     with BarStore(db_path) as store:
         bars = store.load(pool.symbols, adjust="forward")
@@ -416,6 +425,9 @@ def load_dashboard_snapshot(
         signals = _signals(passed, store, pools_file)
         performance = _performance(passed, store, pools_file)
         quality = _data_quality(store, pool)
+
+    latest_prices = {q["symbol"]: q["last_close"] for q in quotes if q["last_close"] is not None}
+    paper = load_paper_status(paper_dir=resolved_paper_dir, risk_file=risk_file, latest_prices=latest_prices)
 
     return {
         "meta": {
@@ -434,4 +446,5 @@ def load_dashboard_snapshot(
         "watchlist": quotes,
         "runs": _recent_runs(runs_path),
         "data_quality": quality,
+        "paper": paper,
     }

@@ -3,7 +3,7 @@
 美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
 数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
 
-> 当前完成到第二阶段：**数据层、示例回测、假设登记与样本外检验**。还没有实盘和模拟盘功能。
+> 当前完成到第三阶段：**数据层、示例回测、假设登记与样本外检验、只读本地看板、模拟盘与硬风控/全局熔断开关**。还没有实盘功能。
 
 ## 设计原则
 
@@ -119,7 +119,27 @@ uv run prism-trader dashboard --open
 | 假设台账 | 所有假设，失败的也保留，点开看标准、参数和逐条判定 | research/ledger.jsonl |
 | 自选行情 | 股票池收益率、距一年高点，点表头排序 | 本地行情库 |
 | 回测记录 | 命令行 backtest 的最近 10 次（探索性，未经检验） | results/runs.jsonl |
+| 模拟盘风控 | 全局熔断开关状态、模拟盘持仓、风控阈值与近期审计日志（只读） | config/risk.toml + data/paper/ |
 | 数据质量 | 覆盖范围、入库批次、被修正和被拒绝的K线 | 本地行情库 |
+
+## 模拟盘、硬风控与全局熔断开关
+
+第三阶段把通过样本外检验的假设接到模拟盘调仓流程，默认采用预演模式（不下单），必须经过全部硬风控校验才允许提交：
+
+```bash
+uv run prism-trader paper status                        # 查看熔断开关与模拟盘账户状态
+uv run prism-trader paper plan --hypo H002              # 预演调仓并逐笔检查风控（不下单）
+uv run prism-trader paper run --hypo H002 --execute     # 本地模拟盘提交风控通过的订单
+uv run prism-trader paper halt --reason "盘中异常波动"   # 立即触发全局熔断（可加 --close-only 仅允许平仓）
+uv run prism-trader paper resume --confirm              # 显式确认后解除全局熔断
+uv run prism-trader paper check-longbridge              # 只读检查长桥模拟盘凭证（硬编码 enable_papertrading=True）
+```
+
+风控阈值统一配置在 `config/risk.toml`：
+- 仅允许 `research/ledger.jsonl` 中通过样本外检验的假设驱动下单
+- 行情过期检查、股票池白名单、港股整手校验、单笔金额上限、单标的最大权重、单日笔数与单日金额上限、同日幂等防重复下单
+- 账户较峰值回撤触及阈值时自动触发全局熔断；每次预演、通过、拒绝与熔断操作都只追加写入 `data/paper/audit.jsonl`
+- 长桥模拟盘通道（`--broker longbridge`）在代码中硬编码 `enable_papertrading=True`，服务端会校验凭证是否属于模拟账户，误填实盘凭证时直接拒绝
 
 没有数据支撑的东西不上看板：没有资金流、板块数据，也没有未经检验的买卖评分。
 要在看板上看到新的信号，先按上面的研究流程登记并通过一个假设。
@@ -136,6 +156,8 @@ uv run prism-trader dashboard --open
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
 | `hypo list` | 假设台账总览 |
 | `dashboard [--open --port N]` | 启动本地网页看板（只读） |
+| `paper status/plan/run/halt/resume` | 模拟盘调仓预演/执行、硬风控与全局熔断开关 |
+| `paper check-longbridge` | 只读检测长桥模拟盘凭证 |
 
 股票池在 `config/pools.toml` 里定义，可以自己加。
 
@@ -143,6 +165,7 @@ uv run prism-trader dashboard --open
 
 ```
 config/pools.toml                      股票池定义
+config/risk.toml                       模拟盘风控阈值与自动熔断配置
 src/prism_trader/
   markets.py                           美股/港股的时区、开收盘时间、价格精度
   pools.py                             读取股票池
@@ -163,6 +186,10 @@ src/prism_trader/
     server.py                          看板 HTTP 服务（标准库，只读）
     analytics.py                       看板数据组装
     static/                            前端页面
+  paper/
+    risk.py                            硬风控闸门、全局熔断开关、追加式审计日志
+    broker.py                          本地模拟盘与长桥模拟盘（硬编码 enable_papertrading=True）
+    engine.py                          通过检验的假设信号 -> 目标仓位 -> 风控 -> 执行
 research/
   hypotheses/                          假设文件（H001 均线交叉，H002 趋势过滤）
   ledger.jsonl                         台账（登记后生成，提交到 Git）
@@ -185,7 +212,7 @@ results/                               回测输出和运行记录（不提交�
 - [x] 第一阶段：数据层 + 示例回测
 - [x] 第二阶段：假设登记、训练段选参、检验段一次性判定、台账
 - [x] 本地网页看板：信号、检验表现、台账、行情、数据质量
-- [ ] 第三阶段：接长桥模拟盘，风控和全局熔断开关
+- [x] 第三阶段：接长桥模拟盘，风控和全局熔断开关（本地模拟盘闭环 + 长桥模拟盘硬锁适配器）
 - [ ] 第四阶段：只读 MCP 服务器，让 AI 查数据、看回测，但不能下单
 
 ## 免责声明
