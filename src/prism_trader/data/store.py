@@ -28,8 +28,8 @@ from prism_trader.markets import close_timestamp, split_symbol
 
 BAR_COLUMNS = ["open", "high", "low", "close", "volume", "turnover"]
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS daily_bars (
+_BARS_DDL = """
+CREATE TABLE IF NOT EXISTS {table} (
     symbol        VARCHAR NOT NULL,
     trade_date    DATE    NOT NULL,
     ts_close_ns   BIGINT  NOT NULL,   -- 当日收盘时刻（UTC 纳秒），即这根K线的"可知时间"
@@ -40,10 +40,17 @@ CREATE TABLE IF NOT EXISTS daily_bars (
     volume        DOUBLE,
     turnover      DOUBLE,
     adjust        VARCHAR NOT NULL,   -- 'none' 不复权 / 'forward' 长桥前复权 / 'ratio' 等比前复权（本地计算）
-    source        VARCHAR NOT NULL,   -- 'longbridge' / 'demo' ...
+    source        VARCHAR NOT NULL,   -- 'longbridge' / 'tencent' / 'derived' / 'demo'
     batch_id      VARCHAR NOT NULL,
     ingested_at_ns BIGINT NOT NULL    -- 入库时刻（UTC 纳秒）
 );
+"""
+
+# daily_bars：回测、模拟盘使用的主数据（长桥；长桥不可用时也可以是腾讯备用数据）
+# ref_bars：只用于交叉核对的第二数据源（腾讯），永远不会被回测读到
+BAR_TABLES = ("daily_bars", "ref_bars")
+
+_SCHEMA = "".join(_BARS_DDL.format(table=t) for t in BAR_TABLES) + """
 CREATE TABLE IF NOT EXISTS ingest_batches (
     batch_id       VARCHAR PRIMARY KEY,
     source         VARCHAR NOT NULL,
@@ -144,6 +151,10 @@ def validate_bars(symbol: str, df: pd.DataFrame) -> tuple[pd.DataFrame, list[tup
     return df.loc[~bad], issues
 
 
+def _table(reference: bool) -> str:
+    return "ref_bars" if reference else "daily_bars"
+
+
 class BarStore:
     """DuckDB 行情库。``path=":memory:"`` 可用于测试。"""
 
@@ -173,6 +184,7 @@ class BarStore:
         note: str | None = None,
         ingested_at: pd.Timestamp | None = None,
         skip_unchanged: bool = True,
+        reference: bool = False,
     ) -> IngestResult:
         """写入一批日线。``bars`` 为 {股票代码: DataFrame}。
 
@@ -182,9 +194,12 @@ class BarStore:
         ``skip_unchanged``：和库里最新版本完全相同的行不再重复写入。
         前复权价格会因分红整体变化，所以每天都要重拉全部历史；
         没有这一步，库的体积会每天翻一倍。跳过的行最新版本仍是旧行，as-of 查询不受影响。
+
+        ``reference=True`` 写入核对表 ref_bars（第二数据源），不影响回测数据。
         """
         if adjust not in ADJUST_TYPES:
             raise ValueError(f"adjust 只能是 {ADJUST_TYPES}，收到 {adjust!r}")
+        table = _table(reference)
         batch_id = uuid.uuid4().hex[:12]
         ts_ingest = (ingested_at or pd.Timestamp.now(tz="UTC")).value
 
@@ -209,7 +224,7 @@ class BarStore:
                 continue
             if skip_unchanged:
                 before = len(clean)
-                clean = self._drop_unchanged(symbol, adjust, clean)
+                clean = self._drop_unchanged(symbol, adjust, clean, table)
                 unchanged += before - len(clean)
                 if clean.empty:
                     continue
@@ -235,13 +250,14 @@ class BarStore:
                 for col in ("volume", "turnover"):
                     batch[col] = batch[col].astype("float64")
                 self.con.register("_batch", batch)
-                self.con.execute("INSERT INTO daily_bars SELECT * FROM _batch")
+                self.con.execute(f"INSERT INTO {table} SELECT * FROM _batch")
                 self.con.unregister("_batch")
                 written = len(batch)
             self.con.execute(
                 "INSERT INTO ingest_batches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [batch_id, source, adjust, ts_ingest, ",".join(bars), min(dates, default=None),
-                 max(dates, default=None), written, rejected, note],
+                 max(dates, default=None), written, rejected,
+                 f"[核对] {note or ''}".strip() if reference else note],
             )
             if all_issues:
                 self.con.executemany(
@@ -254,10 +270,10 @@ class BarStore:
             raise
         return IngestResult(batch_id, written, rejected, all_issues, unchanged)
 
-    def _drop_unchanged(self, symbol: str, adjust: str, df: pd.DataFrame) -> pd.DataFrame:
+    def _drop_unchanged(self, symbol: str, adjust: str, df: pd.DataFrame, table: str = "daily_bars") -> pd.DataFrame:
         latest = self.con.execute(
-            """
-            SELECT trade_date, open, high, low, close, volume, turnover FROM daily_bars
+            f"""
+            SELECT trade_date, open, high, low, close, volume, turnover FROM {table}
             WHERE symbol = ? AND adjust = ?
             QUALIFY row_number() OVER (PARTITION BY trade_date ORDER BY ingested_at_ns DESC) = 1
             """,
@@ -284,6 +300,7 @@ class BarStore:
         start: date | None = None,
         end: date | None = None,
         as_of: pd.Timestamp | None = None,
+        reference: bool = False,
     ) -> dict[str, pd.DataFrame]:
         """读取日线，每个交易日只取最新版本。
 
@@ -295,9 +312,9 @@ class BarStore:
         """
         as_of_ns = as_of.tz_convert("UTC").value if as_of is not None else None
         rows = self.con.execute(
-            """
+            f"""
             SELECT symbol, trade_date, ts_close_ns, open, high, low, close, volume, turnover
-            FROM daily_bars
+            FROM {_table(reference)}
             WHERE symbol IN (SELECT unnest(?::VARCHAR[]))
               AND adjust = ?
               AND (?::DATE IS NULL OR trade_date >= ?::DATE)
@@ -334,14 +351,26 @@ class BarStore:
         ).fetchall()
         return dict(rows)
 
-    def coverage(self) -> pd.DataFrame:
+    def latest_sources(self, symbols: list[str], adjust: str = "none") -> dict[str, str]:
+        """每只股票最新一根K线来自哪个数据源（主数据表）。用来发现正在使用备用数据。"""
+        rows = self.con.execute(
+            """
+            SELECT symbol, source FROM daily_bars
+            WHERE symbol IN (SELECT unnest(?::VARCHAR[])) AND adjust = ?
+            QUALIFY row_number() OVER (PARTITION BY symbol ORDER BY trade_date DESC, ingested_at_ns DESC) = 1
+            """,
+            [symbols, adjust],
+        ).fetchall()
+        return dict(rows)
+
+    def coverage(self, reference: bool = False) -> pd.DataFrame:
         """每只股票的数据覆盖范围（最新版本）。"""
         return self.con.execute(
-            """
+            f"""
             SELECT symbol, adjust, count(DISTINCT trade_date) AS bars,
                    min(trade_date) AS first_date, max(trade_date) AS last_date,
                    count(DISTINCT batch_id) AS batches
-            FROM daily_bars GROUP BY symbol, adjust ORDER BY symbol, adjust
+            FROM {_table(reference)} GROUP BY symbol, adjust ORDER BY symbol, adjust
             """
         ).df()
 

@@ -151,7 +151,7 @@ uv run prism-trader paper check-longbridge              # 只读检查长桥模�
 
 ## 每日自动运行
 
-一条命令完成每天的例行工作：拉最新数据 → 按开盘价结算昨天的订单 → 按最新收盘生成新订单 → 和回测对账 → 写日报：
+一条命令完成每天的例行工作：拉最新数据（长桥失败时改用腾讯）→ 用腾讯核对最近 30 天 → 按开盘价结算昨天的订单 → 按最新收盘生成新订单 → 和回测对账 → 写日报：
 
 ```
 uv run prism-trader daily
@@ -209,13 +209,14 @@ Start-ScheduledTask -TaskName prism-trader-daily
 
 | 命令 | 作用 |
 | --- | --- |
-| `fetch --pool 池名 --start 日期` | 从长桥拉日线入库，同时更新每手股数 |
+| `fetch --pool 池名 --start 日期` | 从长桥拉日线入库，同时更新每手股数（`--source tencent` 用腾讯备用数据） |
+| `xcheck [--pool 池名] [--recent 天数]` | 用腾讯数据交叉核对长桥数据 |
 | `demo-data --start 日期` | 生成演示数据 |
 | `coverage [--issues]` | 查看数据覆盖范围和质量问题 |
 | `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
 | `runs [--last N]` | 查看历次回测记录 |
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
-| `daily [--skip-fetch]` | 每日例行：拉数据、模拟盘结算与下单、对账、写日报 |
+| `daily [--skip-fetch] [--no-fallback]` | 每日例行：拉数据（长桥失败改用腾讯）、核对、模拟盘结算与下单、对账、写日报 |
 | `paper reconcile --hypo 编号` | 模拟盘与回测逐笔对账 |
 | `hypo lock-pool 编号` | 给老登记补录股票池清单（只能一次） |
 | `hypo note 编号 "说明"` | 给已登记的假设追加备注（事后发现的问题，不改旧记录） |
@@ -225,6 +226,43 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `paper check-longbridge` | 只读检测长桥模拟盘凭证 |
 
 股票池在 `config/pools.toml` 里定义，可以自己加。
+
+## 腾讯备用数据源与交叉核对
+
+长桥是主数据源。腾讯行情（`web.ifzq.gtimg.cn`，免费、不需要账号）做两件事：
+
+**1. 交叉核对**：逐日比较两边的数据，发现长桥的错漏。
+
+```
+uv run prism-trader xcheck
+uv run prism-trader xcheck --pool mine
+uv run prism-trader xcheck --recent 30
+```
+
+- 不带 `--recent`：拉 2016 年至今的全部历史，比较**不复权价格**（开高低收，差距超过一个价位且超过 0.05% 算不一致）
+  和**等比复权的日收益率**（差距超过 0.3% 算不一致，通常是某一边漏了或算错了一次分红、拆股）
+- `--recent 30`：只比最近 30 天的不复权价格，几秒钟完成
+- 同时列出一边有、另一边没有的交易日；长桥被拒收的日子会注明拒收原因，可以对照腾讯当天的数据判断谁对
+- 成交量各家口径不同，只做提示
+- 报告保存在 `results/xcheck/日期.json`
+
+腾讯数据存在单独的核对表 `ref_bars`，**回测、模拟盘、看板都不会读到它**。`coverage` 会分开显示两张表。
+
+**2. 备用**：`daily` 拉长桥失败时自动改用腾讯数据，日报里会标明"今天的数据来自腾讯备用源"；长桥恢复后下一次运行自动换回。
+不想自动切换加 `--no-fallback`。也可以手动用腾讯数据更新主数据：
+
+```
+uv run prism-trader fetch --source tencent --start 2016-01-01
+```
+
+`daily` 每天还会用腾讯核对最近 30 天的不复权价格，有差异时写进日报提醒（`--xcheck-days 0` 关闭）。
+核对源本身连不上只是提示，不算错误。
+
+注意：
+- 腾讯接口没有官方文档和服务保证，可能变化或限流；接口格式变了会在报告里看到"返回格式无法识别"和一段原文
+- 腾讯不提供每手股数，备用时沿用库里已有的值
+- 腾讯的前复权口径可能和长桥不同。用 `forward` 口径的假设（H001～H003）在备用数据下信号可能略有差别；
+  `ratio` 口径与数据商无关，两边一致，这也是新研究都用 `ratio` 的原因之一
 
 ## 目录结构
 
@@ -238,6 +276,9 @@ src/prism_trader/
   data/
     store.py                           DuckDB 行情库：只追加、版本化、as-of 查询、质量检查
     longbridge_source.py               长桥日线拉取（分段请求、每手股数）
+    tencent_source.py                  腾讯日线拉取（备用数据源、核对源）
+    adjust.py                          由不复权和前复权计算等比前复权
+    xcheck.py                          长桥与腾讯逐日交叉核对
     demo_source.py                     演示数据生成
   backtest/
     nautilus_bridge.py                 本地数据 -> Nautilus 的 Equity / TradeTick / Bar

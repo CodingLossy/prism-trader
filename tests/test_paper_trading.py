@@ -551,3 +551,66 @@ def test_daily_reports_errors_but_keeps_going(paper_env, tmp_path):
     assert ("错误", "模拟盘") in steps          # 熔断
     assert ("警告", "数据新鲜度") in steps      # 最新数据是 12-31
     assert r.has_errors and r.paper and r.paper[0]["submitted"] == 0
+
+
+def test_daily_falls_back_to_tencent_when_longbridge_fails(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, *_ = paper_env
+
+    def broken(symbols, start, end):
+        raise ConnectionError("长桥连接超时")
+
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+    r = run_daily(db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+                  extra_pools=(), fetcher=broken, fallback_fetcher=_fake_fetcher(db, date(2025, 1, 2)),
+                  today=date(2025, 1, 3), now_utc=pd.Timestamp("2025-01-02 22:30", tz="UTC"),
+                  report_dir=tmp_path / "daily")
+    fetch_alerts = [a for a in r.alerts if a.step == "拉取数据"]
+    assert {a.level for a in fetch_alerts} == {"警告"}  # 长桥失败 + 改用备用，都不是错误
+    assert r.fetched["source"] == "tencent" and r.fetched["rows_written"] == 3
+    assert "腾讯备用源" in r.text()
+    assert not r.has_errors and r.paper[0]["submitted"] == 3
+    with BarStore(db) as s:
+        assert set(s.latest_sources(["SPY.US", "2800.HK"], adjust="forward").values()) == {"tencent"}
+
+
+def test_daily_xcheck_flags_price_difference(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, *_ = paper_env
+    base = _fake_fetcher(db, date(2025, 1, 2))
+
+    def both(symbols, start, end):  # 长桥：不复权和前复权都返回
+        by_adj, lots = base(symbols, start, end)
+        return {"none": by_adj["forward"], "forward": by_adj["forward"]}, lots
+
+    class Ref:  # 腾讯：和长桥一样，但 SPY 有一天收盘价不同
+        name = "tencent"
+
+        def daily_bars(self, symbol, start, end, adjust):
+            with BarStore(db) as s:
+                df = s.load([symbol], adjust="none", start=start, end=end)[symbol]
+            from prism_trader.markets import split_symbol
+            tz = split_symbol(symbol)[1].tz
+            frame = df.reset_index(drop=True).assign(trade_date=[ts.tz_convert(tz).date() for ts in df.index])
+            if symbol == "SPY.US":
+                frame.loc[len(frame) - 3, ["close", "high"]] *= 1.03
+            return frame
+
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+    r = run_daily(db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+                  extra_pools=(), fetcher=both, xcheck_days=30, reference_factory=Ref,
+                  today=date(2025, 1, 3), now_utc=pd.Timestamp("2025-01-02 22:30", tz="UTC"),
+                  report_dir=tmp_path / "daily")
+    assert r.xcheck == {"days": 30, "ok": 2, "diff": 1, "missing": 0}
+    xa = [a for a in r.alerts if a.step == "交叉核对"]
+    assert len(xa) == 1 and xa[0].message.startswith("SPY.US：1 天价格不一致")
+    assert not r.has_errors
+    with BarStore(db) as s:  # 核对数据没有进入主数据
+        main = s.load(["SPY.US"], adjust="none")["SPY.US"]
+        ref = s.load(["SPY.US"], adjust="none", reference=True)["SPY.US"]
+    assert len(ref) < 30 < len(main)  # 日常核对只拉最近 30 天
+    assert (main["close"].reindex(ref.index) != ref["close"]).sum() == 1

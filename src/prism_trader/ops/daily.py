@@ -54,6 +54,7 @@ class DailyReport:
     data_freshness: dict[str, Any] = field(default_factory=dict)
     paper: list[dict[str, Any]] = field(default_factory=list)
     reconcile: list[dict[str, Any]] = field(default_factory=list)
+    xcheck: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
 
     @property
@@ -72,6 +73,11 @@ class DailyReport:
             f = self.fetched
             lines.append(f"数据：拉取 {f.get('symbols', 0)} 只，新写入 {f.get('rows_written', 0)} 行，"
                          f"未变化 {f.get('rows_unchanged', 0)} 行，拒绝 {f.get('rows_rejected', 0)} 行")
+        if self.fetched.get("source") == "tencent":
+            lines.append("  ⚠ 今天的数据来自腾讯备用源（长桥拉取失败）")
+        if self.xcheck:
+            x = self.xcheck
+            lines.append(f"核对：腾讯最近 {x['days']} 天，{x['ok']} 只一致，{x['diff']} 只有差异，{x['missing']} 只腾讯无数据")
         for m, info in self.data_freshness.items():
             lines.append(f"  {m} 最新收盘 {info['last_date']}（{info['days_since']} 天前）")
         for p in self.paper:
@@ -117,6 +123,84 @@ def longbridge_fetcher(symbols: list[str], start: date, end: date):
     return bars, lots
 
 
+def tencent_fetcher(symbols: list[str], start: date, end: date):
+    from prism_trader.data.tencent_source import TencentSource
+
+    source = TencentSource()
+    bars = {adj: {s: source.daily_bars(s, start, end, adj) for s in symbols} for adj in ("none", "forward")}
+    return bars, {}
+
+
+def tencent_reference():
+    from prism_trader.data.tencent_source import TencentSource
+
+    return TencentSource()
+
+
+def _ingest_fetch(report: DailyReport, db_path: Path, symbols: list[str], source: str,
+                  fetcher: Fetcher, today: date) -> None:
+    by_adjust, lots = fetcher(symbols, HISTORY_START, today)
+    results = []
+    with BarStore(db_path) as store:
+        if lots:
+            store.save_lot_sizes(lots)
+        for adjust, bars in by_adjust.items():
+            results.append(store.ingest(bars, source=source, adjust=adjust, note="daily"))
+        if {"none", "forward"} <= set(by_adjust):
+            from prism_trader.data.adjust import derive_ratio
+
+            results.append(derive_ratio(store, symbols, note="daily"))
+    report.fetched = {
+        "source": source,
+        "symbols": len(symbols),
+        "rows_written": sum(r.rows_written for r in results),
+        "rows_unchanged": sum(r.rows_unchanged for r in results),
+        "rows_rejected": sum(r.rows_rejected for r in results),
+    }
+    issues = [i for r in results for i in r.issues]
+    rejected = [i for i in issues if "拒绝" in i[2] or "周末" in i[2] or "没有返回" in i[2]]
+    if rejected:
+        report.add("警告", "拉取数据", f"{len(rejected)} 条K线被拒绝或缺失，例如 {rejected[0][0]} {rejected[0][1]} {rejected[0][2]}")
+
+
+def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today: date, days: int,
+                  reference_factory: Callable[[], Any], now: pd.Timestamp) -> None:
+    from prism_trader.data.xcheck import fetch_reference, run_xcheck
+
+    start = today - timedelta(days=days)
+    try:
+        with BarStore(db_path) as store:
+            errors = fetch_reference(store, reference_factory(), symbols, start, today,
+                                     adjusts=("none",), note="daily xcheck")
+            xr = run_xcheck(store, symbols, start=start, end=today, with_returns=False,
+                            run_at=report.run_at, now_utc=now, fetch_errors=errors)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("交叉核对失败")
+        report.add("提示", "交叉核对", f"腾讯核对没有完成：{type(exc).__name__}: {exc}")
+        return
+    status = [s.status for s in xr.symbols]
+    report.xcheck = {
+        "days": days,
+        "ok": status.count("一致"),
+        "diff": status.count("有差异"),
+        "missing": status.count("腾讯无数据") + status.count("腾讯拉取失败"),
+    }
+    for s in xr.symbols:
+        if s.status != "有差异":
+            continue
+        parts = []
+        if s.price_mismatch_days:
+            x = s.price_samples[0]
+            parts.append(f"{s.price_mismatch_days} 天价格不一致（如 {x['date']} 收盘 长桥 {x['longbridge'][3]} / 腾讯 {x['tencent'][3]}）")
+        if s.only_reference:
+            parts.append(f"长桥缺 {len(s.only_reference)} 天（如 {s.only_reference[0]['date']}）")
+        if s.only_primary:
+            parts.append(f"腾讯缺 {len(s.only_primary)} 天")
+        report.add("警告", "交叉核对", f"{s.symbol}：{'；'.join(parts)}")
+    if errors:
+        report.add("提示", "交叉核对", f"腾讯拉取失败 {len(errors)} 只，例如 {next(iter(errors.items()))}")
+
+
 def run_daily(
     *,
     db_path: Path,
@@ -127,6 +211,9 @@ def run_daily(
     extra_pools: tuple[str, ...] = ("default",),
     hypotheses: list[str] | None = None,
     fetcher: Fetcher | None = longbridge_fetcher,
+    fallback_fetcher: Fetcher | None = None,
+    xcheck_days: int = 0,
+    reference_factory: Callable[[], Any] = tencent_reference,
     today: date | None = None,
     now_utc: pd.Timestamp | None = None,
     report_dir: Path = Path("results/daily"),
@@ -152,32 +239,27 @@ def run_daily(
             symbols += load_pool(regs[-1]["pool"], pools_file).symbols
     symbols = list(dict.fromkeys(symbols))
 
-    # 2. 拉数据（前复权要重拉全部历史；没变化的行不会重复写入）
+    # 2. 拉数据（前复权要重拉全部历史；没变化的行不会重复写入）。长桥失败时改用腾讯备用数据
+    fetched_from = None
     if fetcher is not None and symbols:
-        try:
-            by_adjust, lots = fetcher(symbols, HISTORY_START, today)
-            results = []
-            with BarStore(db_path) as store:
-                store.save_lot_sizes(lots)
-                for adjust, bars in by_adjust.items():
-                    results.append(store.ingest(bars, source="longbridge", adjust=adjust, note="daily"))
-                if {"none", "forward"} <= set(by_adjust):
-                    from prism_trader.data.adjust import derive_ratio
+        attempts = [("longbridge", fetcher)] + ([("tencent", fallback_fetcher)] if fallback_fetcher else [])
+        for name, fn in attempts:
+            try:
+                _ingest_fetch(report, db_path, symbols, name, fn, today)
+                fetched_from = name
+                if name != "longbridge":
+                    report.add("警告", "拉取数据", "今天改用腾讯备用数据。腾讯前复权口径可能和长桥不同，"
+                               "用 forward 口径的假设信号可能略有差别；长桥恢复后会自动换回")
+                break
+            except Exception as exc:  # noqa: BLE001
+                log.exception("拉取数据失败（%s）", name)
+                more = "，改用腾讯备用数据" if name == "longbridge" and fallback_fetcher else "（继续用本地已有数据）"
+                level = "警告" if name == "longbridge" and fallback_fetcher else "错误"
+                report.add(level, "拉取数据", f"{name}: {type(exc).__name__}: {exc}{more}")
 
-                    results.append(derive_ratio(store, symbols, note="daily"))
-            report.fetched = {
-                "symbols": len(symbols),
-                "rows_written": sum(r.rows_written for r in results),
-                "rows_unchanged": sum(r.rows_unchanged for r in results),
-                "rows_rejected": sum(r.rows_rejected for r in results),
-            }
-            issues = [i for r in results for i in r.issues]
-            rejected = [i for i in issues if "拒绝" in i[2] or "周末" in i[2] or "没有返回" in i[2]]
-            if rejected:
-                report.add("警告", "拉取数据", f"{len(rejected)} 条K线被拒绝或缺失，例如 {rejected[0][0]} {rejected[0][1]} {rejected[0][2]}")
-        except Exception as exc:  # noqa: BLE001
-            log.exception("拉取数据失败")
-            report.add("错误", "拉取数据", f"{type(exc).__name__}: {exc}（继续用本地已有数据）")
+    # 2b. 用腾讯核对最近的不复权价格（只做提示，核对源本身出错不算错误）
+    if xcheck_days > 0 and fetched_from == "longbridge" and symbols:
+        _daily_xcheck(report, db_path, symbols, today, xcheck_days, reference_factory, now)
 
     # 3. 数据新鲜度
     with BarStore(db_path) as store:

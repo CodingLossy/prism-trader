@@ -177,15 +177,16 @@ def summarize_events(raw: pd.DataFrame, fwd: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def derive_ratio(store, symbols: list[str], note: str | None = None):
+def derive_ratio(store, symbols: list[str], note: str | None = None, *, reference: bool = False):
     """用库里最新的不复权和前复权数据，为每只股票算出等比前复权并入库（adjust='ratio'）。
 
+    ``reference=True`` 时读写核对表 ref_bars（腾讯数据）。
     返回 IngestResult；缺少任一份数据的股票会记成数据问题。
     """
     from prism_trader.markets import split_symbol
 
-    raw_all = store.load(symbols, adjust="none")
-    fwd_all = store.load(symbols, adjust="forward")
+    raw_all = store.load(symbols, adjust="none", reference=reference)
+    fwd_all = store.load(symbols, adjust="forward", reference=reference)
     bars = {}
     for sym in symbols:
         raw, fwd = raw_all.get(sym), fwd_all.get(sym)
@@ -200,4 +201,5 @@ def derive_ratio(store, symbols: list[str], note: str | None = None):
         frame = adj.reset_index(drop=True)
         frame.insert(0, "trade_date", [ts.tz_convert(market.tz).date() for ts in adj.index])
         bars[sym] = frame
-    return store.ingest(bars, source="derived", adjust="ratio", note=note or "由不复权和前复权计算的等比前复权")
+    return store.ingest(bars, source="derived", adjust="ratio", reference=reference,
+                        note=note or "由不复权和前复权计算的等比前复权")
