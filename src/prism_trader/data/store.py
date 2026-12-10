@@ -1,0 +1,296 @@
+"""本地行情库（DuckDB）。
+
+设计原则（参考 PrismQuant 的 point-in-time 思路）：
+
+1. **只追加，不修改**。重新拉取同一段数据会写入新版本，旧版本保留。
+   前复权价格会因为后来的分红、拆股而整体改变，覆盖写入会让你无法复现
+   "当时手上的数据"。
+2. **每条数据记录入库时间** ``ingested_at``。``as_of`` 查询只返回
+   在那个时刻之前已经入库的版本，用来复现历史上任意一次研究。
+3. **每根日线记录可知时间** ``ts_close``（当日收盘时刻）。
+   ``as_of`` 同时会过滤掉在那个时刻还没收盘的K线。
+4. **入库前做质量检查**，不合格的行不入库，问题记录在 ``data_issues`` 表。
+
+时间一律以 UTC 纳秒整数存储，避免时区换算出错。
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from prism_trader.markets import close_timestamp, split_symbol
+
+BAR_COLUMNS = ["open", "high", "low", "close", "volume", "turnover"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS daily_bars (
+    symbol        VARCHAR NOT NULL,
+    trade_date    DATE    NOT NULL,
+    ts_close_ns   BIGINT  NOT NULL,   -- 当日收盘时刻（UTC 纳秒），即这根K线的"可知时间"
+    open          DOUBLE  NOT NULL,
+    high          DOUBLE  NOT NULL,
+    low           DOUBLE  NOT NULL,
+    close         DOUBLE  NOT NULL,
+    volume        DOUBLE,
+    turnover      DOUBLE,
+    adjust        VARCHAR NOT NULL,   -- 'none' 不复权 / 'forward' 前复权
+    source        VARCHAR NOT NULL,   -- 'longbridge' / 'demo' ...
+    batch_id      VARCHAR NOT NULL,
+    ingested_at_ns BIGINT NOT NULL    -- 入库时刻（UTC 纳秒）
+);
+CREATE TABLE IF NOT EXISTS ingest_batches (
+    batch_id       VARCHAR PRIMARY KEY,
+    source         VARCHAR NOT NULL,
+    adjust         VARCHAR NOT NULL,
+    ingested_at_ns BIGINT  NOT NULL,
+    symbols        VARCHAR NOT NULL,
+    start_date     DATE,
+    end_date       DATE,
+    rows_written   BIGINT  NOT NULL,
+    rows_rejected  BIGINT  NOT NULL,
+    note           VARCHAR
+);
+CREATE TABLE IF NOT EXISTS instruments (
+    symbol         VARCHAR PRIMARY KEY,
+    lot_size       INTEGER NOT NULL,   -- 每手股数，港股各不相同
+    updated_at_ns  BIGINT  NOT NULL
+);
+CREATE TABLE IF NOT EXISTS data_issues (
+    batch_id   VARCHAR NOT NULL,
+    symbol     VARCHAR NOT NULL,
+    trade_date DATE,
+    issue      VARCHAR NOT NULL
+);
+"""
+
+ADJUST_TYPES = ("none", "forward")
+
+
+@dataclass
+class IngestResult:
+    batch_id: str
+    rows_written: int
+    rows_rejected: int
+    issues: list[tuple[str, date | None, str]]
+
+
+def validate_bars(symbol: str, df: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, date | None, str]]]:
+    """检查一只股票的日线，返回 (合格的行, 问题列表)。
+
+    ``df`` 需要有 ``trade_date`` 列和 OHLC 列。
+    """
+    issues: list[tuple[str, date | None, str]] = []
+    df = df.copy()
+    bad = pd.Series(False, index=df.index)
+
+    prices = df[["open", "high", "low", "close"]]
+    rule = prices.isna().any(axis=1)
+    for d in df.loc[rule & ~bad, "trade_date"]:
+        issues.append((symbol, d, "价格缺失"))
+    bad |= rule
+
+    rule = (prices <= 0).any(axis=1) & ~bad
+    for d in df.loc[rule, "trade_date"]:
+        issues.append((symbol, d, "价格小于等于 0"))
+    bad |= rule
+
+    rule = ((df["high"] < df[["open", "close", "low"]].max(axis=1)) |
+            (df["low"] > df[["open", "close", "high"]].min(axis=1))) & ~bad
+    for d in df.loc[rule, "trade_date"]:
+        issues.append((symbol, d, "最高价/最低价与开收盘价矛盾"))
+    bad |= rule
+
+    if "volume" in df:
+        rule = (df["volume"] < 0) & ~bad
+        for d in df.loc[rule, "trade_date"]:
+            issues.append((symbol, d, "成交量为负"))
+        bad |= rule
+
+    rule = df.duplicated("trade_date", keep="first") & ~bad
+    for d in df.loc[rule, "trade_date"]:
+        issues.append((symbol, d, "同一交易日重复出现，保留第一条"))
+    bad |= rule
+
+    return df.loc[~bad], issues
+
+
+class BarStore:
+    """DuckDB 行情库。``path=":memory:"`` 可用于测试。"""
+
+    def __init__(self, path: str | Path = "data/market.duckdb") -> None:
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.con = duckdb.connect(str(path))
+        self.con.execute(_SCHEMA)
+
+    def close(self) -> None:
+        self.con.close()
+
+    def __enter__(self) -> BarStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ 写入
+
+    def ingest(
+        self,
+        bars: dict[str, pd.DataFrame],
+        *,
+        source: str,
+        adjust: str,
+        note: str | None = None,
+        ingested_at: pd.Timestamp | None = None,
+    ) -> IngestResult:
+        """写入一批日线。``bars`` 为 {股票代码: DataFrame}。
+
+        DataFrame 需要 ``trade_date`` 列（date）和 open/high/low/close，
+        volume、turnover 可选。``ingested_at`` 只在测试或补录时手动指定。
+        """
+        if adjust not in ADJUST_TYPES:
+            raise ValueError(f"adjust 只能是 {ADJUST_TYPES}，收到 {adjust!r}")
+        batch_id = uuid.uuid4().hex[:12]
+        ts_ingest = (ingested_at or pd.Timestamp.now(tz="UTC")).value
+
+        frames, all_issues = [], []
+        rejected = 0
+        dates: list[date] = []
+        for symbol, raw in bars.items():
+            _, market = split_symbol(symbol)
+            if raw.empty:
+                all_issues.append((symbol, None, "数据源没有返回任何K线"))
+                continue
+            df = raw.copy()
+            df["trade_date"] = pd.to_datetime(df["trade_date"]).dt.date
+            for col in ("volume", "turnover"):
+                if col not in df:
+                    df[col] = None
+            clean, issues = validate_bars(symbol, df)
+            rejected += len(df) - len(clean)
+            all_issues.extend(issues)
+            if clean.empty:
+                continue
+            clean = clean.assign(
+                symbol=symbol,
+                ts_close_ns=[close_timestamp(d, market).value for d in clean["trade_date"]],
+                adjust=adjust,
+                source=source,
+                batch_id=batch_id,
+                ingested_at_ns=ts_ingest,
+            )
+            dates.extend(clean["trade_date"])
+            frames.append(clean[[
+                "symbol", "trade_date", "ts_close_ns", *BAR_COLUMNS,
+                "adjust", "source", "batch_id", "ingested_at_ns",
+            ]])
+
+        written = 0
+        self.con.begin()
+        try:
+            if frames:
+                batch = pd.concat(frames, ignore_index=True)
+                for col in ("volume", "turnover"):
+                    batch[col] = batch[col].astype("float64")
+                self.con.register("_batch", batch)
+                self.con.execute("INSERT INTO daily_bars SELECT * FROM _batch")
+                self.con.unregister("_batch")
+                written = len(batch)
+            self.con.execute(
+                "INSERT INTO ingest_batches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [batch_id, source, adjust, ts_ingest, ",".join(bars), min(dates, default=None),
+                 max(dates, default=None), written, rejected, note],
+            )
+            if all_issues:
+                self.con.executemany(
+                    "INSERT INTO data_issues VALUES (?, ?, ?, ?)",
+                    [(batch_id, s, d, i) for s, d, i in all_issues],
+                )
+            self.con.commit()
+        except Exception:
+            self.con.rollback()
+            raise
+        return IngestResult(batch_id, written, rejected, all_issues)
+
+    # ------------------------------------------------------------------ 读取
+
+    def load(
+        self,
+        symbols: list[str],
+        *,
+        adjust: str = "forward",
+        start: date | None = None,
+        end: date | None = None,
+        as_of: pd.Timestamp | None = None,
+    ) -> dict[str, pd.DataFrame]:
+        """读取日线，每个交易日只取最新版本。
+
+        ``as_of``（UTC 时间）用于复现历史：只使用那个时刻之前入库的数据，
+        并且只包含那个时刻之前已经收盘的K线。
+
+        返回 {股票代码: DataFrame}，index 是收盘时刻（UTC），
+        列为 open/high/low/close/volume/turnover，按时间升序。
+        """
+        as_of_ns = as_of.tz_convert("UTC").value if as_of is not None else None
+        rows = self.con.execute(
+            """
+            SELECT symbol, trade_date, ts_close_ns, open, high, low, close, volume, turnover
+            FROM daily_bars
+            WHERE symbol IN (SELECT unnest(?::VARCHAR[]))
+              AND adjust = ?
+              AND (?::DATE IS NULL OR trade_date >= ?::DATE)
+              AND (?::DATE IS NULL OR trade_date <= ?::DATE)
+              AND (?::BIGINT IS NULL OR ingested_at_ns <= ?::BIGINT)
+              AND (?::BIGINT IS NULL OR ts_close_ns   <= ?::BIGINT)
+            QUALIFY row_number() OVER (
+                PARTITION BY symbol, trade_date ORDER BY ingested_at_ns DESC
+            ) = 1
+            ORDER BY symbol, ts_close_ns
+            """,
+            [symbols, adjust, start, start, end, end, as_of_ns, as_of_ns, as_of_ns, as_of_ns],
+        ).df()
+
+        out: dict[str, pd.DataFrame] = {}
+        for symbol in symbols:
+            df = rows[rows["symbol"] == symbol]
+            df = df.set_index(pd.to_datetime(df["ts_close_ns"], unit="ns", utc=True))
+            df.index.name = "timestamp"
+            out[symbol] = df[BAR_COLUMNS].astype("float64")
+        return out
+
+    def save_lot_sizes(self, lot_sizes: dict[str, int]) -> None:
+        now = pd.Timestamp.now(tz="UTC").value
+        self.con.executemany(
+            "INSERT OR REPLACE INTO instruments VALUES (?, ?, ?)",
+            [(s, int(n), now) for s, n in lot_sizes.items()],
+        )
+
+    def lot_sizes(self, symbols: list[str]) -> dict[str, int]:
+        rows = self.con.execute(
+            "SELECT symbol, lot_size FROM instruments WHERE symbol IN (SELECT unnest(?::VARCHAR[]))",
+            [symbols],
+        ).fetchall()
+        return dict(rows)
+
+    def coverage(self) -> pd.DataFrame:
+        """每只股票的数据覆盖范围（最新版本）。"""
+        return self.con.execute(
+            """
+            SELECT symbol, adjust, count(DISTINCT trade_date) AS bars,
+                   min(trade_date) AS first_date, max(trade_date) AS last_date,
+                   count(DISTINCT batch_id) AS batches
+            FROM daily_bars GROUP BY symbol, adjust ORDER BY symbol, adjust
+            """
+        ).df()
+
+    def issues(self, batch_id: str | None = None) -> pd.DataFrame:
+        return self.con.execute(
+            "SELECT * FROM data_issues WHERE ?::VARCHAR IS NULL OR batch_id = ? ORDER BY symbol, trade_date",
+            [batch_id, batch_id],
+        ).df()

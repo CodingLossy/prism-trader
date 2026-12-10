@@ -10,8 +10,8 @@ wheels/
 .venv
 
 # 本地数据和结果
-data/
-results/
+/data/
+/results/
 *.duckdb
 *.duckdb.wal
 
