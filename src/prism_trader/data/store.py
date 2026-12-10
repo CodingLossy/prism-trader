@@ -78,6 +78,7 @@ class IngestResult:
     rows_written: int
     rows_rejected: int
     issues: list[tuple[str, date | None, str]]
+    rows_unchanged: int = 0  # 和库里最新版本完全相同、因此没有重复写入的行
 
 
 # 高低价偏差在这个比例以内视为四舍五入误差，自动修正
@@ -171,11 +172,16 @@ class BarStore:
         adjust: str,
         note: str | None = None,
         ingested_at: pd.Timestamp | None = None,
+        skip_unchanged: bool = True,
     ) -> IngestResult:
         """写入一批日线。``bars`` 为 {股票代码: DataFrame}。
 
         DataFrame 需要 ``trade_date`` 列（date）和 open/high/low/close，
         volume、turnover 可选。``ingested_at`` 只在测试或补录时手动指定。
+
+        ``skip_unchanged``：和库里最新版本完全相同的行不再重复写入。
+        前复权价格会因分红整体变化，所以每天都要重拉全部历史；
+        没有这一步，库的体积会每天翻一倍。跳过的行最新版本仍是旧行，as-of 查询不受影响。
         """
         if adjust not in ADJUST_TYPES:
             raise ValueError(f"adjust 只能是 {ADJUST_TYPES}，收到 {adjust!r}")
@@ -184,6 +190,7 @@ class BarStore:
 
         frames, all_issues = [], []
         rejected = 0
+        unchanged = 0
         dates: list[date] = []
         for symbol, raw in bars.items():
             _, market = split_symbol(symbol)
@@ -200,6 +207,12 @@ class BarStore:
             all_issues.extend(issues)
             if clean.empty:
                 continue
+            if skip_unchanged:
+                before = len(clean)
+                clean = self._drop_unchanged(symbol, adjust, clean)
+                unchanged += before - len(clean)
+                if clean.empty:
+                    continue
             clean = clean.assign(
                 symbol=symbol,
                 ts_close_ns=[close_timestamp(d, market).value for d in clean["trade_date"]],
@@ -239,7 +252,27 @@ class BarStore:
         except Exception:
             self.con.rollback()
             raise
-        return IngestResult(batch_id, written, rejected, all_issues)
+        return IngestResult(batch_id, written, rejected, all_issues, unchanged)
+
+    def _drop_unchanged(self, symbol: str, adjust: str, df: pd.DataFrame) -> pd.DataFrame:
+        latest = self.con.execute(
+            """
+            SELECT trade_date, open, high, low, close, volume, turnover FROM daily_bars
+            WHERE symbol = ? AND adjust = ?
+            QUALIFY row_number() OVER (PARTITION BY trade_date ORDER BY ingested_at_ns DESC) = 1
+            """,
+            [symbol, adjust],
+        ).df()
+        if latest.empty:
+            return df
+        latest["trade_date"] = pd.to_datetime(latest["trade_date"]).dt.date
+        merged = df.merge(latest, on="trade_date", how="left", suffixes=("", "_old"), indicator=True)
+        same = merged["_merge"] == "both"
+        for col in BAR_COLUMNS:
+            new = pd.to_numeric(merged[col], errors="coerce").astype("float64")
+            old = pd.to_numeric(merged[f"{col}_old"], errors="coerce").astype("float64")
+            same &= ((new - old).abs() <= 1e-9) | (new.isna() & old.isna())
+        return df.loc[~same.to_numpy()]
 
     # ------------------------------------------------------------------ 读取
 

@@ -580,6 +580,38 @@ function renderPaper(paper) {
   document.getElementById("paper-source-note").textContent = `来源：${paper.sources.risk_config} 与 ${paper.sources.state_dir}`;
 }
 
+/* ------------------------------------------------------------ 每日任务与对账 */
+
+function renderDaily(daily) {
+  const box = document.getElementById("daily-box");
+  const badge = document.getElementById("daily-badge");
+  if (!box) return;
+  if (!daily) {
+    badge.textContent = "未运行";
+    box.innerHTML = emptyState("还没有每日任务记录。运行 prism-trader daily，或用 scripts\\register-daily-task.ps1 注册定时任务。");
+    return;
+  }
+  badge.textContent = daily.run_at;
+  const recon = (daily.reconcile || [])
+    .map((r) =>
+      r.message
+        ? `<div class="issue-row"><span class="stock-code">对账</span><span>${esc(r.hypothesis_id)}</span><span>${esc(r.message)}</span></div>`
+        : `<div class="issue-row ${r.mismatched ? "is-rejected" : ""}"><span class="stock-code">对账</span><span>${esc(r.hypothesis_id)}</span>
+           <span>${esc(r.start_date)} 起：一致 ${r.matched} 笔，不一致 ${r.mismatched} 笔 · ${Object.entries(r.equity || {})
+             .map(([m, e]) => `${MARKET_LABEL[m] || m}权益差 ${fmtPct(e.diff_pct)}`)
+             .join("，")}</span></div>`
+    )
+    .join("");
+  const alerts = (daily.alerts || [])
+    .map(
+      (a) => `<div class="issue-row ${a.level === "提示" ? "" : "is-rejected"}">
+        <span class="stock-code">${esc(a.level)}</span><span>${esc(a.step)}</span><span>${esc(a.message)}</span></div>`
+    )
+    .join("");
+  box.innerHTML =
+    `<div class="issue-list">${recon}${alerts || `<div class="issue-row"><span class="stock-code">正常</span><span></span><span>没有需要处理的提醒</span></div>`}</div>`;
+}
+
 /* ------------------------------------------------------------ 数据质量 */
 
 function renderDataQuality(dq) {
@@ -634,6 +666,7 @@ function renderAll(data) {
   renderWatchlist(data.watchlist);
   renderRuns(data.runs);
   renderPaper(data.paper);
+  renderDaily(data.daily);
   renderDataQuality(data.data_quality);
 }
 

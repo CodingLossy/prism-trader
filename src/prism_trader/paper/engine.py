@@ -285,6 +285,13 @@ def execute_plan(
         return plan
 
     plan.executed = True
+    # 记录每次正式运行看到的最新收盘日，对账时用第一次运行的日期作为回测起点
+    signal_dates = sorted({s["last_date"] for s in plan.signals})
+    risk_guard.audit.append(
+        "paper_run", hypothesis_id=hypothesis_id, broker=broker.mode_label,
+        signal_date=signal_dates[-1] if signal_dates else None,
+        settled=len(fills), proposed=len(plan.orders),
+    )
     for item in plan.orders:
         intent = item.intent
         if not item.decision.approved:

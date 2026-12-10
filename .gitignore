@@ -19,3 +19,6 @@ wheels/
 .env
 
 .pytest_cache/
+
+# 每日任务日志
+/logs/

@@ -60,7 +60,7 @@ def cmd_demo_data(args: argparse.Namespace) -> int:
 
 
 def _print_ingest(result) -> None:
-    print(f"批次 {result.batch_id}: 写入 {result.rows_written} 行，拒绝 {result.rows_rejected} 行")
+    print(f"批次 {result.batch_id}: 写入 {result.rows_written} 行，未变化跳过 {result.rows_unchanged} 行，拒绝 {result.rows_rejected} 行")
     for symbol, d, issue in result.issues[:20]:
         print(f"  - {symbol} {d or ''} {issue}")
     if len(result.issues) > 20:
@@ -397,6 +397,47 @@ def cmd_paper_check_longbridge(args: argparse.Namespace) -> int:
     return cmd_paper_status(args)
 
 
+def cmd_daily(args: argparse.Namespace) -> int:
+    from prism_trader.ops.daily import longbridge_fetcher, run_daily
+
+    report = run_daily(
+        db_path=args.db,
+        ledger_path=args.ledger,
+        paper_dir=args.paper_dir,
+        risk_file=args.risk_file,
+        pools_file=args.pools_file,
+        extra_pools=tuple(args.pool),
+        hypotheses=args.hypo or None,
+        fetcher=None if args.skip_fetch else longbridge_fetcher,
+    )
+    print(report.text())
+    print("\n日报已保存到 results/daily/")
+    return 1 if report.has_errors else 0
+
+
+def cmd_paper_reconcile(args: argparse.Namespace) -> int:
+    from prism_trader.ops.reconcile import reconcile
+    from prism_trader.paper.risk import load_risk_config
+    from prism_trader.research.hypothesis import Ledger
+
+    with BarStore(args.db) as store:
+        r = reconcile(args.hypo, store=store, ledger=Ledger(args.ledger), paper_dir=args.paper_dir,
+                      config=load_risk_config(args.risk_file), pools_file=args.pools_file)
+    if r.message:
+        print(r.message)
+        return 0
+    print(f"{r.hypothesis_id} 模拟盘与回测对账（{r.start_date} ~ {r.end_date}）：一致 {r.matched} 笔，不一致 {len(r.mismatched)} 笔")
+    for f in r.fills:
+        mark = "✓" if f.ok else "✗"
+        print(f"  {mark} {f.fill_date} {f.side:<4} {f.symbol:<8} 模拟盘 {f.paper_qty}@{f.paper_price} | "
+              f"回测 {f.backtest_qty}@{f.backtest_price}  {f.status}")
+    for m, e in r.equity.items():
+        print(f"  [{m}] 权益 模拟盘 {e['paper']:,.2f} / 回测 {e['backtest']:,.2f}（差 {e['diff_pct']:+.2%}）")
+    if r.mismatched:
+        print("\n不一致的常见原因：某天没运行（只在回测）、风控拒单、或模拟盘逻辑和回测有差异（只在模拟盘）")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -499,8 +540,21 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--note", default="", help="解除备注")
     q.set_defaults(func=cmd_paper_resume)
 
+    q = psub.add_parser("reconcile", help="模拟盘与回测逐笔对账")
+    q.add_argument("--hypo", required=True, help="假设编号，例如 H002")
+    q.set_defaults(func=cmd_paper_reconcile)
+
     q = psub.add_parser("check-longbridge", help="只读检测长桥模拟盘凭证（强制 enable_papertrading=True）")
     q.set_defaults(func=cmd_paper_check_longbridge)
+    p = sub.add_parser("daily", help="每日例行：拉数据、结算并生成模拟盘订单、对账、写日报")
+    p.add_argument("--pool", action="append", default=["default"],
+                   help="除假设股票池外，额外更新数据的股票池（可重复）")
+    p.add_argument("--hypo", action="append", help="只跑这些假设（默认所有通过检验的）")
+    p.add_argument("--skip-fetch", action="store_true", help="不拉数据，只用本地已有数据")
+    p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
+    p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
+    p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))
+    p.set_defaults(func=cmd_daily)
     return parser
 
 

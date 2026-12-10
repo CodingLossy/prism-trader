@@ -148,14 +148,31 @@ uv run prism-trader paper check-longbridge              # 只读检查长桥模�
 - 仓位规则和回测相同：每只股票的开仓金额 = 该市场起始资金 × 98% ÷ 该市场股票数；信号翻多且空仓时买入，信号翻空时全部卖出，中途不补仓
 - 因此 `max_position_weight` 默认为 1.0（港股池只有盈富基金一只），以后上实盘再收紧
 
-日常流程（每个交易日收盘后）：
+## 每日自动运行
+
+一条命令完成每天的例行工作：拉最新数据 → 按开盘价结算昨天的订单 → 按最新收盘生成新订单 → 和回测对账 → 写日报：
 
 ```
-uv run prism-trader fetch --start 2016-01-01
-uv run prism-trader paper run --hypo H002 --execute
+uv run prism-trader daily
 ```
 
-第一条拉到最新收盘；第二条先按今天开盘价结算昨天的订单，再按今天收盘的信号生成明天开盘的订单。
+日报在 `results/daily/日期.txt`（和 `.json`），看板的"模拟盘风控"板块也会显示。任何一步出错都不会中断后面的步骤，
+而是写进日报的"提醒"里；有错误级别的提醒时命令以非 0 退出。
+
+让 Windows 每天自动跑（北京时间周二到周六早上 6:30，覆盖美股和港股周一到周五的收盘），在项目目录的 PowerShell 里运行一次：
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\register-daily-task.ps1
+Start-ScheduledTask -TaskName prism-trader-daily
+```
+
+第二条是立即试跑一次。之后电脑开着就会自动运行（错过了会在开机后补跑），出错、触发熔断或有新成交时弹出 Windows 通知。
+换时间：加 `-BeijingTime 07:00`；删除：`Unregister-ScheduledTask -TaskName prism-trader-daily`。
+
+**对账**：`uv run prism-trader paper reconcile --hypo H002` 从模拟盘第一次正式运行那天起跑一遍回测，逐笔比较成交。
+两边口径相同，正常应该完全一致；"只在回测"通常是某天没运行或被风控拒单，"只在模拟盘"说明两边逻辑有差异，需要排查。
+
+**数据增量**：前复权价格会因分红整体变化，所以每天都重拉全部历史；和库里完全相同的行不会重复写入，库不会越来越大。
 
 **长桥模拟盘的下单方式**：用"可成交限价单"。买入限价 = 信号日收盘价 × 1.03，卖出限价 = 收盘价 × 0.97（港股按价位表对齐），
 在下一交易日开盘撮合，通常按开盘价附近成交；开盘跳空超过 3% 时不成交，起保护作用。缓冲幅度在 `config/risk.toml` 的
@@ -174,6 +191,9 @@ uv run prism-trader paper run --hypo H002 --execute
 | `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
 | `runs [--last N]` | 查看历次回测记录 |
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
+| `daily [--skip-fetch]` | 每日例行：拉数据、模拟盘结算与下单、对账、写日报 |
+| `paper reconcile --hypo 编号` | 模拟盘与回测逐笔对账 |
+| `hypo lock-pool 编号` | 给老登记补录股票池清单（只能一次） |
 | `hypo note 编号 "说明"` | 给已登记的假设追加备注（事后发现的问题，不改旧记录） |
 | `hypo list` | 假设台账总览 |
 | `dashboard [--open --port N]` | 启动本地网页看板（只读） |

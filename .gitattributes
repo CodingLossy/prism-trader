@@ -4,3 +4,5 @@
 *.png binary
 *.woff2 binary
 *.duckdb binary
+# PowerShell 脚本保留 Windows 换行
+*.ps1 text eol=crlf

@@ -32,6 +32,9 @@ class MaCrossConfig(StrategyConfig, frozen=True):
     trade_notional: Decimal = Decimal("10000")
     # 这个时刻（UTC 纳秒）之前只计算指标、不交易，用于样本外检验前的指标预热
     trade_start_ns: int = 0
+    # 开始交易时如果已经处于"应持有"状态，直接按下一个开盘买入，而不是等下一次金叉。
+    # 模拟盘就是这么做的；对账时用这个选项让回测和模拟盘口径一致。样本外检验不用它。
+    enter_on_start: bool = False
 
 
 class MaCross(Strategy):
@@ -43,6 +46,8 @@ class MaCross(Strategy):
         self.slow = SimpleMovingAverage(config.slow_period)
         self._prev_fast_above: bool | None = None
         self._pending: OrderSide | None = None  # 等下一个开盘执行的信号
+        self._pending_bar_ns = 0  # 产生这个信号的K线收盘时间
+        self._start_checked = False
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -64,6 +69,13 @@ class MaCross(Strategy):
         self._prev_fast_above = fast_above
 
         flat = self.portfolio.is_flat(self.config.instrument_id)
+        self._pending_bar_ns = bar.ts_event
+        if (self.config.enter_on_start and not self._start_checked
+                and bar.ts_event >= self.config.trade_start_ns):
+            self._start_checked = True
+            if fast_above and flat:
+                self._pending = OrderSide.BUY
+                return
         if crossed_up and flat:
             self._pending = OrderSide.BUY
         elif crossed_down and not flat:
@@ -74,6 +86,8 @@ class MaCross(Strategy):
         side, self._pending = self._pending, None
         if tick.ts_event < self.config.trade_start_ns:
             return  # 还在预热期
+        if self.config.enter_on_start and self._pending_bar_ns < self.config.trade_start_ns:
+            return  # 对账口径：开始日之前的K线产生的信号，模拟盘没见过，不执行
         if side == OrderSide.BUY and self.portfolio.is_flat(self.config.instrument_id):
             qty = self._lots_for_notional(float(tick.price))
             if qty > 0:
@@ -112,3 +126,4 @@ class MaCross(Strategy):
         self.slow.reset()
         self._prev_fast_above = None
         self._pending = None
+        self._start_checked = False

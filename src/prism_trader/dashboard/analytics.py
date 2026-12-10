@@ -383,6 +383,19 @@ def _data_quality(store: BarStore, pool: Pool) -> dict[str, Any]:
     }
 
 
+def _latest_daily(report_dir: Path = Path("results/daily")) -> dict[str, Any] | None:
+    """最近一次 prism-trader daily 写的日报（只读）。"""
+    if not report_dir.exists():
+        return None
+    files = sorted(report_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    if not files:
+        return None
+    try:
+        return json.loads(files[-1].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def _recent_runs(path: Path, limit: int = 10) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -464,4 +477,6 @@ def load_dashboard_snapshot(
         "runs": _recent_runs(runs_path),
         "data_quality": quality,
         "paper": paper,
+        "daily": _latest_daily(Path(db_path).parent.parent / "results" / "daily"
+                               if str(db_path) != ":memory:" else Path("results/daily")),
     }
