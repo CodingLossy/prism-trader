@@ -380,3 +380,52 @@ def test_paper_refuses_when_pool_changed(paper_env):
         execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
                      pools_file=pools, execute=True, now_utc=now_utc)
     assert broker.snapshot({}).pending_orders == []
+
+
+def test_hk_tick_rounding():
+    from prism_trader.markets import HK, US, round_to_tick, tick_size
+
+    assert tick_size(22.64, HK) == 0.05 and tick_size(347.6, HK) == 0.2 and tick_size(9.5, HK) == 0.01
+    assert round_to_tick(23.3192, HK, up=False) == pytest.approx(23.30)
+    assert round_to_tick(21.96, HK, up=True) == pytest.approx(22.0)
+    assert round_to_tick(746.493, US, up=False) == pytest.approx(746.49)
+
+
+def test_longbridge_uses_marketable_limit_with_buffer(monkeypatch, tmp_path: Path):
+    captured = {}
+
+    class FakeConfig:
+        @staticmethod
+        def from_apikey(**kwargs):
+            return SimpleNamespace(**kwargs)
+
+    class FakeTradeContext:
+        def __init__(self, cfg):
+            pass
+
+        def submit_order(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(order_id="LB-1")
+
+    import longbridge.openapi as lb_openapi
+
+    monkeypatch.setattr(lb_openapi, "Config", FakeConfig)
+    monkeypatch.setattr(lb_openapi, "TradeContext", FakeTradeContext)
+    for k, v in (("LONGBRIDGE_PAPER_APP_KEY", "pk"), ("LONGBRIDGE_PAPER_APP_SECRET", "ps"),
+                 ("LONGBRIDGE_PAPER_ACCESS_TOKEN", "pt")):
+        monkeypatch.setenv(k, v)
+    broker = LongbridgePaperBroker(tmp_path / "peaks.json", env_file=tmp_path / "x.env", limit_buffer=0.03)
+
+    buy = OrderIntent("P001", "700.HK", "HK", "HKD", "BUY", 100, 347.6, 100, "2026-12-09", "t")
+    broker.submit_order(buy)
+    assert captured["submitted_price"] == Decimal("358.0")  # 347.6×1.03=358.03，按 0.2 价位向下取
+    first_id = captured["client_request_id"]
+    broker.submit_order(buy)
+    assert captured["client_request_id"] == first_id  # 同一意图同一个请求号，券商端可去重
+
+    sell = OrderIntent("P001", "SPY.US", "US", "USD", "SELL", 10, 724.75, 1, "2026-12-09", "t")
+    broker.submit_order(sell)
+    assert captured["submitted_price"] == Decimal("703.01")  # 724.75×0.97=703.0075，向上取到 0.01
+
+    with pytest.raises(ValueError):
+        LongbridgePaperBroker(tmp_path / "peaks.json", env_file=tmp_path / "x.env", limit_buffer=0.5)

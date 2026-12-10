@@ -243,7 +243,7 @@ def _build_paper_broker(broker_name: str, paper_dir: Path, risk_config):
     if broker_name == "local":
         return LocalPaperBroker(paper_dir / "local_account.json", risk_config)
     if broker_name == "longbridge":
-        return LongbridgePaperBroker(paper_dir / "longbridge_peaks.json")
+        return LongbridgePaperBroker(paper_dir / "longbridge_peaks.json", limit_buffer=risk_config.longbridge_limit_buffer)
     raise ValueError(f"不支持的模拟盘通道: {broker_name}")
 
 
