@@ -205,6 +205,20 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dashboard(args: argparse.Namespace) -> int:
+    from prism_trader.dashboard.server import run_dashboard_server
+
+    run_dashboard_server(
+        db_path=args.db,
+        pools_file=args.pools_file,
+        pool_name=args.pool,
+        host=args.host,
+        port=args.port,
+        open_browser=args.open,
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -260,6 +274,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runs", help="查看历次回测记录")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("dashboard", help="启动 Polaris 风格本地网页看板")
+    p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
+    p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
+    p.add_argument("--open", action="store_true", help="启动后自动打开系统浏览器")
+    p.set_defaults(func=cmd_dashboard)
     return parser
 
 

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Polaris Market Desk · 美港股量化研究看板</title>
+  <!-- 标题使用本地打包的 Caveat 手写体（assets/caveat-latin.woff2），不依赖外部字体 CDN -->
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 全幅海岸风景背景与深色遮罩 -->
+  <div class="bg-scene" aria-hidden="true">
+    <div class="bg-photo"></div>
+    <div class="bg-scrim"></div>
+  </div>
+
+  <div class="page-shell">
+    <!-- 顶部标题区 -->
+    <header class="top-header glass-card" id="top">
+      <div class="header-main">
+        <div class="title-row">
+          <h1 class="handwritten-title" id="desk-title">Polaris Market Desk</h1>
+          <span class="date-pill" id="trade-date-pill">加载中...</span>
+        </div>
+        <p class="market-oneliner" id="market-oneliner">正在读取本地行情库...</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="ghost-btn" id="refresh-all-btn"
+          title="重新读取本地行情库和台账。不会从长桥拉新数据；拉数据请在命令行运行 prism-trader fetch">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span>重新读取本地库</span>
+        </button>
+        <span class="header-hint" id="generated-at"></span>
+      </div>
+    </header>
+
+    <div class="notice-banner is-warning" id="global-notice" hidden></div>
+
+    <div class="workspace-grid">
+      <nav class="side-nav glass-card" aria-label="看板板块导航">
+        <div class="side-nav-label">Sections</div>
+        <ul class="nav-list" id="section-nav">
+          <li><a href="#sec-overview" class="nav-link active" data-target="sec-overview">概览</a></li>
+          <li><a href="#sec-signals" class="nav-link" data-target="sec-signals">今日信号</a></li>
+          <li><a href="#sec-performance" class="nav-link" data-target="sec-performance">检验表现</a></li>
+          <li><a href="#sec-ledger" class="nav-link" data-target="sec-ledger">假设台账</a></li>
+          <li><a href="#sec-watchlist" class="nav-link" data-target="sec-watchlist">自选行情</a></li>
+          <li><a href="#sec-runs" class="nav-link" data-target="sec-runs">回测记录</a></li>
+          <li><a href="#sec-data" class="nav-link" data-target="sec-data">数据质量</a></li>
+        </ul>
+      </nav>
+
+      <main class="main-column">
+        <!-- 1. 概览 -->
+        <section class="panel glass-card" id="sec-overview" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-overview">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Overview</h2>
+              <span class="section-sub">最新收盘 · 涨跌分布 · 数据是否新鲜</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-overview">
+            <div class="kpi-strip" id="overview-kpis"></div>
+            <div class="index-moves" id="index-moves"></div>
+            <div class="meta-footnote" id="overview-footnote"></div>
+          </div>
+        </section>
+
+        <!-- 2. 今日信号 -->
+        <section class="panel glass-card" id="sec-signals" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-signals">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Signals</h2>
+              <span class="section-sub">只来自通过样本外检验的假设 · 按最新收盘计算</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-signals">
+            <div id="signals-stack"></div>
+            <div class="meta-footnote">
+              <span>口径：用假设检验时选出的策略和参数，在最新收盘数据上判断应持有还是空仓；状态变化时次日开盘执行（与回测一致）</span>
+              <span>这是研究结论的机械执行结果，不是投资建议</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 检验表现 -->
+        <section class="panel glass-card" id="sec-performance" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-performance">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Out-of-sample</h2>
+              <span class="section-sub">通过的假设在检验段的权益曲线 · 策略对比等权买入持有</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-performance">
+            <div id="performance-stack"></div>
+            <div class="meta-footnote">
+              <span>口径：打开看板时按台账里的检验参数重跑检验段（只读，不写台账）；曲线起点归一为 1，按周取样</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. 假设台账 -->
+        <section class="panel glass-card" id="sec-ledger" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-ledger">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Ledger</h2>
+              <span class="section-sub">登记过的全部假设，失败的也保留 · 点击一行看详情</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-ledger">
+            <div class="kpi-strip" id="ledger-kpis"></div>
+            <div class="ledger-list" id="ledger-list"></div>
+            <div class="meta-footnote"><span>来源：research/ledger.jsonl（只追加）</span></div>
+          </div>
+        </section>
+
+        <!-- 5. 自选行情 -->
+        <section class="panel glass-card" id="sec-watchlist" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-watchlist">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Watchlist</h2>
+              <span class="section-sub">股票池行情 · 点击表头排序</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-watchlist">
+            <div class="toolbar-row">
+              <div class="segmented-tabs" role="tablist" aria-label="市场筛选">
+                <button type="button" class="seg-btn active" data-market="ALL" role="tab" aria-selected="true">全部</button>
+                <button type="button" class="seg-btn" data-market="US" role="tab" aria-selected="false">美股 US</button>
+                <button type="button" class="seg-btn" data-market="HK" role="tab" aria-selected="false">港股 HK</button>
+              </div>
+              <span class="scroll-hint">表格支持左右滑动</span>
+            </div>
+            <div class="table-scroll-wrap">
+              <table class="data-table" id="watchlist-table">
+                <thead>
+                  <tr>
+                    <th class="col-left sortable" data-sort="display_code">代码</th>
+                    <th class="col-left sortable" data-sort="name">名称</th>
+                    <th class="col-num sortable" data-sort="last_close">最新收盘</th>
+                    <th class="col-num sortable" data-sort="chg_1d">1 日</th>
+                    <th class="col-num sortable" data-sort="ret_20d">20 日</th>
+                    <th class="col-num sortable" data-sort="ret_60d">60 日</th>
+                    <th class="col-num sortable" data-sort="ret_250d">1 年</th>
+                    <th class="col-num sortable" data-sort="from_high_250d">距 1 年高点</th>
+                    <th class="col-center">60 日走势</th>
+                  </tr>
+                </thead>
+                <tbody id="watchlist-tbody"></tbody>
+              </table>
+            </div>
+            <div class="meta-footnote">
+              <span>口径：前复权日线；"最新收盘"是最近一个交易日的收盘价，不是实时价</span>
+              <span>来源：data/market.duckdb</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. 回测记录 -->
+        <section class="panel glass-card" id="sec-runs" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-runs">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Backtest Runs</h2>
+              <span class="section-sub">命令行 backtest 的最近 10 次记录</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-runs">
+            <div class="table-scroll-wrap">
+              <table class="data-table" id="runs-table">
+                <thead>
+                  <tr>
+                    <th class="col-left">时间</th>
+                    <th class="col-left">股票池</th>
+                    <th class="col-left">策略</th>
+                    <th class="col-left">区间</th>
+                    <th class="col-num">美股 收益 / 基准</th>
+                    <th class="col-num">港股 收益 / 基准</th>
+                  </tr>
+                </thead>
+                <tbody id="runs-tbody"></tbody>
+              </table>
+            </div>
+            <div class="meta-footnote"><span>来源：results/runs.jsonl。这些是探索性回测，没有经过登记和样本外检验</span></div>
+          </div>
+        </section>
+
+        <!-- 7. 数据质量 -->
+        <section class="panel glass-card" id="sec-data" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-data">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Data Quality</h2>
+              <span class="section-sub">覆盖范围 · 入库批次 · 被修正和拒绝的 K 线</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-data">
+            <div class="kpi-strip" id="data-kpis"></div>
+            <div class="flows-grid">
+              <div class="sub-glass">
+                <div class="sub-header"><h3 class="sub-title">覆盖范围</h3></div>
+                <div class="table-scroll-wrap">
+                  <table class="data-table compact">
+                    <thead><tr><th class="col-left">代码</th><th class="col-left">名称</th><th class="col-num">K 线数</th><th class="col-left">起止</th><th class="col-num">版本</th></tr></thead>
+                    <tbody id="coverage-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="sub-glass">
+                <div class="sub-header"><h3 class="sub-title">最近入库批次</h3></div>
+                <div class="table-scroll-wrap">
+                  <table class="data-table compact">
+                    <thead><tr><th class="col-left">时间（北京）</th><th class="col-left">来源</th><th class="col-num">写入</th><th class="col-num">拒绝</th></tr></thead>
+                    <tbody id="batches-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="sub-glass issues-box">
+              <div class="sub-header"><h3 class="sub-title">数据问题记录</h3><span class="edition-badge" id="issues-badge"></span></div>
+              <div class="issue-list" id="issue-list"></div>
+            </div>
+            <div class="meta-footnote"><span>来源：data/market.duckdb 的 ingest_batches 与 data_issues 表</span></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 图表悬浮提示 -->
+  <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+
+  <button type="button" class="back-to-top glass-card" id="back-to-top" aria-label="返回顶部" title="返回顶部">
+    <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="18 15 12 9 6 15" />
+    </svg>
+  </button>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -91,6 +91,7 @@ class BacktestResult:
     markets: list[MarketResult]
     fills: pd.DataFrame
     equity_curves: dict[str, pd.Series]
+    bh_curves: dict[str, pd.Series] = field(default_factory=dict)  # 等权买入持有，起点归一为 1
 
     def summary(self) -> str:
         spec = get_strategy(self.params.strategy)
@@ -176,7 +177,7 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     closes = closes[closes.index >= trade_start]  # 只评估交易区间，预热期不算
     first, last = closes.index.min(), closes.index.max()
 
-    curves, results = {}, []
+    curves, bh_curves, results = {}, {}, []
     for code in markets_used:
         market = MARKETS[code]
         syms = [s for s in pool.symbols if split_symbol(s)[1].code == code]
@@ -185,7 +186,8 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
         )
         curves[code] = curve
         m = metrics.compute(curve)
-        bh = metrics.compute(metrics.buy_and_hold_curve(closes[syms]))
+        bh_curves[code] = metrics.buy_and_hold_curve(closes[syms])
+        bh = metrics.compute(bh_curves[code])
         # 自检：回测结束时所有持仓都已平掉，所以我们重算的权益应该等于 Nautilus 账户里的现金
         gap = abs(curve.iloc[-1] - final_cash[code]) / params.starting_cash[code]
         if gap > 0.005:
@@ -219,6 +221,7 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
         markets=results,
         fills=fills,
         equity_curves=curves,
+        bh_curves=bh_curves,
     )
 
 

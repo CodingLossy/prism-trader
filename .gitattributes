@@ -1,0 +1,6 @@
+# 统一用 LF 换行，避免 Windows 上保存后整个文件都显示为修改
+* text=auto eol=lf
+*.jpg binary
+*.png binary
+*.woff2 binary
+*.duckdb binary

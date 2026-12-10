@@ -1,0 +1,636 @@
+/* Polaris Market Desk 前端渲染与交互逻辑（只读看板） */
+
+let dashboardData = null;
+let currentMarketFilter = "ALL";
+let watchSort = { key: null, dir: -1 };
+
+const MARKET_LABEL = { US: "美股", HK: "港股" };
+const CURVE_COLORS = { strategy: "#a7f3d0", bh: "#bae6fd" };
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/* 后端传来的收益率都是小数（0.0156 = 1.56%） */
+function fmtPct(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  const num = Number(v) * 100;
+  const sign = num > 0 ? "+" : "";
+  return `${sign}${num.toFixed(digits)}%`;
+}
+
+function fmtPrice(v, currency) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  const prefix = currency === "HKD" ? "HK$" : "$";
+  return `${prefix}${Number(v).toFixed(2)}`;
+}
+
+function toneClass(v) {
+  const num = Number(v);
+  if (num > 0) return "tone-up";
+  if (num < 0) return "tone-down";
+  return "tone-flat";
+}
+
+function buildSparkline(values) {
+  const vals = (values || []).filter((v) => v !== null);
+  if (vals.length < 2) return "";
+  const w = 120;
+  const h = 28;
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = max - min || 1;
+  const points = vals
+    .map((v, i) => `${((i / (vals.length - 1)) * w).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`)
+    .join(" ");
+  const stroke = vals[vals.length - 1] >= vals[0] ? "#a7f3d0" : "#fca5a5";
+  return `<svg class="sparkline-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <polyline fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${points}" />
+  </svg>`;
+}
+
+function emptyState(text) {
+  return `<div class="empty-state">${esc(text)}</div>`;
+}
+
+/* ------------------------------------------------------------ 顶部与概览 */
+
+function renderHeader(data) {
+  const ov = data.overview;
+  document.getElementById("desk-title").textContent = data.meta.title;
+  document.getElementById("trade-date-pill").textContent = data.meta.latest_close
+    ? `最新收盘 ${data.meta.latest_close}`
+    : "本地库无数据";
+  document.getElementById("generated-at").textContent = `读取于 ${data.meta.generated_at}`;
+
+  const parts = ov.index_moves.map((m) => `${m.name} ${fmtPct(m.chg_1d)}`);
+  ov.markets.forEach((m) => parts.push(`${MARKET_LABEL[m.market]} ${m.up}/${m.total} 上涨`));
+  document.getElementById("market-oneliner").textContent = parts.join(" · ") || "本地行情库暂无数据";
+
+  const notices = [];
+  if (ov.demo_data) notices.push("当前股票池包含合成的演示数据（source=demo），所有数字都没有参考价值，只用于验证流程。");
+  ov.markets
+    .filter((m) => m.stale)
+    .forEach((m) =>
+      notices.push(`${MARKET_LABEL[m.market]}最新数据是 ${m.last_date}，已经 ${m.days_since} 天没更新。请在命令行运行 prism-trader fetch 拉取新数据。`)
+    );
+  const banner = document.getElementById("global-notice");
+  banner.hidden = notices.length === 0;
+  banner.innerHTML = notices.map((n) => `<div>${esc(n)}</div>`).join("");
+}
+
+function renderOverview(data) {
+  const ov = data.overview;
+  const lg = data.ledger;
+  const tiles = ov.markets.map(
+    (m) => `
+    <div class="kpi-tile">
+      <div class="kpi-label">${MARKET_LABEL[m.market]}上涨 · ${esc(m.last_date)}</div>
+      <div class="kpi-value">${m.up} / ${m.total}</div>
+      <div class="kpi-sub ${toneClass(m.avg_chg)}">平均 ${fmtPct(m.avg_chg)}</div>
+    </div>`
+  );
+  tiles.push(`
+    <div class="kpi-tile">
+      <div class="kpi-label">通过检验的假设</div>
+      <div class="kpi-value">${lg.passed} / ${lg.hypotheses.length}</div>
+      <div class="kpi-sub">累计试验 ${lg.total_trials} 组参数</div>
+    </div>`);
+  const signalCount = data.signals.reduce((n, g) => n + g.items.filter((i) => i.changed).length, 0);
+  tiles.push(`
+    <div class="kpi-tile">
+      <div class="kpi-label">今日状态变化</div>
+      <div class="kpi-value ${signalCount ? "tone-up" : ""}">${signalCount} 个</div>
+      <div class="kpi-sub">下一交易日开盘执行</div>
+    </div>`);
+  document.getElementById("overview-kpis").innerHTML = tiles.join("");
+
+  document.getElementById("index-moves").innerHTML = ov.index_moves
+    .map(
+      (m) => `
+      <div class="index-chip">
+        <span class="stock-title">${esc(m.name)}</span>
+        <span class="price-num">${fmtPrice(m.last_close, m.currency)}</span>
+        <span class="${toneClass(m.chg_1d)}">${fmtPct(m.chg_1d)}</span>
+      </div>`
+    )
+    .join("");
+
+  document.getElementById("overview-footnote").innerHTML = `
+    <span>来源：data/market.duckdb（${esc(ov.data_sources.join(", ") || "无")}）· 股票池 ${esc(data.meta.pool)}</span>`;
+}
+
+/* ------------------------------------------------------------ 今日信号 */
+
+function renderSignals(groups) {
+  const stack = document.getElementById("signals-stack");
+  if (!groups.length) {
+    stack.innerHTML = emptyState(
+      "台账里还没有通过样本外检验的假设，所以没有可用的信号。按 README 的研究流程登记并检验一个假设后，这里才会出现信号。"
+    );
+    return;
+  }
+  stack.innerHTML = groups
+    .map((g) => {
+      const head = `
+        <div class="edition-header">
+          <div class="edition-title-wrap">
+            <h3 class="edition-title">${esc(g.id)} · ${esc(g.strategy)}</h3>
+            <span class="edition-badge">检验通过 ${esc(g.tested_range[0])} ~ ${esc(g.tested_range[1])}</span>
+            ${g.demo_data ? `<span class="edition-badge badge-warn">检验用的是演示数据</span>` : ""}
+          </div>
+          <span class="edition-focus">${esc(g.title)}</span>
+        </div>`;
+      if (g.unsupported) return `<div class="edition-block">${head}${emptyState(g.unsupported)}</div>`;
+      const cards = g.items
+        .map(
+          (s) => `
+          <article class="rec-card ${s.changed ? "is-pinned" : ""}">
+            <div class="rec-card-top">
+              <div class="rec-stock-info">
+                <span class="stock-title">${esc(s.name)}</span>
+                <span class="stock-code">${esc(s.symbol)}</span>
+                ${s.changed ? `<span class="pin-tag">今日变化</span>` : ""}
+              </div>
+              <span class="action-pill ${s.state === "持有" ? "action-buy" : "action-watch"}">${esc(s.state)}</span>
+            </div>
+            <div class="rec-levels">
+              <div class="level-cell"><span class="level-k">最新收盘</span><span class="level-v">${fmtPrice(s.last_close, s.currency)}</span></div>
+              <div class="level-cell"><span class="level-k">${esc(g.params.slow_period)} 日均线</span><span class="level-v">${fmtPrice(s.slow_ma, s.currency)}</span></div>
+              <div class="level-cell"><span class="level-k">距均线</span><span class="level-v ${toneClass(s.gap_to_slow)}">${fmtPct(s.gap_to_slow)}</span></div>
+              <div class="level-cell"><span class="level-k">已持续</span><span class="level-v">${s.days_in_state} 个交易日</span></div>
+            </div>
+            <p class="rec-note">${
+              s.next_action
+                ? `<strong class="${s.state === "持有" ? "tone-up" : "tone-down"}">${esc(s.next_action)}</strong> · `
+                : ""
+            }基于 ${esc(s.last_date)} 收盘</p>
+          </article>`
+        )
+        .join("");
+      return `<div class="edition-block">${head}<div class="rec-cards-grid">${cards}</div></div>`;
+    })
+    .join("");
+}
+
+/* ------------------------------------------------------------ 检验表现（权益曲线） */
+
+const chartRegistry = new Map();
+
+function buildEquityChart(id, strat, bh) {
+  const W = 560;
+  const H = 220;
+  const pad = { l: 44, r: 12, t: 12, b: 24 };
+  const vals = strat.map((p) => p[1]).concat(bh.map((p) => p[1])).filter((v) => v !== null);
+  if (strat.length < 2 || !vals.length) return emptyState("数据不足，画不出曲线");
+  let min = Math.min(...vals);
+  let max = Math.max(...vals);
+  const span = max - min || 1;
+  min -= span * 0.05;
+  max += span * 0.05;
+  const n = strat.length;
+  const x = (i) => pad.l + (i / (n - 1)) * (W - pad.l - pad.r);
+  const y = (v) => pad.t + (1 - (v - min) / (max - min)) * (H - pad.t - pad.b);
+  const line = (pts) => pts.map((p, i) => (p[1] === null ? null : `${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`)).filter(Boolean).join(" ");
+
+  const ticks = 4;
+  let grid = "";
+  for (let k = 0; k <= ticks; k++) {
+    const v = min + ((max - min) * k) / ticks;
+    grid += `<line class="chart-grid" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" />
+      <text class="chart-axis" x="${pad.l - 6}" y="${(y(v) + 3).toFixed(1)}" text-anchor="end">${v.toFixed(2)}</text>`;
+  }
+  const baseY = y(1);
+  const years = [];
+  strat.forEach((p, i) => {
+    const yr = p[0].slice(0, 4);
+    if (!years.length || years[years.length - 1].yr !== yr) years.push({ yr, i });
+  });
+  const xLabels = years
+    .map((o) => `<text class="chart-axis" x="${x(o.i).toFixed(1)}" y="${H - 6}" text-anchor="middle">${o.yr}</text>`)
+    .join("");
+
+  chartRegistry.set(id, { strat, bh, x, n, pad, W, H, y });
+  return `
+    <svg class="equity-svg" id="${id}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="权益曲线">
+      ${grid}
+      <line class="chart-base" x1="${pad.l}" x2="${W - pad.r}" y1="${baseY.toFixed(1)}" y2="${baseY.toFixed(1)}" />
+      ${xLabels}
+      <polyline class="curve-bh" fill="none" stroke="${CURVE_COLORS.bh}" points="${line(bh)}" />
+      <polyline class="curve-strat" fill="none" stroke="${CURVE_COLORS.strategy}" points="${line(strat)}" />
+      <line class="chart-cursor" x1="0" x2="0" y1="${pad.t}" y2="${H - pad.b}" visibility="hidden" />
+      <rect class="chart-hit" x="${pad.l}" y="${pad.t}" width="${W - pad.l - pad.r}" height="${H - pad.t - pad.b}" fill="transparent" />
+    </svg>`;
+}
+
+function metricRow(label, a, b, fmt, higherIsBetter = true) {
+  const better = a !== null && b !== null && (higherIsBetter ? a > b : a < b);
+  return `<tr><td class="col-left">${label}</td>
+    <td class="col-num ${better ? "tone-up" : ""}">${fmt(a)}</td>
+    <td class="col-num">${fmt(b)}</td></tr>`;
+}
+
+function renderPerformance(items) {
+  const stack = document.getElementById("performance-stack");
+  chartRegistry.clear();
+  if (!items.length) {
+    stack.innerHTML = emptyState("还没有通过检验的假设。");
+    return;
+  }
+  stack.innerHTML = items
+    .map((h) => {
+      if (h.error) return `<div class="edition-block">${emptyState(`${h.id} 重跑检验段失败：${h.error}`)}</div>`;
+      const blocks = h.markets
+        .map((m, idx) => {
+          const id = `chart-${h.id}-${m.market}`;
+          const k = m.metrics;
+          const num = (v) => (v === null ? "—" : Number(v).toFixed(2));
+          return `
+          <div class="sub-glass perf-box">
+            <div class="sub-header">
+              <h3 class="sub-title">${MARKET_LABEL[m.market]}</h3>
+              <div class="chart-legend">
+                <span><i style="background:${CURVE_COLORS.strategy}"></i>策略</span>
+                <span><i style="background:${CURVE_COLORS.bh}"></i>等权买入持有</span>
+              </div>
+            </div>
+            ${buildEquityChart(id, m.strategy_curve, m.bh_curve)}
+            <table class="data-table compact metrics-table">
+              <thead><tr><th class="col-left">指标</th><th class="col-num">策略</th><th class="col-num">买入持有</th></tr></thead>
+              <tbody>
+                ${metricRow("总收益", k.total_return, k.bh_total_return, (v) => fmtPct(v, 1))}
+                ${metricRow("年化收益", k.cagr, k.bh_cagr, (v) => fmtPct(v, 1))}
+                ${metricRow("夏普", k.sharpe, k.bh_sharpe, num)}
+                ${metricRow("最大回撤", k.max_drawdown, k.bh_max_drawdown, (v) => fmtPct(v, 1))}
+                <tr><td class="col-left">成交笔数</td><td class="col-num">${k.trades}</td><td class="col-num">—</td></tr>
+              </tbody>
+            </table>
+          </div>`;
+        })
+        .join("");
+      return `
+        <div class="edition-block">
+          <div class="edition-header">
+            <div class="edition-title-wrap">
+              <h3 class="edition-title">${esc(h.id)} · ${esc(h.strategy)}</h3>
+              <span class="edition-badge">检验段 ${esc(h.range[0])} ~ ${esc(h.range[1])}</span>
+              ${h.demo_data ? `<span class="edition-badge badge-warn">演示数据</span>` : ""}
+            </div>
+            <span class="edition-focus">${esc(h.title)}</span>
+          </div>
+          <div class="flows-grid">${blocks}</div>
+        </div>`;
+    })
+    .join("");
+}
+
+function setupChartHover() {
+  const tip = document.getElementById("chart-tooltip");
+  document.getElementById("performance-stack").addEventListener("mousemove", (e) => {
+    const svg = e.target.closest(".equity-svg");
+    if (!svg || !chartRegistry.has(svg.id)) {
+      tip.hidden = true;
+      return;
+    }
+    const c = chartRegistry.get(svg.id);
+    const rect = svg.getBoundingClientRect();
+    const sx = ((e.clientX - rect.left) / rect.width) * c.W;
+    const i = Math.max(0, Math.min(c.n - 1, Math.round(((sx - c.pad.l) / (c.W - c.pad.l - c.pad.r)) * (c.n - 1))));
+    const cursor = svg.querySelector(".chart-cursor");
+    cursor.setAttribute("x1", c.x(i));
+    cursor.setAttribute("x2", c.x(i));
+    cursor.setAttribute("visibility", "visible");
+    const s = c.strat[i];
+    const b = c.bh[i];
+    tip.innerHTML = `<div class="tip-date">${esc(s[0])}</div>
+      <div><i style="background:${CURVE_COLORS.strategy}"></i>策略 ${s[1] === null ? "—" : fmtPct(s[1] - 1, 1)}</div>
+      <div><i style="background:${CURVE_COLORS.bh}"></i>买入持有 ${b && b[1] !== null ? fmtPct(b[1] - 1, 1) : "—"}</div>`;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(e.clientX + 14, window.innerWidth - 180)}px`;
+    tip.style.top = `${e.clientY + 14}px`;
+  });
+  document.getElementById("performance-stack").addEventListener("mouseleave", () => {
+    tip.hidden = true;
+    document.querySelectorAll(".chart-cursor").forEach((el) => el.setAttribute("visibility", "hidden"));
+  });
+}
+
+/* ------------------------------------------------------------ 假设台账 */
+
+const CRITERIA_FORMAT = {
+  min_sharpe: (v) => `夏普不低于 ${v}`,
+  min_excess_cagr: (v) => `年化收益比买入持有高至少 ${fmtPct(v, 1)}`,
+  min_return_ratio: (v) => `总收益至少是买入持有的 ${Math.round(v * 100)}%`,
+  max_drawdown_floor: (v) => `最大回撤不差于 ${fmtPct(v, 0)}`,
+  min_drawdown_improvement: (v) => `回撤比买入持有改善至少 ${Math.round(v * 100)} 个百分点`,
+  min_trades: (v) => `成交笔数不少于 ${v}`,
+};
+
+function fmtParams(params) {
+  return Object.entries(params || {})
+    .map(([k, v]) => `${k.replace("_period", "")}=${v}`)
+    .join(", ");
+}
+
+function statusPill(status) {
+  const cls = status === "通过" ? "action-buy" : status === "失败" ? "action-trim" : "action-watch";
+  return `<span class="action-pill ${cls}">${esc(status)}</span>`;
+}
+
+function renderLedger(lg) {
+  document.getElementById("ledger-kpis").innerHTML = `
+    <div class="kpi-tile"><div class="kpi-label">登记</div><div class="kpi-value">${lg.hypotheses.length}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">已检验</div><div class="kpi-value">${lg.tested}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">通过</div><div class="kpi-value tone-up">${lg.passed}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">累计试验参数组</div><div class="kpi-value">${lg.total_trials}</div>
+      <div class="kpi-sub">试得越多，碰巧通过的概率越大</div></div>`;
+
+  const list = document.getElementById("ledger-list");
+  if (!lg.hypotheses.length) {
+    list.innerHTML = emptyState("台账是空的。在 research/hypotheses 下写假设文件，然后运行 prism-trader hypo register <编号>。");
+    return;
+  }
+  list.innerHTML = lg.hypotheses
+    .map((r) => {
+      const d = lg.details[r.id];
+      const criteria = Object.entries(d.criteria)
+        .map(([k, v]) => `<li>${esc(CRITERIA_FORMAT[k] ? CRITERIA_FORMAT[k](v) : `${k} ${v}`)}</li>`)
+        .join("");
+      const trials = d.trials
+        .map(
+          (t) =>
+            `<li class="${JSON.stringify(t.params) === JSON.stringify(d.chosen_params) ? "tone-up" : ""}">${esc(
+              fmtParams(t.params)
+            )} → 得分 ${t.score}</li>`
+        )
+        .join("");
+      const test = d.last_test
+        ? [...d.last_test.markets]
+            .sort((a, b) => ["US", "HK"].indexOf(a.market) - ["US", "HK"].indexOf(b.market))
+            .map(
+              (m) => `
+              <div class="check-block">
+                <div>${MARKET_LABEL[m.market]} ${statusPill(m.passed ? "通过" : "失败")}</div>
+                <ul>${m.checks.map((c) => `<li class="${c.passed ? "tone-up" : "tone-down"}">${c.passed ? "✓" : "✗"} ${esc(c.detail)}</li>`).join("")}</ul>
+              </div>`
+            )
+            .join("")
+        : `<p class="sub-disclaimer">还没有检验。</p>`;
+      return `
+        <details class="ledger-item">
+          <summary>
+            <span class="ledger-id">${esc(r.id)}</span>
+            ${statusPill(r.status)}
+            <span class="ledger-title">${esc(r.title)}</span>
+            <span class="ledger-meta">登记 ${esc(r.registered)} · 试验 ${r.trials} 组${r.retests ? ` · <span class="tone-down">重复检验 ${r.retests} 次</span>` : ""}${r.demo_data ? " · 演示数据" : ""}</span>
+          </summary>
+          <div class="ledger-detail">
+            <p>${esc(d.statement)}</p>
+            ${d.prior_exposure ? `<p class="sub-disclaimer">登记前已知情况：${esc(d.prior_exposure)}</p>` : ""}
+            <div class="ledger-grid">
+              <div><h4>设定</h4><ul>
+                <li>股票池 ${esc(d.pool)}</li>
+                <li>训练段 ${esc(d.train[0])} ~ ${esc(d.train[1])}</li>
+                <li>检验段 ${esc(d.test[0])} ~ ${esc(d.test[1])}</li>
+              </ul><h4>通过标准（每个市场都要满足）</h4><ul>${criteria}</ul></div>
+              <div><h4>训练段参数（绿色为选中）</h4><ul>${trials || "<li>还没训练</li>"}</ul></div>
+              <div><h4>检验结果${d.last_test && d.last_test.retest ? "（重复检验）" : ""}</h4>${test}</div>
+            </div>
+          </div>
+        </details>`;
+    })
+    .join("");
+}
+
+/* ------------------------------------------------------------ 自选行情 */
+
+function renderWatchlist(rows) {
+  let list = rows.filter((s) => currentMarketFilter === "ALL" || s.market === currentMarketFilter);
+  if (watchSort.key) {
+    const k = watchSort.key;
+    list = [...list].sort((a, b) => {
+      const va = a[k];
+      const vb = b[k];
+      if (va === null || va === undefined) return 1;
+      if (vb === null || vb === undefined) return -1;
+      if (typeof va === "string") return va.localeCompare(vb, "zh") * watchSort.dir;
+      return (va - vb) * watchSort.dir;
+    });
+  }
+  document.querySelectorAll("#watchlist-table th.sortable").forEach((th) => {
+    th.classList.toggle("sorted-asc", th.dataset.sort === watchSort.key && watchSort.dir === 1);
+    th.classList.toggle("sorted-desc", th.dataset.sort === watchSort.key && watchSort.dir === -1);
+  });
+  document.getElementById("watchlist-tbody").innerHTML = list.length
+    ? list
+        .map(
+          (s) => `
+      <tr>
+        <td class="col-left"><span>${esc(s.display_code)}</span><span class="market-tag">${esc(s.market)}</span></td>
+        <td class="col-left">${esc(s.name)}</td>
+        <td class="col-num" title="${esc(s.last_date)} 收盘">${fmtPrice(s.last_close, s.currency)}<div class="cell-sub">${esc(s.last_date.slice(5))}</div></td>
+        <td class="col-num ${toneClass(s.chg_1d)}">${fmtPct(s.chg_1d)}</td>
+        <td class="col-num ${toneClass(s.ret_20d)}">${fmtPct(s.ret_20d, 1)}</td>
+        <td class="col-num ${toneClass(s.ret_60d)}">${fmtPct(s.ret_60d, 1)}</td>
+        <td class="col-num ${toneClass(s.ret_250d)}">${fmtPct(s.ret_250d, 1)}</td>
+        <td class="col-num ${toneClass(s.from_high_250d)}">${fmtPct(s.from_high_250d, 1)}</td>
+        <td class="col-center">${buildSparkline(s.sparkline)}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="9">${emptyState("没有数据")}</td></tr>`;
+}
+
+/* ------------------------------------------------------------ 回测记录 */
+
+function renderRuns(runs) {
+  const cell = (r, code) => {
+    const m = r.markets.find((x) => x.market === code);
+    if (!m) return "—";
+    return `<span class="${m.total_return > m.bh_return ? "tone-up" : ""}">${fmtPct(m.total_return, 1)}</span> / ${fmtPct(m.bh_return, 1)}`;
+  };
+  document.getElementById("runs-tbody").innerHTML = runs.length
+    ? runs
+        .map(
+          (r) => `
+      <tr>
+        <td class="col-left">${esc(r.run_at)}</td>
+        <td class="col-left">${esc(r.pool)}</td>
+        <td class="col-left">${esc(r.strategy)}${r.demo_data ? ` <span class="market-tag">演示</span>` : ""}</td>
+        <td class="col-left">${esc(r.range[0])} ~ ${esc(r.range[1])}</td>
+        <td class="col-num">${cell(r, "US")}</td>
+        <td class="col-num">${cell(r, "HK")}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="6">${emptyState("还没有回测记录。运行 prism-trader backtest 后会出现在这里。")}</td></tr>`;
+}
+
+/* ------------------------------------------------------------ 数据质量 */
+
+function renderDataQuality(dq) {
+  const c = dq.issue_counts;
+  document.getElementById("data-kpis").innerHTML = `
+    <div class="kpi-tile"><div class="kpi-label">股票数</div><div class="kpi-value">${dq.coverage.length}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">数据问题（全部批次）</div><div class="kpi-value">${c.total}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">小偏差已修正</div><div class="kpi-value">${c.fixed}</div></div>
+    <div class="kpi-tile"><div class="kpi-label">拒绝入库</div><div class="kpi-value ${c.rejected ? "tone-down" : ""}">${c.rejected}</div></div>`;
+
+  document.getElementById("coverage-tbody").innerHTML = dq.coverage
+    .map(
+      (r) => `<tr>
+        <td class="col-left">${esc(r.symbol)}</td><td class="col-left">${esc(r.name)}</td>
+        <td class="col-num">${r.bars}</td><td class="col-left">${esc(r.first_date)} ~ ${esc(r.last_date)}</td>
+        <td class="col-num">${r.batches}</td></tr>`
+    )
+    .join("");
+
+  document.getElementById("batches-tbody").innerHTML = dq.batches
+    .map(
+      (b) => `<tr>
+        <td class="col-left">${esc(b.ingested_at)}</td>
+        <td class="col-left">${esc(b.source)}${b.source === "demo" ? ` <span class="market-tag">假数据</span>` : ""}</td>
+        <td class="col-num">${b.rows_written}</td>
+        <td class="col-num ${b.rows_rejected ? "tone-down" : ""}">${b.rows_rejected}</td></tr>`
+    )
+    .join("");
+
+  document.getElementById("issues-badge").textContent = `最近 ${dq.recent_issues.length} 条`;
+  document.getElementById("issue-list").innerHTML = dq.recent_issues.length
+    ? dq.recent_issues
+        .map(
+          (i) => `<div class="issue-row ${i.issue.includes("已修正") ? "" : "is-rejected"}">
+            <span class="stock-code">${esc(i.symbol)}</span>
+            <span>${esc(i.trade_date || "")}</span>
+            <span>${esc(i.issue)}</span></div>`
+        )
+        .join("")
+    : emptyState("没有数据问题记录。");
+}
+
+/* ------------------------------------------------------------ 加载与交互 */
+
+function renderAll(data) {
+  dashboardData = data;
+  renderHeader(data);
+  renderOverview(data);
+  renderSignals(data.signals);
+  renderPerformance(data.performance);
+  renderLedger(data.ledger);
+  renderWatchlist(data.watchlist);
+  renderRuns(data.runs);
+  renderDataQuality(data.data_quality);
+}
+
+async function fetchDashboard(refresh = false) {
+  const res = await fetch(refresh ? "/api/dashboard?refresh=1" : "/api/dashboard", { cache: "no-store" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+  return body;
+}
+
+function setupInteractions() {
+  // 1. 板块折叠
+  document.querySelectorAll("[data-collapsible]").forEach((panel) => {
+    const header = panel.querySelector(".panel-header");
+    if (!header) return;
+    header.addEventListener("click", () => {
+      const collapsed = panel.classList.toggle("is-collapsed");
+      header.setAttribute("aria-expanded", String(!collapsed));
+    });
+  });
+
+  // 2. 自选行情市场切换
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentMarketFilter = btn.dataset.market || "ALL";
+      document.querySelectorAll(".seg-btn").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      if (dashboardData) renderWatchlist(dashboardData.watchlist);
+    });
+  });
+
+  // 3. 自选行情表头排序（再点一次反向）
+  document.querySelectorAll("#watchlist-table th.sortable").forEach((th) => {
+    th.addEventListener("click", () => {
+      const key = th.dataset.sort;
+      watchSort = watchSort.key === key ? { key, dir: -watchSort.dir } : { key, dir: -1 };
+      if (dashboardData) renderWatchlist(dashboardData.watchlist);
+    });
+  });
+
+  // 4. 重新读取本地库
+  const refreshBtn = document.getElementById("refresh-all-btn");
+  const refreshLabel = refreshBtn.querySelector("span");
+  refreshBtn.addEventListener("click", async () => {
+    refreshBtn.disabled = true;
+    refreshLabel.textContent = "读取中...";
+    try {
+      renderAll(await fetchDashboard(true));
+      refreshLabel.textContent = "已更新";
+    } catch (err) {
+      console.error(err);
+      refreshLabel.textContent = "读取失败";
+    } finally {
+      setTimeout(() => {
+        refreshLabel.textContent = "重新读取本地库";
+        refreshBtn.disabled = false;
+      }, 1200);
+    }
+  });
+
+  // 5. 导航：点击时展开已折叠的目标板块，滚动时高亮当前板块
+  const navLinks = Array.from(document.querySelectorAll(".nav-link"));
+  navLinks.forEach((link) => {
+    link.addEventListener("click", () => {
+      navLinks.forEach((l) => l.classList.toggle("active", l === link));
+      const panel = document.getElementById(link.dataset.target);
+      if (panel && panel.classList.contains("is-collapsed")) {
+        panel.classList.remove("is-collapsed");
+        panel.querySelector(".panel-header")?.setAttribute("aria-expanded", "true");
+      }
+    });
+  });
+  const sections = Array.from(document.querySelectorAll("section.panel"));
+  const updateActiveNav = () => {
+    let activeId = sections[0]?.id;
+    if (window.scrollY > 80) {
+      for (const sec of sections) if (sec.getBoundingClientRect().top <= 140) activeId = sec.id;
+    }
+    navLinks.forEach((l) => l.classList.toggle("active", l.dataset.target === activeId));
+  };
+  updateActiveNav();
+
+  // 6. 返回顶部
+  const backBtn = document.getElementById("back-to-top");
+  window.addEventListener(
+    "scroll",
+    () => {
+      backBtn.classList.toggle("visible", window.scrollY > 300);
+      updateActiveNav();
+    },
+    { passive: true }
+  );
+  backBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+
+  // 7. 权益曲线悬浮查看
+  setupChartHover();
+}
+
+async function init() {
+  setupInteractions();
+  try {
+    renderAll(await fetchDashboard(false));
+  } catch (err) {
+    document.getElementById("market-oneliner").textContent = `读取本地数据失败：${err.message}`;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);
