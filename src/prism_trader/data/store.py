@@ -351,6 +351,15 @@ class BarStore:
         ).fetchall()
         return dict(rows)
 
+    def last_dates(self, symbols: list[str], adjust: str = "none") -> dict[str, date]:
+        """主数据表里每只股票最新的交易日。"""
+        rows = self.con.execute(
+            "SELECT symbol, max(trade_date) FROM daily_bars WHERE symbol IN (SELECT unnest(?::VARCHAR[])) "
+            "AND adjust = ? GROUP BY symbol",
+            [symbols, adjust],
+        ).fetchall()
+        return {s: pd.Timestamp(d).date() for s, d in rows}
+
     def latest_sources(self, symbols: list[str], adjust: str = "none") -> dict[str, str]:
         """每只股票最新一根K线来自哪个数据源（主数据表）。用来发现正在使用备用数据。"""
         rows = self.con.execute(

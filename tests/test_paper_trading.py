@@ -557,19 +557,34 @@ def test_daily_falls_back_to_tencent_when_longbridge_fails(paper_env, tmp_path):
     from prism_trader.ops.daily import run_daily
 
     _, pools, db, ledger, paper_dir, *_ = paper_env
+    with BarStore(db) as s:  # 长桥已有的不复权历史（这里和前复权相同）
+        data = s.load(["SPY.US", "QQQ.US", "2800.HK"], adjust="forward")
+        s.ingest({sym: df.reset_index(drop=True).assign(
+            trade_date=[ts.tz_convert(__import__("prism_trader.markets", fromlist=["x"]).split_symbol(sym)[1].tz).date()
+                        for ts in df.index]) for sym, df in data.items()}, source="longbridge", adjust="none")
 
     def broken(symbols, start, end):
         raise ConnectionError("长桥连接超时")
 
+    seen = {}
+    new_day = _fake_fetcher(db, date(2025, 1, 2))
+
+    def tencent(symbols, start, end):  # 腾讯备用：只有不复权
+        seen["start"] = start
+        by_adj, _ = new_day(symbols, start, end)
+        return {"none": by_adj["forward"]}, {}
+
     risk = tmp_path / "risk.toml"
     risk.write_text("", encoding="utf-8")
     r = run_daily(db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
-                  extra_pools=(), fetcher=broken, fallback_fetcher=_fake_fetcher(db, date(2025, 1, 2)),
+                  extra_pools=(), fetcher=broken, fallback_fetcher=tencent,
                   today=date(2025, 1, 3), now_utc=pd.Timestamp("2025-01-02 22:30", tz="UTC"),
                   report_dir=tmp_path / "daily")
+    assert seen["start"] == date(2024, 12, 4)  # 备用只拉最近 30 天
     fetch_alerts = [a for a in r.alerts if a.step == "拉取数据"]
     assert {a.level for a in fetch_alerts} == {"警告"}  # 长桥失败 + 改用备用，都不是错误
-    assert r.fetched["source"] == "tencent" and r.fetched["rows_written"] == 3
+    # 新的 1 天：不复权 3 只 + 前复权顺延 3 只（ratio 没有历史，不顺延）
+    assert r.fetched["source"] == "tencent" and r.fetched["rows_written"] == 6
     assert "腾讯备用源" in r.text()
     assert not r.has_errors and r.paper[0]["submitted"] == 3
     with BarStore(db) as s:

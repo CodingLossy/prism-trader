@@ -34,6 +34,8 @@ log = logging.getLogger(__name__)
 HISTORY_START = date(2016, 1, 1)
 # 一个市场的最新收盘超过这么多天没更新，就提醒（长假会多几天，所以留了余量）
 STALE_DAYS = 4
+# 备用数据源往回补多少天（长桥断几天也能补上）
+FALLBACK_DAYS = 30
 
 # fetcher(symbols, start, end) -> ({复权方式: {symbol: DataFrame}}, {symbol: lot_size})
 # 复权方式为 "none" 和 "forward"；两份都有时会自动计算等比前复权 "ratio"
@@ -127,8 +129,8 @@ def tencent_fetcher(symbols: list[str], start: date, end: date):
     from prism_trader.data.tencent_source import TencentSource
 
     source = TencentSource()
-    bars = {adj: {s: source.daily_bars(s, start, end, adj) for s in symbols} for adj in ("none", "forward")}
-    return bars, {}
+    # 腾讯只有可靠的不复权数据；复权序列在入库后按长桥的复权因子顺延（见 _ingest_fetch）
+    return {"none": {s: source.daily_bars(s, start, end, "none") for s in symbols}}, {}
 
 
 def tencent_reference():
@@ -139,17 +141,26 @@ def tencent_reference():
 
 def _ingest_fetch(report: DailyReport, db_path: Path, symbols: list[str], source: str,
                   fetcher: Fetcher, today: date) -> None:
-    by_adjust, lots = fetcher(symbols, HISTORY_START, today)
+    # 主数据源每天重拉全部历史（前复权会整体变化）；备用源只补最近缺的交易日
+    start = HISTORY_START if source == "longbridge" else today - timedelta(days=FALLBACK_DAYS)
+    by_adjust, lots = fetcher(symbols, start, today)
     results = []
     with BarStore(db_path) as store:
         if lots:
             store.save_lot_sizes(lots)
-        for adjust, bars in by_adjust.items():
-            results.append(store.ingest(bars, source=source, adjust=adjust, note="daily"))
-        if {"none", "forward"} <= set(by_adjust):
-            from prism_trader.data.adjust import derive_ratio
+        if set(by_adjust) == {"none"}:
+            from prism_trader.data.adjust import append_new_days, extend_adjusted
 
-            results.append(derive_ratio(store, symbols, note="daily"))
+            results.append(append_new_days(store, by_adjust["none"], source=source, note="daily 备用"))
+            for adjust in ("forward", "ratio"):
+                results.append(extend_adjusted(store, symbols, adjust, source=source, note="daily 备用顺延"))
+        else:
+            for adjust, bars in by_adjust.items():
+                results.append(store.ingest(bars, source=source, adjust=adjust, note="daily"))
+            if {"none", "forward"} <= set(by_adjust):
+                from prism_trader.data.adjust import derive_ratio
+
+                results.append(derive_ratio(store, symbols, note="daily"))
     report.fetched = {
         "source": source,
         "symbols": len(symbols),
@@ -170,10 +181,8 @@ def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today:
     start = today - timedelta(days=days)
     try:
         with BarStore(db_path) as store:
-            errors = fetch_reference(store, reference_factory(), symbols, start, today,
-                                     adjusts=("none",), note="daily xcheck")
-            xr = run_xcheck(store, symbols, start=start, end=today, with_returns=False,
-                            run_at=report.run_at, now_utc=now, fetch_errors=errors)
+            errors = fetch_reference(store, reference_factory(), symbols, start, today, note="daily xcheck")
+            xr = run_xcheck(store, symbols, start=start, end=today, run_at=report.run_at, now_utc=now, fetch_errors=errors)
     except Exception as exc:  # noqa: BLE001
         log.exception("交叉核对失败")
         report.add("提示", "交叉核对", f"腾讯核对没有完成：{type(exc).__name__}: {exc}")
@@ -183,7 +192,7 @@ def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today:
         "days": days,
         "ok": status.count("一致"),
         "diff": status.count("有差异"),
-        "missing": status.count("腾讯无数据") + status.count("腾讯拉取失败"),
+        "missing": status.count("腾讯无数据") + status.count("腾讯拉取失败") + status.count("腾讯数据不全"),
     }
     for s in xr.symbols:
         if s.status != "有差异":
@@ -248,8 +257,8 @@ def run_daily(
                 _ingest_fetch(report, db_path, symbols, name, fn, today)
                 fetched_from = name
                 if name != "longbridge":
-                    report.add("警告", "拉取数据", "今天改用腾讯备用数据。腾讯前复权口径可能和长桥不同，"
-                               "用 forward 口径的假设信号可能略有差别；长桥恢复后会自动换回")
+                    report.add("警告", "拉取数据", "今天改用腾讯备用数据：新的不复权价格来自腾讯，复权价格按长桥最后的"
+                               "复权因子顺延。期间如有除权除息，要等长桥恢复后才会体现；长桥恢复后自动换回")
                 break
             except Exception as exc:  # noqa: BLE001
                 log.exception("拉取数据失败（%s）", name)
