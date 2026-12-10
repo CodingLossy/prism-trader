@@ -386,11 +386,14 @@ function renderLedger(lg) {
             <span class="ledger-id">${esc(r.id)}</span>
             ${statusPill(r.status)}
             <span class="ledger-title">${esc(r.title)}</span>
-            <span class="ledger-meta">登记 ${esc(r.registered)} · 试验 ${r.trials} 组${r.retests ? ` · <span class="tone-down">重复检验 ${r.retests} 次</span>` : ""}${r.demo_data ? " · 演示数据" : ""}</span>
+            <span class="ledger-meta">登记 ${esc(r.registered)} · 试验 ${r.trials} 组${r.retests ? ` · <span class="tone-down">重复检验 ${r.retests} 次</span>` : ""}${r.notes ? ` · 备注 ${r.notes} 条` : ""}${r.demo_data ? " · 演示数据" : ""}</span>
           </summary>
           <div class="ledger-detail">
             <p>${esc(d.statement)}</p>
             ${d.prior_exposure ? `<p class="sub-disclaimer">登记前已知情况：${esc(d.prior_exposure)}</p>` : ""}
+            ${(d.notes || [])
+              .map((n) => `<div class="notice-banner is-warning ledger-note"><strong>备注 ${esc(n.at)}</strong>：${esc(n.text)}</div>`)
+              .join("")}
             <div class="ledger-grid">
               <div><h4>设定</h4><ul>
                 <li>股票池 ${esc(d.pool)}</li>
@@ -504,17 +507,25 @@ function renderPaper(paper) {
     </div>`;
 
   const posTbody = document.getElementById("paper-positions-tbody");
-  posTbody.innerHTML = acc.positions.length
-    ? acc.positions
-        .map(
-          (p) => `<tr>
+  const pending = acc.pending_orders || [];
+  const posRows = acc.positions.map(
+    (p) => `<tr>
             <td class="col-left">${esc(p.symbol)}</td>
             <td class="col-num">${p.quantity}</td>
             <td class="col-num">${fmtPrice(p.avg_cost, p.currency)}</td>
             <td class="col-num">${fmtPrice(p.market_value, p.currency)}</td>
           </tr>`
-        )
-        .join("")
+  );
+  const pendingRows = pending.map(
+    (o) => `<tr>
+            <td class="col-left">${esc(o.symbol)} <span class="market-tag">待开盘${o.side === "BUY" ? "买入" : "卖出"}</span></td>
+            <td class="col-num">${o.quantity}</td>
+            <td class="col-num" title="信号日收盘价，实际按下一交易日开盘价成交">参考 ${fmtPrice(o.ref_price, o.currency)}</td>
+            <td class="col-num">信号日 ${esc(o.trade_date)}</td>
+          </tr>`
+  );
+  posTbody.innerHTML = posRows.length || pendingRows.length
+    ? posRows.concat(pendingRows).join("")
     : `<tr><td colspan="4">${emptyState("当前空仓。运行 prism-trader paper plan --hypo H002 预演调仓。")}</td></tr>`;
 
   document.getElementById("paper-limits-list").innerHTML = [
@@ -533,6 +544,8 @@ function renderPaper(paper) {
   const evtLabel = {
     dry_run: "预演",
     order_submitted: "已提交",
+    order_filled: "开盘成交",
+    order_cancelled: "未成交",
     order_rejected: "风控拒绝",
     kill_switch_trip: "触发熔断",
     kill_switch_resume: "解除熔断",
@@ -540,12 +553,16 @@ function renderPaper(paper) {
   document.getElementById("paper-audit-list").innerHTML = audits.length
     ? audits
         .map((a) => {
-          const isBad = a.event === "order_rejected" || a.event === "kill_switch_trip";
+          const isBad = ["order_rejected", "order_cancelled", "kill_switch_trip"].includes(a.event);
           const summary =
             a.event === "dry_run"
               ? `${a.hypothesis_id} (${a.broker}) 计划 ${a.proposed} 笔 · 通过 ${a.approved} / 拒绝 ${a.rejected}`
               : a.event === "order_submitted"
-              ? `${a.side} ${a.symbol} ${a.quantity} 股 @ ${a.ref_price} (${a.order_id})`
+              ? `${a.side} ${a.symbol} ${a.quantity} 股，参考价 ${a.ref_price}，${a.status === "PENDING_NEXT_OPEN" ? "等待下一交易日开盘成交" : a.status} (${a.order_id})`
+              : a.event === "order_filled"
+              ? `${a.side} ${a.symbol} ${a.quantity} 股 @ ${a.price}（${a.fill_date} 开盘）${a.status === "PARTIALLY_FILLED" ? " · 现金不足部分成交" : ""}`
+              : a.event === "order_cancelled"
+              ? `${a.side} ${a.symbol} 未成交：${a.note || ""}`
               : a.event === "order_rejected"
               ? `${a.side} ${a.symbol} ${a.quantity} 股 — ${(a.reasons || []).join("；")}`
               : a.event === "kill_switch_trip"

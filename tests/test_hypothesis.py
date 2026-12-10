@@ -154,3 +154,20 @@ def test_criteria_evaluation():
 def test_shipped_hypotheses_are_valid():
     for path in sorted(Path("research/hypotheses").glob("*.toml")):
         hy.load_hypothesis(path)
+
+
+def test_notes_are_appended_without_touching_old_records(env):
+    h, store, ledger, pools, _ = env
+    with pytest.raises(hy.HypothesisError, match="还没登记"):
+        hy.add_note(h.id, "提前加备注", ledger)
+    hy.register(h, ledger)
+    hy.train(h, store, ledger, pools_file=pools)
+    rec = hy.test(h, store, ledger, pools_file=pools)
+    before = ledger.path.read_text(encoding="utf-8")
+    hy.add_note(h.id, "检验所用数据后来发现日期错位一天，已复核结论不变", ledger)
+    after = ledger.path.read_text(encoding="utf-8")
+    assert after.startswith(before)  # 只追加
+    assert hy.summary(ledger)["hypotheses"][0]["notes"] == 1
+    assert hy.summary(ledger)["hypotheses"][0]["status"] == ("通过" if rec["passed"] else "失败")
+    with pytest.raises(hy.HypothesisError, match="不能为空"):
+        hy.add_note(h.id, "   ", ledger)

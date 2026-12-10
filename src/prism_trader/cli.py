@@ -189,6 +189,14 @@ def cmd_hypo_test(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hypo_note(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    rec = hy.add_note(args.id, args.text, ledger)
+    print(f"已给 {rec['id']} 追加备注（{rec['at']}）：{rec['text']}")
+    print("记得提交到 Git：git add research && git commit")
+    return 0
+
+
 def cmd_hypo_list(args: argparse.Namespace) -> int:
     hy, ledger = _hypo_ctx(args)
     s = hy.summary(ledger)
@@ -197,6 +205,7 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
         return 0
     for r in s["hypotheses"]:
         extra = (f"，重复检验 {r['retests']} 次" if r["retests"] else "") + ("，演示数据" if r["demo_data"] else "")
+        extra += f"，备注 {r['notes']} 条" if r.get("notes") else ""
         print(f"{r['id']}  {r['status']:<8} 登记 {r['registered']}  试验 {r['trials']} 组{extra}  {r['title']}")
     print(f"\n共登记 {len(s['hypotheses'])} 个假设，已检验 {s['tested']} 个，通过 {s['passed']} 个，"
           f"累计试验 {s['total_trials']} 组参数")
@@ -240,11 +249,22 @@ def _print_plan(plan) -> None:
             f"  [{m}] 现金 {plan.account.cash[m]:,.2f} {cur} | "
             f"总权益 {plan.account.equity[m]:,.2f} {cur} | 回撤 {plan.account.drawdown[m]:.1%}"
         )
+    if plan.fills:
+        print(f"\n本次结算的待成交订单 ({len(plan.fills)} 笔，按下一交易日开盘价):")
+        for f in plan.fills:
+            extra = f"（申报 {f['requested_quantity']}）" if f["quantity"] != f["requested_quantity"] else ""
+            print(f"  {f['status']:<16} {f['side']:<4} {f['symbol']:<8} {f['quantity']} 股{extra} "
+                  f"@ {f['price']:.2f}（{f['fill_date']} 开盘）{f.get('note', '')}")
+    pending = plan.account.pending_orders
+    if pending:
+        print(f"\n仍在等待开盘成交的订单 ({len(pending)} 笔，行情库更新到下一交易日后再运行 run --execute 结算):")
+        for o in pending:
+            print(f"  {o['side']:<4} {o['symbol']:<8} {o['quantity']} 股（信号日 {o['trade_date']}）")
     print(f"\n最新信号 ({len(plan.signals)} 只):")
     for s in plan.signals:
         print(f"  {s['symbol']:<8} {s['state']}  收盘 {s['last_close']:.2f} ({s['last_date']})  慢线 {s['slow_ma']:.2f}")
     if not plan.orders:
-        print("\n当前持仓与目标一致，无需下单。")
+        print("\n当前持仓与信号一致（或订单仍在等待成交），无需下单。")
         return
     print(f"\n调仓计划 ({len(plan.orders)} 笔):")
     for item in plan.orders:
@@ -257,9 +277,9 @@ def _print_plan(plan) -> None:
         for reason in item.decision.failed_reasons:
             print(f"         ✗ {reason}")
     if plan.executed:
-        print(f"\n已提交 {len(plan.receipts)} 笔模拟订单:")
+        print(f"\n已提交 {len(plan.receipts)} 笔模拟订单（参考价为信号日收盘，实际在下一交易日开盘成交）:")
         for r in plan.receipts:
-            print(f"  {r.order_id}  {r.side} {r.symbol} {r.quantity} @ {r.price:.2f}  状态 {r.status}  费用 {r.fee:.2f}")
+            print(f"  {r.order_id}  {r.side} {r.symbol} {r.quantity} 参考价 {r.price:.2f}  状态 {r.status}")
     else:
         print("\n当前为预演模式（未下单）。确认无误后可加 --execute 执行。")
 
@@ -293,6 +313,10 @@ def cmd_paper_status(args: argparse.Namespace) -> int:
     for m in ("US", "HK"):
         cur = "USD" if m == "US" else "HKD"
         print(f"  [{m}] 现金 {acc['cash'][m]:,.2f} {cur} | 权益 {acc['equity'][m]:,.2f} {cur} | 回撤 {acc['drawdown'][m]:.1%}")
+    if acc.get("pending_orders"):
+        print("等待开盘成交:")
+        for o in acc["pending_orders"]:
+            print(f"  {o['side']:<4} {o['symbol']:<8} {o['quantity']} 股（信号日 {o['trade_date']}）")
     if acc["positions"]:
         print("当前持仓:")
         for p in acc["positions"]:
@@ -413,6 +437,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "test":
             q.add_argument("--force", action="store_true", help="强制重复检验（会在台账里标记）")
         q.set_defaults(func=func)
+    q = hsub.add_parser("note", help="给已登记的假设追加备注（例如事后发现的数据问题）")
+    q.add_argument("id", help="假设编号，例如 H001")
+    q.add_argument("text", help="备注内容，含空格时用引号括起来")
+    q.set_defaults(func=cmd_hypo_note)
     q = hsub.add_parser("list", help="查看台账总览")
     q.set_defaults(func=cmd_hypo_list)
 

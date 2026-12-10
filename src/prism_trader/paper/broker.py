@@ -1,7 +1,12 @@
 """模拟盘券商接口：支持本地模拟盘（LocalPaperBroker）与长桥模拟盘（LongbridgePaperBroker）。
 
-安全红线：``LongbridgePaperBroker`` 在代码中硬编码 ``enable_papertrading=True``，
-长桥服务端会校验凭证是否属于模拟账户；若误填实盘凭证，服务端会直接拒绝，防止误下实盘。
+安全红线（两道防线）：
+1. ``LongbridgePaperBroker`` 只读取 ``LONGBRIDGE_PAPER_*`` 专用凭证，**绝不回退**到
+   实盘用的 ``LONGBRIDGE_*`` 凭证；没配就拒绝运行。
+2. 代码中硬编码 ``enable_papertrading=True``，长桥服务端会校验凭证是否属于模拟账户。
+
+成交价口径与回测一致：信号在收盘后产生，订单在**下一个交易日开盘**成交。
+本地模拟盘提交订单后先进入待成交队列，等行情库里有了下一交易日的开盘价再结算。
 """
 
 from __future__ import annotations
@@ -9,10 +14,12 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from collections.abc import Callable
+from datetime import date
 from typing import Any, Protocol
 
 from prism_trader.markets import MARKETS, split_symbol
@@ -61,6 +68,7 @@ class AccountSnapshot:
     drawdown: dict[str, float]    # (equity / peak_equity) - 1
     positions: dict[str, Position]
     updated_at: str | None = None
+    pending_orders: list[dict[str, Any]] = field(default_factory=list)  # 等待下一开盘成交的订单
 
 
 @dataclass
@@ -82,12 +90,18 @@ class OrderReceipt:
         return asdict(self)
 
 
+# 给定 (股票代码, 订单所在交易日)，返回该交易日之后第一个交易日的 (日期, 开盘价)；还没有数据时返回 None
+NextOpenLookup = Callable[[str, str], "tuple[date, float] | None"]
+
+
 class PaperBroker(Protocol):
     mode_label: str
 
-    def snapshot(self, latest_prices: dict[str, float]) -> AccountSnapshot: ...
+    def snapshot(self, latest_prices: dict[str, float], *, persist_peaks: bool = False) -> AccountSnapshot: ...
 
     def submit_order(self, intent: OrderIntent) -> OrderReceipt: ...
+
+    def settle(self, next_open: NextOpenLookup) -> list[dict[str, Any]]: ...
 
 
 class LocalPaperBroker:
@@ -105,10 +119,13 @@ class LocalPaperBroker:
                 "cash": {k: float(v) for k, v in self.config.starting_cash.items()},
                 "peak_equity": {k: float(v) for k, v in self.config.starting_cash.items()},
                 "positions": {},
+                "pending_orders": [],
                 "orders_count": 0,
                 "updated_at": None,
             }
-        return json.loads(self.state_path.read_text(encoding="utf-8"))
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        state.setdefault("pending_orders", [])
+        return state
 
     def _save(self, state: dict[str, Any]) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,7 +165,8 @@ class LocalPaperBroker:
             for m in ("US", "HK")
         }
 
-        if persist_peaks:
+        # 每次估值都记住最高权益，否则两次下单之间的上涨不会抬高峰值，回撤熔断就会失灵
+        if persist_peaks and peak != state.get("peak_equity"):
             state["peak_equity"] = peak
             state["updated_at"] = _utc_now()
             self._save(state)
@@ -161,85 +179,116 @@ class LocalPaperBroker:
             drawdown=drawdown,
             positions=positions,
             updated_at=state.get("updated_at"),
+            pending_orders=list(state.get("pending_orders", [])),
         )
 
     def submit_order(self, intent: OrderIntent) -> OrderReceipt:
+        """登记订单，等下一交易日开盘价出来后由 ``settle`` 结算。现金和持仓此时都不变。"""
         state = self._load()
-        mkt = intent.market
-        fee_rate = float(self.config.fee_rate.get(mkt, 0.0))
-        notional = intent.quantity * intent.ref_price
-        fee = round(notional * fee_rate, 2)
-        cash = float(state["cash"].get(mkt, self.config.starting_cash[mkt]))
-        positions = state.setdefault("positions", {})
-        cur = positions.get(intent.symbol, {"quantity": 0, "avg_cost": 0.0})
-        cur_qty = int(cur["quantity"])
-        cur_cost = float(cur["avg_cost"])
-
-        if intent.side == "BUY":
-            total_cost = notional + fee
-            if total_cost > cash + 1e-6:
-                raise RuntimeError(f"可用现金不足：需要 {total_cost:,.2f}，当前仅 {cash:,.2f} {intent.currency}")
-            new_qty = cur_qty + intent.quantity
-            new_cost = ((cur_qty * cur_cost) + total_cost) / new_qty
-            positions[intent.symbol] = {"quantity": new_qty, "avg_cost": round(new_cost, 4)}
-            state["cash"][mkt] = round(cash - total_cost, 2)
-        else:
-            if intent.quantity > cur_qty:
-                raise RuntimeError(f"持仓不足：尝试卖出 {intent.quantity}，当前仅持有 {cur_qty}")
-            proceeds = notional - fee
-            rem = cur_qty - intent.quantity
-            if rem == 0:
-                positions.pop(intent.symbol, None)
-            else:
-                positions[intent.symbol] = {"quantity": rem, "avg_cost": cur_cost}
-            state["cash"][mkt] = round(cash + proceeds, 2)
-
         now = _utc_now()
+        order_id = f"LOCAL-{uuid.uuid4().hex[:10].upper()}"
+        state["pending_orders"].append({"order_id": order_id, "submitted_at": now, **intent.to_dict()})
         state["orders_count"] = int(state.get("orders_count", 0)) + 1
         state["updated_at"] = now
         self._save(state)
-
-        # 刷新峰值权益
-        self.snapshot({intent.symbol: intent.ref_price}, persist_peaks=True)
-
         return OrderReceipt(
-            order_id=f"LOCAL-{uuid.uuid4().hex[:10].upper()}",
+            order_id=order_id,
             broker=self.mode_label,
             symbol=intent.symbol,
-            market=mkt,
+            market=intent.market,
             currency=intent.currency,
             side=intent.side,
             quantity=intent.quantity,
-            price=intent.ref_price,
-            fee=fee,
-            status="FILLED",
+            price=intent.ref_price,  # 参考价（信号日收盘），实际按下一开盘价成交
+            fee=0.0,
+            status="PENDING_NEXT_OPEN",
             submitted_at=now,
             remark=f"prism-trader:{intent.hypothesis_id}:{intent.trade_date}",
         )
 
+    def settle(self, next_open: NextOpenLookup) -> list[dict[str, Any]]:
+        """按下一交易日开盘价结算待成交订单。先卖后买，买入时现金不够就按整手减量。"""
+        state = self._load()
+        pending = state.get("pending_orders", [])
+        if not pending:
+            return []
+        results: list[dict[str, Any]] = []
+        still_pending: list[dict[str, Any]] = []
+        positions = state.setdefault("positions", {})
+
+        for order in sorted(pending, key=lambda o: 0 if o["side"] == "SELL" else 1):
+            found = next_open(order["symbol"], order["trade_date"])
+            if found is None:
+                still_pending.append(order)
+                continue
+            fill_date, px = found
+            mkt = order["market"]
+            fee_rate = float(self.config.fee_rate.get(mkt, 0.0))
+            cash = float(state["cash"].get(mkt, self.config.starting_cash[mkt]))
+            cur = positions.get(order["symbol"], {"quantity": 0, "avg_cost": 0.0})
+            cur_qty, cur_cost = int(cur["quantity"]), float(cur["avg_cost"])
+            lot = max(int(order.get("lot_size", 1)), 1)
+
+            if order["side"] == "SELL":
+                qty = min(int(order["quantity"]), cur_qty)
+            else:
+                affordable = int(cash / (px * (1 + fee_rate)) // lot) * lot
+                qty = min(int(order["quantity"]), affordable)
+
+            result = {
+                "order_id": order["order_id"], "symbol": order["symbol"], "market": mkt,
+                "currency": order["currency"], "side": order["side"], "hypothesis_id": order["hypothesis_id"],
+                "trade_date": order["trade_date"], "fill_date": fill_date.isoformat(),
+                "requested_quantity": int(order["quantity"]), "ref_price": order["ref_price"],
+            }
+            if qty <= 0:
+                results.append({**result, "status": "CANCELLED", "quantity": 0, "price": px, "fee": 0.0,
+                                "note": "持仓不足" if order["side"] == "SELL" else "开盘价下现金不够买一手"})
+                continue
+
+            notional = qty * px
+            fee = round(notional * fee_rate, 2)
+            if order["side"] == "BUY":
+                new_qty = cur_qty + qty
+                positions[order["symbol"]] = {
+                    "quantity": new_qty, "avg_cost": round((cur_qty * cur_cost + notional + fee) / new_qty, 4),
+                }
+                state["cash"][mkt] = round(cash - notional - fee, 2)
+            else:
+                rem = cur_qty - qty
+                if rem == 0:
+                    positions.pop(order["symbol"], None)
+                else:
+                    positions[order["symbol"]] = {"quantity": rem, "avg_cost": cur_cost}
+                state["cash"][mkt] = round(cash + notional - fee, 2)
+            status = "FILLED" if qty == int(order["quantity"]) else "PARTIALLY_FILLED"
+            results.append({**result, "status": status, "quantity": qty, "price": round(px, 4), "fee": fee})
+
+        state["pending_orders"] = still_pending
+        state["updated_at"] = _utc_now()
+        self._save(state)
+        return results
+
+
+PAPER_CRED_KEYS = ("LONGBRIDGE_PAPER_APP_KEY", "LONGBRIDGE_PAPER_APP_SECRET", "LONGBRIDGE_PAPER_ACCESS_TOKEN")
+
 
 def _resolve_longbridge_paper_creds(env_file: Path = Path(".env")) -> tuple[str, str, str]:
-    """读取长桥模拟盘凭证：优先 LONGBRIDGE_PAPER_*，否则回退到 LONGBRIDGE_*。"""
+    """只读取长桥模拟盘专用凭证 ``LONGBRIDGE_PAPER_*``。
+
+    故意不回退到 ``LONGBRIDGE_*``：那组凭证是实盘账户的，
+    不能只靠长桥服务端的校验来防止误下实盘单。
+    """
     dotenv = _load_dotenv_map(env_file)
-
-    def pick(paper_key: str, base_key: str) -> str:
-        return (
-            os.environ.get(paper_key)
-            or dotenv.get(paper_key)
-            or os.environ.get(base_key)
-            or dotenv.get(base_key)
-            or ""
-        )
-
-    app_key = pick("LONGBRIDGE_PAPER_APP_KEY", "LONGBRIDGE_APP_KEY")
-    app_secret = pick("LONGBRIDGE_PAPER_APP_SECRET", "LONGBRIDGE_APP_SECRET")
-    access_token = pick("LONGBRIDGE_PAPER_ACCESS_TOKEN", "LONGBRIDGE_ACCESS_TOKEN")
-    if not (app_key and app_secret and access_token):
+    values = [os.environ.get(k) or dotenv.get(k) or "" for k in PAPER_CRED_KEYS]
+    missing = [k for k, v in zip(PAPER_CRED_KEYS, values) if not v]
+    if missing:
         raise RuntimeError(
-            "缺少长桥 API 凭证。请在 .env 配置 LONGBRIDGE_PAPER_APP_KEY / "
-            "LONGBRIDGE_PAPER_APP_SECRET / LONGBRIDGE_PAPER_ACCESS_TOKEN（或基础 LONGBRIDGE_* 变量）。"
+            f"缺少长桥模拟盘专用凭证: {', '.join(missing)}。\n"
+            "请在长桥开发者中心为模拟账户生成凭证，写入 .env 的 LONGBRIDGE_PAPER_* 变量。\n"
+            "出于安全考虑，不会使用 LONGBRIDGE_APP_KEY 等实盘凭证代替。"
         )
-    return app_key, app_secret, access_token
+    return values[0], values[1], values[2]
 
 
 class LongbridgePaperBroker:
@@ -350,6 +399,10 @@ class LongbridgePaperBroker:
             submitted_at=_utc_now(),
             remark=remark,
         )
+
+    def settle(self, next_open: NextOpenLookup) -> list[dict[str, Any]]:
+        """长桥模拟盘由券商撮合，这里不做本地结算。"""
+        return []
 
     @staticmethod
     def diagnose_error(exc: Exception) -> str:

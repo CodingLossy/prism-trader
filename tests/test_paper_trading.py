@@ -57,6 +57,25 @@ def _rising_bars(start: date, end: date, base: float, step: float, drop_last: bo
     })
 
 
+def _add_bar(store: BarStore, symbol: str, d: date, px: float) -> None:
+    store.ingest({symbol: pd.DataFrame({
+        "trade_date": [d], "open": [px], "high": [px * 1.01], "low": [px * 0.99], "close": [px],
+        "volume": [1_000_000.0], "turnover": [1_000_000.0 * px],
+    })}, source="demo", adjust="forward")
+
+
+def _add_next_day(store: BarStore, d: date, skip: tuple[str, ...] = ()) -> dict[str, float]:
+    """给每只股票追加一根延续上涨的日线，返回各自的开盘价。"""
+    opens = {}
+    for sym in ("SPY.US", "QQQ.US", "2800.HK"):
+        if sym in skip:
+            continue
+        last = store.load([sym])[sym]["close"].iloc[-1]
+        opens[sym] = round(float(last) * 1.002, 3)
+        _add_bar(store, sym, d, opens[sym])
+    return opens
+
+
 @pytest.fixture
 def paper_env(tmp_path: Path):
     pools = tmp_path / "pools.toml"
@@ -109,10 +128,21 @@ def test_dry_run_then_execute_and_idempotency(paper_env):
         assert hk_order.quantity % 500 == 0 and hk_order.quantity > 0
         assert broker.snapshot({}).positions == {}
 
-        # 正式执行本地模拟盘
+        # 正式执行本地模拟盘：订单先进入待成交队列，现金和持仓都不变
         live = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
                             pools_file=pools, execute=True, now_utc=now_utc)
         assert live.executed and len(live.receipts) == 3
+        assert all(r.status == "PENDING_NEXT_OPEN" for r in live.receipts)
+        snap = broker.snapshot({})
+        assert snap.positions == {} and len(snap.pending_orders) == 3
+        assert snap.cash == {"US": 100_000.0, "HK": 800_000.0}
+
+        # 下一交易日行情入库后再运行：按开盘价结算，且不重复下单
+        _add_next_day(store, date(2025, 1, 2))
+        nxt = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                           pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-03 12:00", tz="UTC"))
+        assert len(nxt.fills) == 3 and all(f["status"] == "FILLED" for f in nxt.fills)
+        assert nxt.orders == []  # 已经持有，信号不变，不补仓
         snap = broker.snapshot({})
         assert set(snap.positions) == {"SPY.US", "QQQ.US", "2800.HK"}
         assert snap.cash["US"] < 100_000 and snap.cash["HK"] < 800_000
@@ -184,9 +214,10 @@ def test_risk_limits_and_drawdown_auto_halt(paper_env):
     d = guard.check(odd_hk, pool_symbols=["2800.HK"], data_age_days=1, market_equity=800_000, market_cash=800_000)
     assert not d.approved and any("lot_size" in r for r in d.failed_reasons)
 
-    # 3. 单笔超额与超权重拦截
+    # 3. 单笔超额与超权重拦截（单独用 60% 权重上限的配置测试权重规则）
+    strict = RiskGuard(RiskConfig(max_position_weight=0.60), ks, guard.audit, guard.ledger)
     huge = OrderIntent("P001", "SPY.US", "US", "USD", "BUY", 150, 500.0, 1, "2025-01-03", "test")
-    d = guard.check(huge, pool_symbols=["SPY.US"], data_age_days=1, market_equity=100_000, market_cash=100_000)
+    d = strict.check(huge, pool_symbols=["SPY.US"], data_age_days=1, market_equity=100_000, market_cash=100_000)
     assert not d.approved
     assert any("max_order_notional" in r for r in d.failed_reasons)
     assert any("max_position_weight" in r for r in d.failed_reasons)
@@ -202,18 +233,22 @@ def test_signal_flip_to_cash_executes_sell(paper_env):
     with BarStore(db) as store:
         execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
                      pools_file=pools, execute=True, now_utc=now_utc)
-        # 追加一根暴跌日线，使 SPY 跌破 20 日均线触发空仓卖出
-        crash = pd.DataFrame({
-            "trade_date": [date(2025, 1, 2)],
-            "open": [200.0], "high": [201.0], "low": [199.0], "close": [200.0],
-            "volume": [1_000_000.0], "turnover": [200_000_000.0],
-        })
-        store.ingest({"SPY.US": crash}, source="demo", adjust="forward")
-        next_day = pd.Timestamp("2025-01-03 12:00:00", tz="UTC")
+        # 追加一根暴跌日线：上一笔买单按这天开盘价 200 成交，同时 SPY 跌破 20 日均线触发卖出
+        _add_bar(store, "SPY.US", date(2025, 1, 2), 200.0)
+        _add_next_day(store, date(2025, 1, 2), skip=("SPY.US",))
         plan = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
-                            pools_file=pools, execute=True, now_utc=next_day)
-    spy_sells = [r for r in plan.receipts if r.symbol == "SPY.US" and r.side == "SELL"]
-    assert len(spy_sells) == 1
+                            pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-03 12:00", tz="UTC"))
+        spy_buy = next(f for f in plan.fills if f["symbol"] == "SPY.US")
+        assert spy_buy["side"] == "BUY" and spy_buy["price"] == 200.0
+        spy_sells = [r for r in plan.receipts if r.symbol == "SPY.US" and r.side == "SELL"]
+        assert len(spy_sells) == 1
+        assert "SPY.US" in broker.snapshot({}).positions  # 卖单要等下一个开盘
+
+        _add_bar(store, "SPY.US", date(2025, 1, 3), 190.0)
+        last = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                            pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-06 12:00", tz="UTC"))
+    sell_fill = next(f for f in last.fills if f["symbol"] == "SPY.US")
+    assert sell_fill["side"] == "SELL" and sell_fill["price"] == 190.0
     assert "SPY.US" not in broker.snapshot({}).positions
 
 
@@ -251,3 +286,88 @@ def test_longbridge_paper_broker_hardcodes_enable_papertrading(monkeypatch, tmp_
     assert receipt.order_id == "LB-PAPER-001"
     assert captured["submit_kwargs"]["submitted_quantity"] == Decimal(100)
     assert "prism-trader:P001:2026-12-09" in captured["submit_kwargs"]["remark"]
+
+
+def test_fills_at_next_open_not_signal_close(paper_env):
+    """防未来函数：信号日收盘价只是参考价，成交价是下一交易日开盘价。"""
+    _, pools, db, ledger, _, _, _, _, guard, broker, now_utc = paper_env
+    with BarStore(db) as store:
+        first = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                             pools_file=pools, execute=True, now_utc=now_utc)
+        ref = {r.symbol: r.price for r in first.receipts}
+        opens = _add_next_day(store, date(2025, 1, 2))
+        nxt = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                           pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-03 12:00", tz="UTC"))
+    for f in nxt.fills:
+        assert f["price"] == pytest.approx(opens[f["symbol"]])
+        assert f["price"] != pytest.approx(ref[f["symbol"]])
+        assert f["fill_date"] == "2025-01-02" and f["trade_date"] == "2024-12-31"
+
+
+def test_dry_run_does_not_settle(paper_env):
+    _, pools, db, ledger, _, _, _, _, guard, broker, now_utc = paper_env
+    with BarStore(db) as store:
+        execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                     pools_file=pools, execute=True, now_utc=now_utc)
+        _add_next_day(store, date(2025, 1, 2))
+        dry = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                           pools_file=pools, execute=False, now_utc=pd.Timestamp("2025-01-03 12:00", tz="UTC"))
+    assert dry.fills == [] and dry.orders == []  # 还有待成交单，不重复下单
+    assert len(broker.snapshot({}).pending_orders) == 3
+
+
+def test_sizing_matches_backtest(paper_env):
+    """开仓金额 = 起始资金 × 98% ÷ 该市场股票数，港股按整手向下取整。"""
+    _, pools, db, ledger, _, cfg, _, _, guard, broker, now_utc = paper_env
+    with BarStore(db) as store:
+        plan = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                            pools_file=pools, execute=False, now_utc=now_utc)
+    by_sym = {o.intent.symbol: o.intent for o in plan.orders}
+    hk = by_sym["2800.HK"]
+    assert hk.quantity == int(800_000 * 0.98 / hk.ref_price // 500) * 500
+    spy = by_sym["SPY.US"]
+    assert spy.quantity == int(100_000 * 0.98 / 2 // spy.ref_price)
+    assert all(o.decision.approved for o in plan.orders)
+
+
+def test_buy_reduced_when_open_gaps_up(paper_env):
+    """开盘跳空高开导致现金不够时，按整手减量成交，账户不会透支。"""
+    _, pools, db, ledger, _, _, _, _, guard, broker, now_utc = paper_env
+    with BarStore(db) as store:
+        execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                     pools_file=pools, execute=True, now_utc=now_utc)
+        last = float(store.load(["2800.HK"])["2800.HK"]["close"].iloc[-1])
+        _add_bar(store, "2800.HK", date(2025, 1, 2), round(last * 1.10, 3))  # 高开 10%
+        nxt = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                           pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-03 12:00", tz="UTC"))
+    hk = next(f for f in nxt.fills if f["symbol"] == "2800.HK")
+    assert hk["status"] == "PARTIALLY_FILLED" and hk["quantity"] % 500 == 0
+    assert hk["quantity"] < hk["requested_quantity"]
+    assert broker.snapshot({}).cash["HK"] >= 0
+
+
+def test_peak_equity_tracks_rises_between_trades(tmp_path: Path):
+    """峰值权益在两次下单之间也要更新，否则回撤熔断会失灵。"""
+    broker = LocalPaperBroker(tmp_path / "acct.json", RiskConfig())
+    state = {"cash": {"US": 50_000.0, "HK": 800_000.0}, "peak_equity": {"US": 100_000.0, "HK": 800_000.0},
+             "positions": {"SPY.US": {"quantity": 100, "avg_cost": 500.0}}, "pending_orders": []}
+    (tmp_path / "acct.json").write_text(json.dumps(state), encoding="utf-8")
+    broker.snapshot({"SPY.US": 700.0}, persist_peaks=True)  # 涨到 12 万
+    snap = broker.snapshot({"SPY.US": 560.0}, persist_peaks=True)  # 跌回 10.6 万
+    assert snap.peak_equity["US"] == 120_000.0
+    assert snap.drawdown["US"] == pytest.approx(106_000 / 120_000 - 1, abs=1e-4)
+
+
+def test_longbridge_refuses_live_credentials(monkeypatch, tmp_path: Path):
+    """只配了实盘凭证、没配模拟盘凭证时必须拒绝运行，不能回退。"""
+    from prism_trader.paper.broker import _resolve_longbridge_paper_creds
+
+    for k in ("LONGBRIDGE_PAPER_APP_KEY", "LONGBRIDGE_PAPER_APP_SECRET", "LONGBRIDGE_PAPER_ACCESS_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("LONGBRIDGE_APP_KEY", "live-key")
+    monkeypatch.setenv("LONGBRIDGE_APP_SECRET", "live-secret")
+    monkeypatch.setenv("LONGBRIDGE_ACCESS_TOKEN", "live-token")
+    env = tmp_path / ".env"
+    env.write_text("LONGBRIDGE_APP_KEY=live-key\nLONGBRIDGE_ACCESS_TOKEN=live-token\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="LONGBRIDGE_PAPER_APP_KEY"):
+        _resolve_longbridge_paper_creds(env)

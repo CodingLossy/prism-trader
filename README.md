@@ -139,7 +139,25 @@ uv run prism-trader paper check-longbridge              # 只读检查长桥模�
 - 仅允许 `research/ledger.jsonl` 中通过样本外检验的假设驱动下单
 - 行情过期检查、股票池白名单、港股整手校验、单笔金额上限、单标的最大权重、单日笔数与单日金额上限、同日幂等防重复下单
 - 账户较峰值回撤触及阈值时自动触发全局熔断；每次预演、通过、拒绝与熔断操作都只追加写入 `data/paper/audit.jsonl`
-- 长桥模拟盘通道（`--broker longbridge`）在代码中硬编码 `enable_papertrading=True`，服务端会校验凭证是否属于模拟账户，误填实盘凭证时直接拒绝
+- 长桥模拟盘通道（`--broker longbridge`）只读取 `.env` 里的 `LONGBRIDGE_PAPER_*` 专用凭证，**不会**用实盘的 `LONGBRIDGE_*` 凭证代替；并且在代码中硬编码 `enable_papertrading=True`，服务端还会再校验一次凭证是否属于模拟账户
+
+**成交口径与回测一致**，模拟盘结果才能和样本外检验对照：
+
+- 收盘后产生信号，订单在**下一个交易日开盘**成交。本地模拟盘提交后先进入"待开盘成交"队列，等行情库拉到下一交易日数据后，再运行一次 `paper run --execute` 按开盘价结算
+- 开盘跳空高开导致现金不够时，按整手减量成交，不会透支
+- 仓位规则和回测相同：每只股票的开仓金额 = 该市场起始资金 × 98% ÷ 该市场股票数；信号翻多且空仓时买入，信号翻空时全部卖出，中途不补仓
+- 因此 `max_position_weight` 默认为 1.0（港股池只有盈富基金一只），以后上实盘再收紧
+
+日常流程（每个交易日收盘后）：
+
+```
+uv run prism-trader fetch --start 2016-01-01
+uv run prism-trader paper run --hypo H002 --execute
+```
+
+第一条拉到最新收盘；第二条先按今天开盘价结算昨天的订单，再按今天收盘的信号生成明天开盘的订单。
+
+**已知限制**：长桥模拟盘通道目前用信号日收盘价下当日有效的限价单，开盘跳空时可能不成交，和回测的"开盘成交"不完全一致。
 
 没有数据支撑的东西不上看板：没有资金流、板块数据，也没有未经检验的买卖评分。
 要在看板上看到新的信号，先按上面的研究流程登记并通过一个假设。
@@ -154,6 +172,7 @@ uv run prism-trader paper check-longbridge              # 只读检查长桥模�
 | `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
 | `runs [--last N]` | 查看历次回测记录 |
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
+| `hypo note 编号 "说明"` | 给已登记的假设追加备注（事后发现的问题，不改旧记录） |
 | `hypo list` | 假设台账总览 |
 | `dashboard [--open --port N]` | 启动本地网页看板（只读） |
 | `paper status/plan/run/halt/resume` | 模拟盘调仓预演/执行、硬风控与全局熔断开关 |

@@ -14,6 +14,9 @@
    硬要重跑必须加 ``--force``，台账里会明确标记"重复检验"。
 
 台账 ``research/ledger.jsonl`` 只追加，应该提交到 Git，这样登记时间和结果都有据可查。
+
+5. **备注** ``hypo note``：事后发现的问题（比如数据 bug）不能改旧记录，
+   只能追加一条备注说明情况和影响。
 """
 
 from __future__ import annotations
@@ -188,6 +191,17 @@ def register(h: Hypothesis, ledger: Ledger) -> dict:
     })
 
 
+def add_note(hypo_id: str, text: str, ledger: Ledger) -> dict:
+    """给已登记的假设追加一条备注。旧记录一个字都不改。"""
+    text = text.strip()
+    if not text:
+        raise HypothesisError("备注内容不能为空")
+    regs = [e for e in ledger.entries(hypo_id) if e["event"] == "register"]
+    if not regs:
+        raise HypothesisError(f"{hypo_id} 还没登记，不能加备注")
+    return ledger.append({"event": "note", "id": hypo_id, "hash": regs[-1]["hash"], "text": text})
+
+
 # ---------------------------------------------------------------------- 训练和检验
 
 
@@ -334,6 +348,7 @@ def summary(ledger: Ledger) -> dict:
         reg = [e for e in es if e["event"] == "register"][-1]
         trains = [e for e in es if e["event"] == "train"]
         tests = [e for e in es if e["event"] == "test"]
+        notes = [e for e in es if e["event"] == "note"]
         n_trials = sum(t["n_trials"] for t in trains)
         total_trials += n_trials
         last = tests[-1] if tests else None
@@ -345,6 +360,7 @@ def summary(ledger: Ledger) -> dict:
             "status": ("未训练" if not trains else "已训练，未检验" if not last
                        else ("通过" if last["passed"] else "失败")),
             "retests": max(len(tests) - 1, 0),
+            "notes": len(notes),
             "demo_data": bool(last and "demo" in last.get("data_sources", [])),
         })
     passed = sum(1 for r in rows if r["status"] == "通过")

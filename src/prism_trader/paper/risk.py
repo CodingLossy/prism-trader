@@ -34,12 +34,12 @@ def _utc_now() -> str:
 class RiskConfig:
     require_passed_hypothesis: bool = True
     max_data_age_days: int = 4
-    max_position_weight: float = 0.60
+    max_position_weight: float = 1.0
     max_daily_orders: int = 10
     max_drawdown_halt: float = -0.15
     auto_halt_mode: HaltMode = "close_only"
-    max_order_notional: dict[str, float] = field(default_factory=lambda: {"US": 60_000.0, "HK": 500_000.0})
-    max_daily_notional: dict[str, float] = field(default_factory=lambda: {"US": 120_000.0, "HK": 800_000.0})
+    max_order_notional: dict[str, float] = field(default_factory=lambda: {"US": 60_000.0, "HK": 800_000.0})
+    max_daily_notional: dict[str, float] = field(default_factory=lambda: {"US": 120_000.0, "HK": 1_600_000.0})
     starting_cash: dict[str, float] = field(default_factory=lambda: {"US": 100_000.0, "HK": 800_000.0})
     fee_rate: dict[str, float] = field(default_factory=lambda: {"US": 0.0005, "HK": 0.0013})
 
@@ -56,12 +56,12 @@ def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
     return RiskConfig(
         require_passed_hypothesis=bool(g.get("require_passed_hypothesis", True)),
         max_data_age_days=int(g.get("max_data_age_days", 4)),
-        max_position_weight=float(g.get("max_position_weight", 0.60)),
+        max_position_weight=float(g.get("max_position_weight", 1.0)),
         max_daily_orders=int(g.get("max_daily_orders", 10)),
         max_drawdown_halt=float(g.get("max_drawdown_halt", -0.15)),
         auto_halt_mode=auto_mode,
-        max_order_notional={k.upper(): float(v) for k, v in raw.get("max_order_notional", {"US": 60_000, "HK": 500_000}).items()},
-        max_daily_notional={k.upper(): float(v) for k, v in raw.get("max_daily_notional", {"US": 120_000, "HK": 800_000}).items()},
+        max_order_notional={k.upper(): float(v) for k, v in raw.get("max_order_notional", {"US": 60_000, "HK": 800_000}).items()},
+        max_daily_notional={k.upper(): float(v) for k, v in raw.get("max_daily_notional", {"US": 120_000, "HK": 1_600_000}).items()},
         starting_cash={
             "US": float(local.get("starting_cash_us", 100_000)),
             "HK": float(local.get("starting_cash_hk", 800_000)),

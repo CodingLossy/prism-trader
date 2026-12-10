@@ -297,7 +297,9 @@ def _ledger_view(ledger: Ledger) -> dict[str, Any]:
         reg = [e for e in es if e["event"] == "register"][-1]
         trains = [e for e in es if e["event"] == "train"]
         tests = [e for e in es if e["event"] == "test"]
+        notes = [e for e in es if e["event"] == "note"]
         details[row["id"]] = {
+            "notes": [{"at": n["at"][:10], "text": n["text"]} for n in notes],
             "statement": reg["statement"].strip(),
             "prior_exposure": (reg.get("prior_exposure") or "").strip(),
             "pool": reg["pool"],
