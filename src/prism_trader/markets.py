@@ -80,3 +80,27 @@ def open_timestamp(trade_date: date, market: Market) -> pd.Timestamp:
 def trade_date_of(ts_close: pd.Timestamp, market: Market) -> date:
     """由收盘时刻（UTC）反推交易日。"""
     return pd.Timestamp(ts_close).tz_convert(market.tz).date()
+
+
+# 港交所价位表（2023 年起的标准表）：(价格上限, 最小变动价位)
+_HK_TICKS = [
+    (0.25, 0.001), (0.50, 0.005), (10.0, 0.01), (20.0, 0.02), (100.0, 0.05),
+    (200.0, 0.1), (500.0, 0.2), (1000.0, 0.5), (2000.0, 1.0), (5000.0, 2.0), (float("inf"), 5.0),
+]
+
+
+def tick_size(price: float, market: Market) -> float:
+    if market.code == "HK":
+        for upper, tick in _HK_TICKS:
+            if price <= upper:
+                return tick
+    return 0.01 if price >= 1 else 0.0001
+
+
+def round_to_tick(price: float, market: Market, *, up: bool) -> float:
+    """把价格对齐到合法价位。up=True 向上取，False 向下取。"""
+    from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+
+    tick = Decimal(str(tick_size(price, market)))
+    steps = (Decimal(str(price)) / tick).quantize(Decimal(1), rounding=ROUND_CEILING if up else ROUND_FLOOR)
+    return float(steps * tick)

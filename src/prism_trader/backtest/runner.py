@@ -44,6 +44,8 @@ class BacktestParams:
     as_of: str | None = None  # 只用这个时刻（UTC）之前入库的数据，复现历史研究用
     strategy: str = "ma_cross"
     strategy_params: dict = field(default_factory=dict)  # 不填的参数用策略默认值
+    # 开始交易时若已处于持有状态，立即入场（模拟盘对账用；样本外检验保持 False）
+    enter_on_start: bool = False
     # 每个市场的起始资金（该市场货币）
     starting_cash: dict[str, int] = field(default_factory=lambda: {"US": 100_000, "HK": 800_000})
     # 单只股票的开仓金额。不填则把该市场的资金平均分给池子里每只股票，
@@ -163,6 +165,7 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
             bar_type=daily_bar_type(inst),
             trade_notional=Decimal(notional[market.code]),
             trade_start_ns=trade_start.value,
+            enter_on_start=params.enter_on_start,
         ))
 
     engine.run()

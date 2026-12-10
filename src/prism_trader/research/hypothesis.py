@@ -15,6 +15,9 @@
 
 台账 ``research/ledger.jsonl`` 只追加，应该提交到 Git，这样登记时间和结果都有据可查。
 
+登记时还会记下股票池里有哪些股票。之后 ``config/pools.toml`` 里这个池子被改了，
+训练、检验、看板信号和模拟盘下单都会拒绝执行，因为那已经不是当初检验的策略了。
+
 5. **备注** ``hypo note``：事后发现的问题（比如数据 bug）不能改旧记录，
    只能追加一条备注说明情况和影响。
 """
@@ -35,7 +38,7 @@ import pandas as pd
 from prism_trader.backtest.runner import BacktestParams, BacktestResult, MarketResult, run_backtest
 from prism_trader.backtest.strategies import get_strategy
 from prism_trader.data.store import BarStore
-from prism_trader.pools import DEFAULT_POOLS_FILE, load_pool
+from prism_trader.pools import DEFAULT_POOLS_FILE, Pool, load_pool
 
 HYPOTHESES_DIR = Path("research/hypotheses")
 LEDGER_FILE = Path("research/ledger.jsonl")
@@ -154,6 +157,60 @@ class HypothesisError(RuntimeError):
     pass
 
 
+class PoolChangedError(HypothesisError):
+    pass
+
+
+def locked_pool_symbols(hypo_id: str, ledger: Ledger) -> list[str] | None:
+    """登记时锁定的股票清单。老登记没有记录时，看有没有补录的 pool_lock。"""
+    es = ledger.entries(hypo_id)
+    regs = [e for e in es if e["event"] == "register"]
+    if regs and regs[-1].get("pool_symbols"):
+        return list(regs[-1]["pool_symbols"])
+    locks = [e for e in es if e["event"] == "pool_lock"]
+    return list(locks[-1]["pool_symbols"]) if locks else None
+
+
+def check_pool(hypo_id: str, pool_name: str, ledger: Ledger, pools_file: Path = DEFAULT_POOLS_FILE) -> Pool:
+    """确认股票池和登记时一致，返回当前的池子；不一致就报错。"""
+    pool = load_pool(pool_name, pools_file)
+    locked = locked_pool_symbols(hypo_id, ledger)
+    if locked is None:
+        raise PoolChangedError(
+            f"{hypo_id} 登记时没有记录股票清单。确认 config/pools.toml 里的 {pool_name} 池自登记以来没改过后，"
+            f"运行 `prism-trader hypo lock-pool {hypo_id}` 补录"
+        )
+    if sorted(locked) != sorted(pool.symbols):
+        added = sorted(set(pool.symbols) - set(locked))
+        removed = sorted(set(locked) - set(pool.symbols))
+        detail = "；".join(x for x in (
+            f"新增 {', '.join(added)}" if added else "", f"删除 {', '.join(removed)}" if removed else "",
+        ) if x)
+        raise PoolChangedError(
+            f"{hypo_id} 用的股票池 {pool_name} 在登记后被修改了（{detail}）。"
+            "这已经不是当初检验的策略。请把池子改回去，或者新建一个池子并登记新的假设"
+        )
+    return pool
+
+
+def lock_pool(hypo_id: str, ledger: Ledger, pools_file: Path = DEFAULT_POOLS_FILE, note: str = "") -> dict:
+    """给登记时没有记录股票清单的老假设补录一次。只能补一次，已锁定的不能改。"""
+    regs = [e for e in ledger.entries(hypo_id) if e["event"] == "register"]
+    if not regs:
+        raise HypothesisError(f"{hypo_id} 还没登记")
+    if locked_pool_symbols(hypo_id, ledger) is not None:
+        raise HypothesisError(f"{hypo_id} 的股票池已经锁定，不能再改")
+    pool = load_pool(regs[-1]["pool"], pools_file)
+    return ledger.append({
+        "event": "pool_lock",
+        "id": hypo_id,
+        "hash": regs[-1]["hash"],
+        "pool": pool.name,
+        "pool_symbols": list(pool.symbols),
+        "text": note or "登记时未记录股票清单，按当前 config/pools.toml 补录",
+    })
+
+
 def _require_registered(h: Hypothesis, ledger: Ledger) -> dict:
     reg = ledger.registration(h)
     if reg is None:
@@ -166,7 +223,7 @@ def _require_registered(h: Hypothesis, ledger: Ledger) -> dict:
     return reg
 
 
-def register(h: Hypothesis, ledger: Ledger) -> dict:
+def register(h: Hypothesis, ledger: Ledger, pools_file: Path = DEFAULT_POOLS_FILE) -> dict:
     reg = ledger.registration(h)
     if reg is not None:
         if reg["hash"] == h.content_hash:
@@ -182,6 +239,7 @@ def register(h: Hypothesis, ledger: Ledger) -> dict:
         "statement": h.statement,
         "strategy": h.strategy,
         "pool": h.pool,
+        "pool_symbols": list(load_pool(h.pool, pools_file).symbols),
         "train": h.train,
         "test": h.test,
         "param_grid": h.param_grid,
@@ -223,7 +281,7 @@ def train(
     pools_file: Path = DEFAULT_POOLS_FILE,
 ) -> dict:
     _require_registered(h, ledger)
-    pool = load_pool(h.pool, pools_file)
+    pool = check_pool(h.id, h.pool, ledger, pools_file)
     trials: list[Trial] = []
     for combo in h.grid():
         params = BacktestParams(
@@ -299,7 +357,7 @@ def test(
         )
 
     chosen = trains[-1]["best_params"]
-    pool = load_pool(h.pool, pools_file)
+    pool = check_pool(h.id, h.pool, ledger, pools_file)
     params = BacktestParams(
         pool=h.pool, start=h.test[0], end=h.test[1], as_of=as_of,
         strategy=h.strategy, strategy_params=chosen,

@@ -1,0 +1,72 @@
+﻿# prism-trader 每日例行任务（由 Windows 任务计划程序调用，也可以手动运行）
+#
+#   powershell -ExecutionPolicy Bypass -File scripts\daily.ps1
+#
+# 做的事：拉最新数据 → 结算昨天的模拟盘订单 → 按最新收盘生成新订单 → 对账 → 写日报
+# 日志在 logs\，日报在 results\daily\。出错、触发熔断或有新成交时弹出 Windows 通知。
+
+param(
+    [string]$ProjectDir = (Split-Path -Parent $PSScriptRoot)
+)
+
+$ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
+function Show-Toast {
+    param([string]$Title, [string]$Text)
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+        $t = [System.Security.SecurityElement]::Escape($Title)
+        $b = [System.Security.SecurityElement]::Escape($Text)
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+        $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
+        # 借用 Windows PowerShell 自带的应用 ID 显示通知，不需要安装任何模块
+        $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+    } catch {
+        Write-Warning "弹出通知失败（不影响任务本身）：$_"
+    }
+}
+
+Set-Location $ProjectDir
+$logDir = Join-Path $ProjectDir "logs"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$logFile = Join-Path $logDir ("daily-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+
+# 定时任务里 PATH 可能不完整，找不到 uv 时用默认安装位置
+$uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
+if (-not $uv) { $uv = Join-Path $env:USERPROFILE ".local\bin\uv.exe" }
+if (-not (Test-Path $uv)) {
+    "找不到 uv：$uv" | Out-File -FilePath $logFile -Encoding utf8
+    Show-Toast "prism-trader 每日任务失败" "找不到 uv，请检查安装。日志：$logFile"
+    exit 2
+}
+
+$output = & $uv run prism-trader daily 2>&1 | Out-String
+$code = $LASTEXITCODE
+$output | Out-File -FilePath $logFile -Encoding utf8
+Write-Output $output
+
+# 读最新的日报，决定要不要弹通知
+$report = Get-ChildItem (Join-Path $ProjectDir "results\daily") -Filter *.json -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$fills = 0
+$orders = 0
+if ($report) {
+    $json = Get-Content $report.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($p in $json.paper) {
+        $fills += @($p.fills).Count
+        $orders += [int]$p.submitted
+    }
+}
+
+if ($code -ne 0) {
+    Show-Toast "prism-trader：需要处理" "每日任务有错误（可能是拉数据失败或触发了熔断）。日志：$logFile"
+} elseif ($fills -gt 0 -or $orders -gt 0) {
+    Show-Toast "prism-trader：模拟盘有动作" "今日成交 $fills 笔，新订单 $orders 笔。详情见 results\daily\ 或看板。"
+}
+exit $code

@@ -76,7 +76,7 @@ def test_passed_hypothesis_produces_signals_and_curves(env):
     h = hy.find_hypothesis("T001", hdir)
     ledger = hy.Ledger(tmp_path / "ledger.jsonl")
     with BarStore(db) as store:
-        hy.register(h, ledger)
+        hy.register(h, ledger, pools)
         hy.train(h, store, ledger, pools_file=pools)
         rec = hy.test(h, store, ledger, pools_file=pools)
     assert rec["passed"]  # min_trades = 0，一定通过
@@ -101,7 +101,7 @@ def test_failed_hypothesis_gives_no_signal(env):
     h = hy.find_hypothesis("T001", hdir)
     ledger = hy.Ledger(tmp_path / "ledger.jsonl")
     with BarStore(db) as store:
-        hy.register(h, ledger)
+        hy.register(h, ledger, pools)
         hy.train(h, store, ledger, pools_file=pools)
         assert not hy.test(h, store, ledger, pools_file=pools)["passed"]
     snap = _snapshot(tmp_path, pools, db)
@@ -140,3 +140,21 @@ def test_server_is_read_only(env):
             urllib.request.urlopen(f"{base}/..%2f..%2fpyproject.toml")
     finally:
         server.shutdown()
+
+
+def test_dashboard_withholds_signals_when_pool_changed(env):
+    tmp_path, pools, db = env
+    hdir = tmp_path / "h"
+    hdir.mkdir()
+    (hdir / "T001.toml").write_text(HYPO, encoding="utf-8")
+    h = hy.find_hypothesis("T001", hdir)
+    ledger = hy.Ledger(tmp_path / "ledger.jsonl")
+    with BarStore(db) as store:
+        hy.register(h, ledger, pools)
+        hy.train(h, store, ledger, pools_file=pools)
+        hy.test(h, store, ledger, pools_file=pools)
+    pools.write_text(POOLS.replace('"SPY.US", "2800.HK"', '"SPY.US"'), encoding="utf-8")
+    snap = _snapshot(tmp_path, pools, db)
+    (group,) = snap["signals"]
+    assert group["items"] == [] and "被修改" in group["unsupported"]
+    assert "被修改" in snap["performance"][0]["error"]

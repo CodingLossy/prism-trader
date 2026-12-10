@@ -33,7 +33,7 @@ class StrategySpec:
 
 def _build_ma_cross(
     params: dict[str, Any], *, tag: str, instrument_id: InstrumentId, bar_type: BarType,
-    trade_notional: Decimal, trade_start_ns: int,
+    trade_notional: Decimal, trade_start_ns: int, enter_on_start: bool = False,
 ) -> Strategy:
     return MaCross(MaCrossConfig(
         order_id_tag=tag,
@@ -43,6 +43,7 @@ def _build_ma_cross(
         slow_period=int(params["slow_period"]),
         trade_notional=trade_notional,
         trade_start_ns=trade_start_ns,
+        enter_on_start=enter_on_start,
     ))
 
 

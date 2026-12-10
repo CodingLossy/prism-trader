@@ -42,6 +42,8 @@ class RiskConfig:
     max_daily_notional: dict[str, float] = field(default_factory=lambda: {"US": 120_000.0, "HK": 1_600_000.0})
     starting_cash: dict[str, float] = field(default_factory=lambda: {"US": 100_000.0, "HK": 800_000.0})
     fee_rate: dict[str, float] = field(default_factory=lambda: {"US": 0.0005, "HK": 0.0013})
+    # 长桥模拟盘限价单相对参考价的缓冲（买入加价、卖出减价）
+    longbridge_limit_buffer: float = 0.03
 
 
 def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
@@ -70,6 +72,7 @@ def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
             "US": float(local.get("fee_rate_us", 0.0005)),
             "HK": float(local.get("fee_rate_hk", 0.0013)),
         },
+        longbridge_limit_buffer=float(raw.get("longbridge_broker", {}).get("limit_buffer", 0.03)),
     )
 
 

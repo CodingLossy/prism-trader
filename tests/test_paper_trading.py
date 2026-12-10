@@ -101,7 +101,7 @@ def paper_env(tmp_path: Path):
     with BarStore(db) as store:
         for hid in ("P001", "P002"):
             h = hy.find_hypothesis(hid, hdir)
-            hy.register(h, ledger)
+            hy.register(h, ledger, pools)
             hy.train(h, store, ledger, pools_file=pools)
             hy.test(h, store, ledger, pools_file=pools)
 
@@ -371,3 +371,183 @@ def test_longbridge_refuses_live_credentials(monkeypatch, tmp_path: Path):
     env.write_text("LONGBRIDGE_APP_KEY=live-key\nLONGBRIDGE_ACCESS_TOKEN=live-token\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="LONGBRIDGE_PAPER_APP_KEY"):
         _resolve_longbridge_paper_creds(env)
+
+
+def test_paper_refuses_when_pool_changed(paper_env):
+    tmp_path, pools, db, ledger, _, _, _, _, guard, broker, now_utc = paper_env
+    pools.write_text(POOLS.replace('"SPY.US", "QQQ.US", "2800.HK"', '"SPY.US", "2800.HK"'), encoding="utf-8")
+    with BarStore(db) as store, pytest.raises(hy.PoolChangedError, match="删除 QQQ.US"):
+        execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                     pools_file=pools, execute=True, now_utc=now_utc)
+    assert broker.snapshot({}).pending_orders == []
+
+
+def test_hk_tick_rounding():
+    from prism_trader.markets import HK, US, round_to_tick, tick_size
+
+    assert tick_size(22.64, HK) == 0.05 and tick_size(347.6, HK) == 0.2 and tick_size(9.5, HK) == 0.01
+    assert round_to_tick(23.3192, HK, up=False) == pytest.approx(23.30)
+    assert round_to_tick(21.96, HK, up=True) == pytest.approx(22.0)
+    assert round_to_tick(746.493, US, up=False) == pytest.approx(746.49)
+
+
+def test_longbridge_uses_marketable_limit_with_buffer(monkeypatch, tmp_path: Path):
+    captured = {}
+
+    class FakeConfig:
+        @staticmethod
+        def from_apikey(**kwargs):
+            return SimpleNamespace(**kwargs)
+
+    class FakeTradeContext:
+        def __init__(self, cfg):
+            pass
+
+        def submit_order(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(order_id="LB-1")
+
+    import longbridge.openapi as lb_openapi
+
+    monkeypatch.setattr(lb_openapi, "Config", FakeConfig)
+    monkeypatch.setattr(lb_openapi, "TradeContext", FakeTradeContext)
+    for k, v in (("LONGBRIDGE_PAPER_APP_KEY", "pk"), ("LONGBRIDGE_PAPER_APP_SECRET", "ps"),
+                 ("LONGBRIDGE_PAPER_ACCESS_TOKEN", "pt")):
+        monkeypatch.setenv(k, v)
+    broker = LongbridgePaperBroker(tmp_path / "peaks.json", env_file=tmp_path / "x.env", limit_buffer=0.03)
+
+    buy = OrderIntent("P001", "700.HK", "HK", "HKD", "BUY", 100, 347.6, 100, "2026-12-09", "t")
+    broker.submit_order(buy)
+    assert captured["submitted_price"] == Decimal("358.0")  # 347.6×1.03=358.03，按 0.2 价位向下取
+    first_id = captured["client_request_id"]
+    broker.submit_order(buy)
+    assert captured["client_request_id"] == first_id  # 同一意图同一个请求号，券商端可去重
+
+    sell = OrderIntent("P001", "SPY.US", "US", "USD", "SELL", 10, 724.75, 1, "2026-12-09", "t")
+    broker.submit_order(sell)
+    assert captured["submitted_price"] == Decimal("703.01")  # 724.75×0.97=703.0075，向上取到 0.01
+
+    with pytest.raises(ValueError):
+        LongbridgePaperBroker(tmp_path / "peaks.json", env_file=tmp_path / "x.env", limit_buffer=0.5)
+
+
+def _run(store, ledger, broker, guard, pools, now):
+    return execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                        pools_file=pools, execute=True, now_utc=pd.Timestamp(now, tz="UTC"))
+
+
+def test_reconcile_matches_backtest_when_run_every_day(paper_env):
+    from prism_trader.ops.reconcile import reconcile
+
+    _, pools, db, ledger, paper_dir, cfg, _, _, guard, broker, _ = paper_env
+    with BarStore(db) as store:
+        _run(store, ledger, broker, guard, pools, "2025-01-01 12:00")      # 12-31 收盘信号：全部持有
+        _add_next_day(store, date(2025, 1, 2))
+        _run(store, ledger, broker, guard, pools, "2025-01-03 12:00")      # 按 01-02 开盘结算
+        _add_bar(store, "SPY.US", date(2025, 1, 3), 300.0)                 # SPY 暴跌，跌破均线
+        _add_next_day(store, date(2025, 1, 3), skip=("SPY.US",))
+        _run(store, ledger, broker, guard, pools, "2025-01-04 12:00")      # 生成 SPY 卖单
+        _add_bar(store, "SPY.US", date(2025, 1, 6), 290.0)
+        _add_next_day(store, date(2025, 1, 6), skip=("SPY.US",))
+        _run(store, ledger, broker, guard, pools, "2025-01-07 12:00")      # 按 01-06 开盘卖出
+        report = reconcile("P001", store=store, ledger=ledger, paper_dir=paper_dir, config=cfg, pools_file=pools)
+    assert report.start_date == "2024-12-31"
+    assert [f.status for f in report.fills] == ["一致"] * 4, report.fills
+    sell = next(f for f in report.fills if f.side == "SELL")
+    assert sell.symbol == "SPY.US" and sell.fill_date == "2025-01-06" and sell.paper_price == 290.0
+    for m in report.equity.values():
+        assert abs(m["diff_pct"]) < 0.005
+
+
+def test_reconcile_flags_missed_day(paper_env):
+    from prism_trader.ops.reconcile import reconcile
+
+    _, pools, db, ledger, paper_dir, cfg, _, _, guard, broker, _ = paper_env
+    with BarStore(db) as store:
+        _run(store, ledger, broker, guard, pools, "2025-01-01 12:00")
+        _add_next_day(store, date(2025, 1, 2))
+        _run(store, ledger, broker, guard, pools, "2025-01-03 12:00")
+        _add_bar(store, "SPY.US", date(2025, 1, 3), 300.0)
+        _add_next_day(store, date(2025, 1, 3), skip=("SPY.US",))
+        # 01-03 收盘后忘了运行，直到 01-06 收盘后才运行
+        _add_bar(store, "SPY.US", date(2025, 1, 6), 290.0)
+        _add_next_day(store, date(2025, 1, 6), skip=("SPY.US",))
+        _run(store, ledger, broker, guard, pools, "2025-01-07 12:00")
+        _add_bar(store, "SPY.US", date(2025, 1, 7), 280.0)
+        _add_next_day(store, date(2025, 1, 7), skip=("SPY.US",))
+        _run(store, ledger, broker, guard, pools, "2025-01-08 12:00")
+        report = reconcile("P001", store=store, ledger=ledger, paper_dir=paper_dir, config=cfg, pools_file=pools)
+    statuses = {(f.side, f.fill_date): f.status for f in report.fills if f.symbol == "SPY.US"}
+    assert statuses[("SELL", "2025-01-06")] == "只在回测"
+    assert statuses[("SELL", "2025-01-07")] == "只在模拟盘"
+
+
+def test_reconcile_without_runs(paper_env):
+    from prism_trader.ops.reconcile import reconcile
+
+    _, pools, db, ledger, paper_dir, cfg, *_ = paper_env
+    with BarStore(db) as store:
+        report = reconcile("P001", store=store, ledger=ledger, paper_dir=paper_dir, config=cfg, pools_file=pools)
+    assert report.fills == [] and "还没有正式运行" in report.message
+
+
+def _fake_fetcher(store_path, new_day: date | None):
+    def fetch(symbols, start, end):
+        with BarStore(store_path) as s:
+            data = s.load(symbols)
+        out = {}
+        for sym, df in data.items():
+            _, mkt = __import__("prism_trader.markets", fromlist=["x"]).split_symbol(sym)
+            frame = df.reset_index(drop=True).assign(
+                trade_date=[ts.tz_convert(mkt.tz).date() for ts in df.index])
+            if new_day is not None:
+                px = float(frame["close"].iloc[-1]) * 1.001
+                frame.loc[len(frame)] = {"trade_date": new_day, "open": px, "high": px * 1.01, "low": px * 0.99,
+                                         "close": px, "volume": 1e6, "turnover": 1e6 * px}
+            out[sym] = frame
+        return out, {"2800.HK": 500}
+    return fetch
+
+
+def test_daily_runs_full_cycle(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, *_ = paper_env
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+    common = dict(db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+                  extra_pools=(), report_dir=tmp_path / "daily")
+    r1 = run_daily(**common, fetcher=_fake_fetcher(db, None), today=date(2025, 1, 1),
+                   now_utc=pd.Timestamp("2025-01-01 22:30", tz="UTC"))
+    assert r1.fetched["rows_written"] == 0 and r1.fetched["rows_unchanged"] > 0  # 没变化的历史不重复写
+    assert [p["hypothesis_id"] for p in r1.paper] == ["P001"]  # 只跑通过的假设
+    assert r1.paper[0]["submitted"] == 3 and not r1.has_errors
+
+    r2 = run_daily(**common, fetcher=_fake_fetcher(db, date(2025, 1, 2)), today=date(2025, 1, 3),
+                   now_utc=pd.Timestamp("2025-01-02 22:30", tz="UTC"))
+    assert r2.fetched["rows_written"] == 3
+    assert len(r2.paper[0]["fills"]) == 3
+    assert r2.reconcile[0]["matched"] == 3 and r2.reconcile[0]["mismatched"] == 0
+    assert not r2.has_errors
+    assert (tmp_path / "daily" / "2025-01-03.txt").read_text(encoding="utf-8").startswith("prism-trader 日报")
+
+
+def test_daily_reports_errors_but_keeps_going(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, _, _, ks, *_ = paper_env
+
+    def broken(symbols, start, end):
+        raise ConnectionError("长桥连接超时")
+
+    ks.trip("测试熔断", mode="halt", actor="test")
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+    r = run_daily(db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+                  extra_pools=(), fetcher=broken, today=date(2025, 1, 10),
+                  now_utc=pd.Timestamp("2025-01-09 22:30", tz="UTC"), report_dir=tmp_path / "daily")
+    steps = {(a.level, a.step) for a in r.alerts}
+    assert ("错误", "拉取数据") in steps
+    assert ("错误", "模拟盘") in steps          # 熔断
+    assert ("警告", "数据新鲜度") in steps      # 最新数据是 12-31
+    assert r.has_errors and r.paper and r.paper[0]["submitted"] == 0

@@ -22,7 +22,7 @@ from collections.abc import Callable
 from datetime import date
 from typing import Any, Protocol
 
-from prism_trader.markets import MARKETS, split_symbol
+from prism_trader.markets import MARKETS, round_to_tick, split_symbol
 from prism_trader.paper.risk import OrderIntent, RiskConfig
 
 
@@ -296,8 +296,12 @@ class LongbridgePaperBroker:
 
     mode_label = "longbridge-paper"
 
-    def __init__(self, peak_state_path: Path, env_file: Path = Path(".env")) -> None:
+    def __init__(self, peak_state_path: Path, env_file: Path = Path(".env"), limit_buffer: float = 0.03) -> None:
         from longbridge.openapi import Config, TradeContext
+
+        if not 0 < limit_buffer <= 0.10:
+            raise ValueError(f"limit_buffer 应在 0~10% 之间，收到 {limit_buffer}")
+        self.limit_buffer = limit_buffer
 
         app_key, app_secret, access_token = _resolve_longbridge_paper_creds(env_file)
         # 硬编码 enable_papertrading=True，确保 SDK 发出 x-papertrading: true 请求头
@@ -368,13 +372,29 @@ class LongbridgePaperBroker:
             updated_at=_utc_now(),
         )
 
+    def limit_price(self, intent: OrderIntent) -> Decimal:
+        """可成交限价：买入比参考价高 limit_buffer，卖出低 limit_buffer，并对齐价位表。
+
+        订单在收盘后提交、下一交易日开盘才进入撮合，所以按开盘价附近成交；
+        只有开盘跳空超过缓冲幅度时才不成交，这时限价起到保护作用。
+        """
+        mkt = MARKETS[intent.market]
+        if intent.side == "BUY":
+            raw = intent.ref_price * (1 + self.limit_buffer)
+            px = round_to_tick(raw, mkt, up=False)
+        else:
+            raw = intent.ref_price * (1 - self.limit_buffer)
+            px = round_to_tick(raw, mkt, up=True)
+        return Decimal(str(px))
+
     def submit_order(self, intent: OrderIntent) -> OrderReceipt:
+        import hashlib
+
         from longbridge.openapi import OrderSide as LbSide
         from longbridge.openapi import OrderType, TimeInForceType
 
         side = LbSide.Buy if intent.side == "BUY" else LbSide.Sell
-        mkt = MARKETS[intent.market]
-        px = Decimal(f"{intent.ref_price:.{mkt.price_precision}f}")
+        px = self.limit_price(intent)
         remark = f"prism-trader:{intent.hypothesis_id}:{intent.trade_date}"
         resp = self.ctx.submit_order(
             symbol=intent.symbol,
@@ -384,6 +404,8 @@ class LongbridgePaperBroker:
             time_in_force=TimeInForceType.Day,
             submitted_price=px,
             remark=remark,
+            # 同一笔意图重复提交时，券商端也会去重
+            client_request_id=hashlib.sha1(intent.idempotency_key.encode()).hexdigest()[:32],
         )
         return OrderReceipt(
             order_id=str(resp.order_id),
@@ -397,7 +419,7 @@ class LongbridgePaperBroker:
             fee=0.0,
             status="SUBMITTED",
             submitted_at=_utc_now(),
-            remark=remark,
+            remark=f"{remark}:限价{px}（参考价 {intent.ref_price}，缓冲 {self.limit_buffer:.0%}）",
         )
 
     def settle(self, next_open: NextOpenLookup) -> list[dict[str, Any]]:

@@ -101,3 +101,23 @@ def test_lot_sizes_roundtrip():
     store.save_lot_sizes({"5.HK": 400, "700.HK": 100})
     store.save_lot_sizes({"5.HK": 400, "700.HK": 200})  # 更新
     assert store.lot_sizes(["5.HK", "700.HK", "AAPL.US"]) == {"5.HK": 400, "700.HK": 200}
+
+
+def test_reingest_skips_unchanged_rows_but_keeps_changes():
+    store = BarStore(":memory:")
+    bars = demo_daily_bars("AAPL.US", date(2024, 1, 1), date(2024, 3, 29), seed=7)
+    store.ingest({"AAPL.US": bars}, source="demo", adjust="forward", ingested_at=pd.Timestamp("2024-04-01", tz="UTC"))
+    # 第二天重拉：只有最后一根K线变了（比如分红导致复权），外加一根新K线
+    changed = bars.copy()
+    changed.loc[changed.index[-1], "close"] += 1
+    changed.loc[changed.index[-1], "high"] += 1
+    extra = demo_daily_bars("AAPL.US", date(2024, 4, 1), date(2024, 4, 1), seed=8)
+    r = store.ingest({"AAPL.US": pd.concat([changed, extra], ignore_index=True)}, source="demo", adjust="forward",
+                     ingested_at=pd.Timestamp("2024-04-02", tz="UTC"))
+    assert r.rows_written == 2 and r.rows_unchanged == len(bars) - 1
+    latest = store.load(["AAPL.US"])["AAPL.US"]
+    assert len(latest) == len(bars) + 1
+    assert latest["close"].iloc[-2] == pytest.approx(changed["close"].iloc[-1])
+    # as-of 复现旧版本仍然正确
+    old = store.load(["AAPL.US"], as_of=pd.Timestamp("2024-04-01 12:00", tz="UTC"))["AAPL.US"]
+    assert old["close"].tolist() == bars["close"].tolist()
