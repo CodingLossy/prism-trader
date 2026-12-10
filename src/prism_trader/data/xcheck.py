@@ -170,28 +170,63 @@ class XcheckReport:
         return "\n".join(lines)
 
 
+# 核对数据已经有的日期不再重拉，只往回多拉这么多天（覆盖腾讯事后修正的数据）
+REFETCH_OVERLAP_DAYS = 10
+
+
 def fetch_reference(store, source, symbols: list[str], start: date, end: date,
                     note: str | None = None, progress=None) -> dict[str, str]:
-    """从第二数据源拉不复权日线写入核对表 ref_bars。返回 {股票: 错误信息}（拉取失败的）。"""
+    """从第二数据源拉不复权日线写入核对表 ref_bars。返回 {股票: 错误信息}（拉取失败的）。
+
+    增量拉取：核对表里已经有从 start 开始的数据时，只拉最后一天往前 10 天以后的部分，
+    避免每次核对都把十年历史重拉一遍（请求太多会被腾讯拦截）。
+    """
+    from datetime import timedelta
+
+    from prism_trader.data.tencent_source import BlockedError
+
+    have = _reference_ranges(store, symbols)
     errors: dict[str, str] = {}
     bars = {}
     ok = 0
+    blocked = None
     for i, sym in enumerate(symbols, 1):
+        if blocked:
+            errors[sym] = f"跳过：{blocked}"
+            continue
         # 开头连续两只都连不上，多半是网络或接口整体不可用，剩下的不再逐只重试
         if ok == 0 and sum("ConnectionError" in e for e in errors.values()) >= 2:
             errors[sym] = "跳过：腾讯接口连不上"
             continue
+        first, last = have.get(sym, (None, None))
+        sym_start = start
+        if first is not None and first <= start + timedelta(days=7) and last is not None:
+            sym_start = max(start, last - timedelta(days=REFETCH_OVERLAP_DAYS))
+        if sym_start > end:
+            continue
         if progress:
-            progress(f"[{i}/{len(symbols)}] 腾讯 {sym} {start} ~ {end} ...")
+            progress(f"[{i}/{len(symbols)}] 腾讯 {sym} {sym_start} ~ {end} ...")
         try:
-            bars[sym] = source.daily_bars(sym, start, end, "none")
+            bars[sym] = source.daily_bars(sym, sym_start, end, "none")
             ok += 1
+        except BlockedError as exc:
+            blocked = "腾讯防火墙拦截，暂停请求"
+            errors[sym] = str(exc)
         except Exception as exc:  # noqa: BLE001 - 核对源出错不影响其它股票
             errors[sym] = f"{type(exc).__name__}: {exc}"
     if bars:
         store.ingest(bars, source=getattr(source, "name", "reference"), adjust="none",
                      reference=True, note=note)
     return errors
+
+
+def _reference_ranges(store, symbols: list[str]) -> dict[str, tuple[date, date]]:
+    rows = store.con.execute(
+        "SELECT symbol, min(trade_date), max(trade_date) FROM ref_bars "
+        "WHERE adjust = 'none' AND symbol IN (SELECT unnest(?::VARCHAR[])) GROUP BY symbol",
+        [symbols],
+    ).fetchall()
+    return {s: (pd.Timestamp(a).date(), pd.Timestamp(b).date()) for s, a, b in rows}
 
 
 def _issue_map(store, symbol: str) -> dict[date, str]:

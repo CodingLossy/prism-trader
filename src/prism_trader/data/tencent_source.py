@@ -10,6 +10,9 @@
   2. 备用：长桥拉取失败时补上最新几天的不复权价格，复权价格按长桥最后一次的复权因子顺延
      （见 ``adjust.extend_adjusted``）。
 - 不提供每手股数，沿用库里已有的值。
+- **默认直连，不走系统代理**：腾讯是国内站点，Clash 之类的系统代理（如 127.0.0.1:7897）
+  转发这类请求时可能返回 HTTP 501。确实需要代理时设置环境变量 ``PRISM_TENCENT_PROXY``，
+  例如 ``http://127.0.0.1:7897``（可以写进 .env）。
 
 接口格式（日线）::
 
@@ -23,7 +26,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time as _time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -42,7 +47,8 @@ _HEADERS = {
 # 每次请求一年；接口单次条数有上限，一年约 250 根，留足余量
 _CHUNK_DAYS = 365
 _COUNT = 640
-_REQUEST_INTERVAL_S = 0.25
+# 请求要慢：一口气几百个请求会被腾讯的防火墙拦截（返回"您的访问被拦截"页面）
+_REQUEST_INTERVAL_S = 1.0
 _RETRIES = 3
 # 美股在腾讯的代码带交易所后缀：纳斯达克 .OQ、纽交所 .N、美交所/Arca .AM。
 # 后缀不对时接口仍可能返回最新一两天的数据，所以要逐个试、选数据最多的
@@ -55,10 +61,34 @@ COLUMNS = ["trade_date", "open", "high", "low", "close", "volume", "turnover"]
 Getter = Callable[[str], str]
 
 
+class BlockedError(ConnectionError):
+    """被腾讯防火墙拦截。不重试，也不再请求其它股票，等一段时间（通常几小时）后自动解除。"""
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    """默认直连（ProxyHandler({}) 会忽略系统代理）；设置了 PRISM_TENCENT_PROXY 才走代理。"""
+    proxy = os.environ.get("PRISM_TENCENT_PROXY", "").strip()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
+
+
 def _http_get(url: str) -> str:
     req = urllib.request.Request(url, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 - 固定的 https 地址
-        return resp.read().decode("utf-8", errors="replace")
+    try:
+        with _opener().open(req, timeout=15) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+        if "拦截" in body or exc.code in (403, 429, 501):
+            raise BlockedError(
+                f"被腾讯防火墙拦截（HTTP {exc.code}）。通常是短时间请求太多，过几个小时会自动解除；"
+                "期间核对会跳过，不影响长桥数据"
+            ) from exc
+        hint = "（正在通过 PRISM_TENCENT_PROXY 代理访问，试试去掉这个设置直连）" if os.environ.get("PRISM_TENCENT_PROXY") else ""
+        raise OSError(f"HTTP {exc.code} {exc.reason}{hint}") from exc
 
 
 def candidate_codes(symbol: str) -> list[str]:
@@ -138,7 +168,7 @@ class TencentSource:
                 if self._interval:
                     _time.sleep(self._interval)
                 return parse_kline(text, code)
-            except ValueError:
+            except (ValueError, BlockedError):
                 raise
             except Exception as exc:  # noqa: BLE001 - 网络错误重试
                 last_exc = exc
