@@ -259,3 +259,56 @@ def test_incomplete_reference_is_not_reported_as_consistent():
     base = _series(date(2024, 1, 1), date(2024, 6, 30), 50, seed=8)
     res = compare_symbol("JPM.US", _load(base, "JPM.US"), _load(base.tail(1), "JPM.US"))
     assert res.status == "腾讯数据不全" and "腾讯只有 1 天" in res.error
+
+
+def test_tencent_ignores_system_proxy_unless_configured(monkeypatch):
+    import urllib.request
+
+    from prism_trader.data import tencent_source
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7897")  # 例如 Clash 的系统代理
+    monkeypatch.delenv("PRISM_TENCENT_PROXY", raising=False)
+    handlers = [h for h in tencent_source._opener().handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert not any(h.proxies for h in handlers)  # 直连：系统代理没有生效
+
+    monkeypatch.setenv("PRISM_TENCENT_PROXY", "http://127.0.0.1:9999")
+    handlers = [h for h in tencent_source._opener().handlers if isinstance(h, urllib.request.ProxyHandler)]
+    assert handlers[0].proxies == {"http": "http://127.0.0.1:9999", "https": "http://127.0.0.1:9999"}
+
+
+def test_firewall_block_stops_immediately(monkeypatch):
+    import io
+    import urllib.error
+
+    from prism_trader.data import tencent_source
+
+    calls = []
+
+    class Opener:
+        def open(self, req, timeout):
+            calls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 501, "Not Implemented", {},
+                                         io.BytesIO("出于安全考虑，您的访问被拦截。".encode()))
+
+    monkeypatch.setattr(tencent_source, "_opener", lambda: Opener())
+    syms = ["700.HK", "5.HK", "2800.HK"]
+    with BarStore(":memory:") as store:
+        errors = fetch_reference(store, TencentSource(interval_s=0), syms, date(2024, 1, 1), date(2024, 2, 1))
+    assert len(calls) == 1  # 不重试，也不再请求后面的股票
+    assert "防火墙" in errors["700.HK"] and errors["2800.HK"].startswith("跳过：腾讯防火墙")
+
+
+def test_reference_fetch_is_incremental():
+    start, end = date(2020, 1, 1), date(2021, 12, 31)
+    full = _series(start, end, 40, seed=9)
+    fake = FakeTencent({"hk02800": full})
+    with BarStore(":memory:") as store:
+        fetch_reference(store, TencentSource(get=fake, interval_s=0), ["2800.HK"], start, date(2021, 6, 30))
+        n_first = len(fake.urls)
+        fake.urls.clear()
+        fetch_reference(store, TencentSource(get=fake, interval_s=0), ["2800.HK"], start, end)
+        ref = store.load(["2800.HK"], adjust="none", reference=True)["2800.HK"]
+    # 第二次只拉 2021-06-20 以后：识别代码 1 次 + 1 段
+    assert n_first >= 3 and len(fake.urls) == 2
+    assert "2021-06-20" in fake.urls[-1]
+    assert len(ref) == len(full)
