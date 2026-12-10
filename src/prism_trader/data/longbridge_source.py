@@ -74,14 +74,14 @@ class LongbridgeSource:
 
 
 def _trade_date(ts: datetime, tz) -> date:
-    """把长桥K线时间戳换成交易日。
+    """把长桥K线时间戳换成市场交易日。
 
-    带时区的时间戳先换成市场当地时间再取日期；
-    不带时区的按"已经是当地日期"处理。
+    长桥 Python SDK（5.x）返回的 ``Candlestick.timestamp`` 是不带时区信息
+    （``tzinfo=None``）的本机系统墙钟时间，对应市场当地 00:00。
+    ``ts.astimezone(tz)`` 对 naive datetime 会按本机时区解释再换算到 ``tz``，
+    对 aware datetime 则直接换算到 ``tz``。
     """
-    if ts.tzinfo is not None:
-        return ts.astimezone(tz).date()
-    return ts.date()
+    return ts.astimezone(tz).date()
 
 
 def _warn_if_weekend_dates(symbol: str, df: pd.DataFrame) -> None:

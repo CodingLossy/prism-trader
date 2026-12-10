@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -51,8 +52,25 @@ def test_trade_date_uses_market_timezone():
     ts = datetime(2024, 3, 11, tzinfo=HK.tz).astimezone(timezone.utc)
     assert ts.date() == date(2024, 3, 10)
     assert _trade_date(ts, HK.tz) == date(2024, 3, 11)
-    # 不带时区的按当地日期处理
-    assert _trade_date(datetime(2024, 3, 11), HK.tz) == date(2024, 3, 11)
+
+
+def test_trade_date_handles_naive_local_timestamps_from_sdk():
+    # 长桥 SDK 5.x 返回的 Candlestick.timestamp 是不带 tzinfo 的本机墙钟时间，
+    # 代表市场当地 00:00 换算到本机时区后的时刻。必须先按本机时区还原，再换回市场日期。
+    for target_date, market_tz in [
+        (date(2026, 1, 2), US.tz),   # 冬令时美股周五
+        (date(2026, 1, 5), HK.tz),   # 冬令时港股周一
+        (date(2026, 3, 9), US.tz),   # 夏令时切换后首日美股周一
+        (date(2026, 7, 6), HK.tz),   # 夏令时港股周一
+        (date(2026, 11, 2), US.tz),  # 冬令时切换后首日美股周一
+        # 无论运行本测试的机器处于全球哪个时区，UTC+14 与 UTC-12 至少有一个与本机跨日
+        (date(2026, 1, 5), ZoneInfo("Pacific/Kiritimati")),
+        (date(2026, 1, 5), ZoneInfo("Etc/GMT+12")),
+    ]:
+        sdk_naive = datetime(
+            target_date.year, target_date.month, target_date.day, tzinfo=market_tz
+        ).astimezone().replace(tzinfo=None)
+        assert _trade_date(sdk_naive, market_tz) == target_date
 
 
 def test_weekend_dates_trigger_warning(caplog):
