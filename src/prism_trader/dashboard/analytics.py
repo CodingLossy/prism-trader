@@ -214,7 +214,7 @@ def _signals(
             group["unsupported"] = str(exc)
             groups.append(group)
             continue
-        data = store.load(pool.symbols, adjust="forward")
+        data = store.load(pool.symbols, adjust=reg.get("adjust", "forward"))
         for symbol in pool.symbols:
             df = data.get(symbol)
             if df is None or df.empty:
@@ -263,7 +263,7 @@ def _performance(
         try:
             pool = check_pool(reg["id"], reg["pool"], ledger, pools_file)
             result = run_backtest(store, pool, BacktestParams(
-                pool=reg["pool"], start=start, end=end,
+                pool=reg["pool"], start=start, end=end, adjust=reg.get("adjust", "forward"),
                 strategy=reg["strategy"], strategy_params=test["params"], as_of=test.get("as_of"),
             ))
         except Exception as exc:  # noqa: BLE001
@@ -445,7 +445,11 @@ def load_dashboard_snapshot(
     )
 
     with BarStore(db_path) as store:
-        bars = store.load(pool.symbols, adjust="forward")
+        # 行情展示优先用等比前复权；某只股票还没有时退回长桥前复权
+        bars = store.load(pool.symbols, adjust="ratio")
+        fallback = [s for s, df in bars.items() if df.empty]
+        if fallback:
+            bars.update(store.load(fallback, adjust="forward"))
         sources = [s for (s,) in store.con.execute(
             "SELECT DISTINCT source FROM daily_bars WHERE symbol IN (SELECT unnest(?::VARCHAR[]))",
             [pool.symbols],

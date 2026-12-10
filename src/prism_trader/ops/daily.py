@@ -35,8 +35,9 @@ HISTORY_START = date(2016, 1, 1)
 # 一个市场的最新收盘超过这么多天没更新，就提醒（长假会多几天，所以留了余量）
 STALE_DAYS = 4
 
-# fetcher(symbols, start, end) -> ({symbol: DataFrame}, {symbol: lot_size})
-Fetcher = Callable[[list[str], date, date], "tuple[dict[str, pd.DataFrame], dict[str, int]]"]
+# fetcher(symbols, start, end) -> ({复权方式: {symbol: DataFrame}}, {symbol: lot_size})
+# 复权方式为 "none" 和 "forward"；两份都有时会自动计算等比前复权 "ratio"
+Fetcher = Callable[[list[str], date, date], "tuple[dict[str, dict[str, pd.DataFrame]], dict[str, int]]"]
 
 
 @dataclass
@@ -112,7 +113,8 @@ def longbridge_fetcher(symbols: list[str], start: date, end: date):
 
     source = LongbridgeSource()
     lots = source.lot_sizes(symbols)
-    return {s: source.daily_bars(s, start, end, "forward") for s in symbols}, lots
+    bars = {adj: {s: source.daily_bars(s, start, end, adj) for s in symbols} for adj in ("none", "forward")}
+    return bars, lots
 
 
 def run_daily(
@@ -153,13 +155,24 @@ def run_daily(
     # 2. 拉数据（前复权要重拉全部历史；没变化的行不会重复写入）
     if fetcher is not None and symbols:
         try:
-            bars, lots = fetcher(symbols, HISTORY_START, today)
+            by_adjust, lots = fetcher(symbols, HISTORY_START, today)
+            results = []
             with BarStore(db_path) as store:
                 store.save_lot_sizes(lots)
-                res = store.ingest(bars, source="longbridge", adjust="forward", note="daily")
-            report.fetched = {"symbols": len(symbols), "rows_written": res.rows_written,
-                              "rows_unchanged": res.rows_unchanged, "rows_rejected": res.rows_rejected}
-            rejected = [i for i in res.issues if "拒绝" in i[2] or "周末" in i[2] or "没有返回" in i[2]]
+                for adjust, bars in by_adjust.items():
+                    results.append(store.ingest(bars, source="longbridge", adjust=adjust, note="daily"))
+                if {"none", "forward"} <= set(by_adjust):
+                    from prism_trader.data.adjust import derive_ratio
+
+                    results.append(derive_ratio(store, symbols, note="daily"))
+            report.fetched = {
+                "symbols": len(symbols),
+                "rows_written": sum(r.rows_written for r in results),
+                "rows_unchanged": sum(r.rows_unchanged for r in results),
+                "rows_rejected": sum(r.rows_rejected for r in results),
+            }
+            issues = [i for r in results for i in r.issues]
+            rejected = [i for i in issues if "拒绝" in i[2] or "周末" in i[2] or "没有返回" in i[2]]
             if rejected:
                 report.add("警告", "拉取数据", f"{len(rejected)} 条K线被拒绝或缺失，例如 {rejected[0][0]} {rejected[0][1]} {rejected[0][2]}")
         except Exception as exc:  # noqa: BLE001

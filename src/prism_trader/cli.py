@@ -32,16 +32,24 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     print(f"查询 {len(pool.symbols)} 只股票的每手股数 ...")
     lots = source.lot_sizes(pool.symbols)
 
-    bars = {}
-    for i, symbol in enumerate(pool.symbols, 1):
-        print(f"[{i}/{len(pool.symbols)}] 拉取 {symbol} {args.start} ~ {end} ({args.adjust}) ...")
-        bars[symbol] = source.daily_bars(symbol, args.start, end, args.adjust)
-
+    # 默认两份都拉：不复权 + 长桥前复权，再在本地算等比前复权（港股分红的正确处理）
+    adjusts = ["none", "forward"] if args.adjust == "all" else [args.adjust]
     with BarStore(args.db) as store:
         store.save_lot_sizes(lots)
-        result = store.ingest(bars, source="longbridge", adjust=args.adjust,
-                              note=f"pool={pool.name}")
-    _print_ingest(result)
+        for adjust in adjusts:
+            bars = {}
+            for i, symbol in enumerate(pool.symbols, 1):
+                print(f"[{i}/{len(pool.symbols)}] 拉取 {symbol} {args.start} ~ {end} ({adjust}) ...")
+                bars[symbol] = source.daily_bars(symbol, args.start, end, adjust)
+            result = store.ingest(bars, source="longbridge", adjust=adjust, note=f"pool={pool.name}")
+            print(f"\n[{adjust}] ", end="")
+            _print_ingest(result)
+        if args.adjust == "all":
+            from prism_trader.data.adjust import derive_ratio
+
+            result = derive_ratio(store, pool.symbols, note=f"pool={pool.name}")
+            print("\n[ratio 等比前复权] ", end="")
+            _print_ingest(result)
     return 0
 
 
@@ -51,9 +59,12 @@ def cmd_demo_data(args: argparse.Namespace) -> int:
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
     bars = {s: demo_daily_bars(s, args.start, end) for s in pool.symbols}
+    # 演示数据没有分红，三种复权口径完全相同
+    adjusts = ["none", "forward", "ratio"] if args.adjust == "all" else [args.adjust]
     with BarStore(args.db) as store:
         store.save_lot_sizes({s: pool.lot_size(s) for s in pool.symbols})
-        result = store.ingest(bars, source="demo", adjust=args.adjust, note="合成演示数据")
+        for adjust in adjusts:
+            result = store.ingest(bars, source="demo", adjust=adjust, note="合成演示数据")
     print("⚠ 写入的是随机生成的假行情，只用于跑通流程")
     _print_ingest(result)
     return 0
@@ -444,19 +455,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pools-file", type=Path, default=DEFAULT_POOLS_FILE)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def pool_args(p: argparse.ArgumentParser, need_start: bool) -> None:
+    def pool_args(p: argparse.ArgumentParser, need_start: bool, adjusts=("ratio", "forward", "none"),
+                  default_adjust: str = "ratio") -> None:
         p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
         p.add_argument("--start", type=_date, required=need_start, help="开始日期 YYYY-MM-DD")
         p.add_argument("--end", type=_date, help="结束日期，默认今天")
-        p.add_argument("--adjust", choices=["forward", "none"], default="forward",
-                       help="forward=前复权（默认）, none=不复权")
+        p.add_argument("--adjust", choices=list(adjusts), default=default_adjust,
+                       help=f"复权方式（默认 {default_adjust}）：ratio=等比前复权（推荐）, forward=长桥前复权, "
+                            "none=不复权, all=拉 none 和 forward 并计算 ratio")
 
     p = sub.add_parser("fetch", help="从长桥拉取日线存入本地库")
-    pool_args(p, need_start=True)
+    pool_args(p, need_start=True, adjusts=("all", "forward", "none"), default_adjust="all")
     p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("demo-data", help="生成合成演示数据（不需要长桥账户）")
-    pool_args(p, need_start=True)
+    pool_args(p, need_start=True, adjusts=("all", "forward", "ratio", "none"), default_adjust="all")
     p.set_defaults(func=cmd_demo_data)
 
     p = sub.add_parser("coverage", help="查看本地库的数据覆盖范围")

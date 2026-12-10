@@ -505,7 +505,7 @@ def _fake_fetcher(store_path, new_day: date | None):
                 frame.loc[len(frame)] = {"trade_date": new_day, "open": px, "high": px * 1.01, "low": px * 0.99,
                                          "close": px, "volume": 1e6, "turnover": 1e6 * px}
             out[sym] = frame
-        return out, {"2800.HK": 500}
+        return {"forward": out}, {"2800.HK": 500}
     return fetch
 
 

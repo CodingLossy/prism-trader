@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS daily_bars (
     close         DOUBLE  NOT NULL,
     volume        DOUBLE,
     turnover      DOUBLE,
-    adjust        VARCHAR NOT NULL,   -- 'none' 不复权 / 'forward' 前复权
+    adjust        VARCHAR NOT NULL,   -- 'none' 不复权 / 'forward' 长桥前复权 / 'ratio' 等比前复权（本地计算）
     source        VARCHAR NOT NULL,   -- 'longbridge' / 'demo' ...
     batch_id      VARCHAR NOT NULL,
     ingested_at_ns BIGINT NOT NULL    -- 入库时刻（UTC 纳秒）
@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS data_issues (
 );
 """
 
-ADJUST_TYPES = ("none", "forward")
+ADJUST_TYPES = ("none", "forward", "ratio")
 
 
 @dataclass

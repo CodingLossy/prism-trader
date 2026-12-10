@@ -66,6 +66,8 @@ class Hypothesis:
     criteria: dict[str, float]
     param_grid: dict[str, list] = field(default_factory=dict)
     selection_metric: str = "sharpe"
+    # 复权方式。老假设文件没写这一项，按当时实际用的 forward（长桥前复权）处理；新假设应写 "ratio"
+    adjust: str = "forward"
     prior_exposure: str = ""  # 登记前是否已经看过相关数据的结果，诚实写下来
     path: Path | None = None
     content_hash: str = ""
@@ -93,6 +95,7 @@ def load_hypothesis(path: Path) -> Hypothesis:
             criteria={k: float(v) for k, v in raw["criteria"].items()},
             param_grid={k: list(v) for k, v in raw.get("param_grid", {}).items()},
             selection_metric=raw.get("selection_metric", "sharpe"),
+            adjust=raw.get("adjust", "forward"),
             prior_exposure=raw.get("prior_exposure", ""),
             path=path,
             content_hash=hashlib.sha256(raw_bytes.replace(b"\r\n", b"\n")).hexdigest()[:16],
@@ -116,6 +119,8 @@ def _check(h: Hypothesis) -> None:
         raise ValueError(f"{h.id}: 训练段或检验段的起止日期写反了")
     if h.train[1] >= h.test[0]:
         raise ValueError(f"{h.id}: 训练段必须完全在检验段之前（训练段结束 {h.train[1]}，检验段开始 {h.test[0]}）")
+    if h.adjust not in ("forward", "ratio", "none"):
+        raise ValueError(f"{h.id}: adjust 只能是 ratio / forward / none")
     if h.selection_metric not in ("sharpe", "cagr", "total_return"):
         raise ValueError(f"{h.id}: selection_metric 只能是 sharpe / cagr / total_return")
 
@@ -159,6 +164,12 @@ class HypothesisError(RuntimeError):
 
 class PoolChangedError(HypothesisError):
     pass
+
+
+def registered_adjust(hypo_id: str, ledger: Ledger) -> str:
+    """假设使用的复权方式。登记记录里没有这一项的老假设，用的是长桥前复权。"""
+    regs = [e for e in ledger.entries(hypo_id) if e["event"] == "register"]
+    return regs[-1].get("adjust", "forward") if regs else "forward"
 
 
 def locked_pool_symbols(hypo_id: str, ledger: Ledger) -> list[str] | None:
@@ -240,6 +251,7 @@ def register(h: Hypothesis, ledger: Ledger, pools_file: Path = DEFAULT_POOLS_FIL
         "strategy": h.strategy,
         "pool": h.pool,
         "pool_symbols": list(load_pool(h.pool, pools_file).symbols),
+        "adjust": h.adjust,
         "train": h.train,
         "test": h.test,
         "param_grid": h.param_grid,
@@ -285,7 +297,7 @@ def train(
     trials: list[Trial] = []
     for combo in h.grid():
         params = BacktestParams(
-            pool=h.pool, start=h.train[0], end=h.train[1], as_of=as_of,
+            pool=h.pool, start=h.train[0], end=h.train[1], as_of=as_of, adjust=h.adjust,
             strategy=h.strategy, strategy_params=combo,
         )
         result = run_backtest(store, pool, params)
@@ -359,7 +371,7 @@ def test(
     chosen = trains[-1]["best_params"]
     pool = check_pool(h.id, h.pool, ledger, pools_file)
     params = BacktestParams(
-        pool=h.pool, start=h.test[0], end=h.test[1], as_of=as_of,
+        pool=h.pool, start=h.test[0], end=h.test[1], as_of=as_of, adjust=h.adjust,
         strategy=h.strategy, strategy_params=chosen,
     )
     result = run_backtest(store, pool, params)
@@ -381,6 +393,7 @@ def test(
         "as_of": as_of,
         "retest": bool(previous_tests),
         "test_number": len(previous_tests) + 1,
+        "adjust": h.adjust,
         "params": chosen,
         "data_sources": result.data_sources,
         "data_range": [result.first_bar, result.last_bar],
