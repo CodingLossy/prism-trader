@@ -203,3 +203,51 @@ def derive_ratio(store, symbols: list[str], note: str | None = None, *, referenc
         bars[sym] = frame
     return store.ingest(bars, source="derived", adjust="ratio", reference=reference,
                         note=note or "由不复权和前复权计算的等比前复权")
+
+
+def append_new_days(store, bars: dict, *, source: str, note: str | None = None):
+    """备用数据只补主数据里还没有的新交易日，不改动已有历史（备用源自己的历史也有错）。"""
+    last = store.last_dates(list(bars), "none")
+    fresh = {}
+    for sym, df in bars.items():
+        if df is None or df.empty:
+            fresh[sym] = df
+            continue
+        dates = pd.to_datetime(df["trade_date"]).dt.date
+        cut = last.get(sym)
+        fresh[sym] = df[dates > cut] if cut else df
+    fresh = {s: d for s, d in fresh.items() if d is None or not d.empty or s not in last}
+    return store.ingest(fresh, source=source, adjust="none", note=note or "备用数据补最新交易日")
+
+
+def extend_adjusted(store, symbols: list[str], adjust: str, *, source: str, note: str | None = None):
+    """备用数据源只有不复权价格时，把复权序列（forward / ratio）顺延到最新的不复权日期。
+
+    新增的日期按复权序列最后一天的复权因子（复权收盘 / 不复权收盘）换算。
+    前复权以最新价格为基准，最后一天的因子通常就是 1，所以新增的日子基本等于不复权价格。
+    唯一的误差：如果新增的日子里有除权除息日，那次分红拆股要等长桥恢复、重拉全部历史后才会体现。
+
+    返回 IngestResult；没有可顺延的股票时写入 0 行。
+    """
+    from prism_trader.markets import split_symbol
+
+    raw_all = store.load(symbols, adjust="none")
+    adj_all = store.load(symbols, adjust=adjust)
+    bars = {}
+    for sym in symbols:
+        raw, adj = raw_all.get(sym), adj_all.get(sym)
+        if raw is None or adj is None or raw.empty or adj.empty:
+            continue
+        last = adj.index.max()
+        if last not in raw.index:
+            continue  # 没有同一天的不复权价格，算不出因子
+        new = raw[raw.index > last]
+        if new.empty:
+            continue
+        factor = float(adj.at[last, "close"]) / float(raw.at[last, "close"])
+        frame = new.copy()
+        frame[["open", "high", "low", "close"]] = frame[["open", "high", "low", "close"]] * factor
+        frame = frame.reset_index(drop=True)
+        frame.insert(0, "trade_date", [ts.tz_convert(split_symbol(sym)[1].tz).date() for ts in new.index])
+        bars[sym] = frame
+    return store.ingest(bars, source=source, adjust=adjust, note=note or "按最后的复权因子顺延（备用数据）")

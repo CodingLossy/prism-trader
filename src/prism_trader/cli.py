@@ -35,19 +35,17 @@ def _make_source(name: str):
 def cmd_fetch(args: argparse.Namespace) -> int:
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
-    source = _make_source(args.source)
     if args.source == "tencent":
-        print("使用腾讯备用数据源写入主数据（回测和模拟盘会用到）。长桥恢复后重新 fetch 即可换回。\n"
-              "腾讯不提供每手股数，沿用库里已有的值。")
-    else:
-        print(f"查询 {len(pool.symbols)} 只股票的每手股数 ...")
+        return _fetch_tencent_fallback(args, pool, end)
+
+    source = _make_source(args.source)
+    print(f"查询 {len(pool.symbols)} 只股票的每手股数 ...")
     lots = source.lot_sizes(pool.symbols)
 
     # 默认两份都拉：不复权 + 前复权，再在本地算等比前复权（港股分红的正确处理）
     adjusts = ["none", "forward"] if args.adjust == "all" else [args.adjust]
     with BarStore(args.db) as store:
-        if lots:
-            store.save_lot_sizes(lots)
+        store.save_lot_sizes(lots)
         for adjust in adjusts:
             bars = {}
             for i, symbol in enumerate(pool.symbols, 1):
@@ -65,6 +63,27 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fetch_tencent_fallback(args: argparse.Namespace, pool, end: date) -> int:
+    from prism_trader.data.adjust import append_new_days, extend_adjusted
+
+    print("使用腾讯备用数据：只补库里还没有的新交易日的不复权价格，已有历史不改动；\n"
+          "前复权和等比复权按长桥最后一次的复权因子顺延。长桥恢复后重新 fetch 即可完全换回。\n")
+    source = _make_source("tencent")
+    bars = {}
+    for i, symbol in enumerate(pool.symbols, 1):
+        print(f"[{i}/{len(pool.symbols)}] 拉取 {symbol} {args.start} ~ {end} (none) ...")
+        bars[symbol] = source.daily_bars(symbol, args.start, end, "none")
+    with BarStore(args.db) as store:
+        result = append_new_days(store, bars, source="tencent", note=f"pool={pool.name} 备用")
+        print("\n[none] ", end="")
+        _print_ingest(result)
+        for adjust in ("forward", "ratio"):
+            result = extend_adjusted(store, pool.symbols, adjust, source="tencent", note=f"pool={pool.name} 备用顺延")
+            print(f"\n[{adjust} 顺延] ", end="")
+            _print_ingest(result)
+    return 0
+
+
 def cmd_xcheck(args: argparse.Namespace) -> int:
     from datetime import timedelta
 
@@ -72,25 +91,21 @@ def cmd_xcheck(args: argparse.Namespace) -> int:
 
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
-    full = args.recent is None
-    start = args.start if full else end - timedelta(days=args.recent)
+    start = args.start if args.recent is None else end - timedelta(days=args.recent)
     errors: dict[str, str] = {}
     with BarStore(args.db) as store:
         if not args.skip_fetch:
             from prism_trader.data.tencent_source import TencentSource
 
             errors = fetch_reference(store, TencentSource(), pool.symbols, start, end,
-                                     adjusts=("none", "forward") if full else ("none",),
                                      note=f"xcheck pool={pool.name}", progress=print)
-        report = run_xcheck(store, pool.symbols, start=start, end=end, with_returns=full,
+        report = run_xcheck(store, pool.symbols, start=start, end=end,
                             run_at=pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M 北京时间"),
                             fetch_errors=errors)
     print()
     print(report.text())
     path = save_report(report, Path("results/xcheck"), date.today())
     print(f"\n报告已保存到 {path}")
-    if not full:
-        print("（--recent 只比对不复权价格；比对分红和拆股要用全部历史，去掉 --recent）")
     return 0
 
 
@@ -514,7 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fetch", help="拉取日线存入本地库（默认长桥）")
     pool_args(p, need_start=True, adjusts=("all", "forward", "none"), default_adjust="all")
     p.add_argument("--source", choices=["longbridge", "tencent"], default="longbridge",
-                   help="数据源：longbridge（默认）/ tencent（备用，长桥不可用时）")
+                   help="数据源：longbridge（默认）/ tencent（备用，长桥不可用时；只补不复权价格，复权按长桥因子顺延）")
     p.set_defaults(func=cmd_fetch)
 
     p = sub.add_parser("xcheck", help="用腾讯数据交叉核对长桥数据（核对数据单独存放，不影响回测）")
@@ -522,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", type=_date, default=date(2016, 1, 1), help="开始日期，默认 2016-01-01")
     p.add_argument("--end", type=_date, help="结束日期，默认今天")
     p.add_argument("--recent", type=int, metavar="天数",
-                   help="只核对最近 N 天的不复权价格（快；不检查分红拆股）")
+                   help="只核对最近 N 天（快）")
     p.add_argument("--skip-fetch", action="store_true", help="不联网，只比较库里已有的核对数据")
     p.set_defaults(func=cmd_xcheck)
 

@@ -1,20 +1,22 @@
 """腾讯行情（web.ifzq.gtimg.cn）日线，作为长桥的**备用数据源**和**交叉核对源**。
 
-- 免费、无需账号；接口没有官方文档和服务保证，随时可能变化或限流，
-  所以只做两件事：
-  1. 交叉核对：和长桥数据逐日比对，发现长桥的错漏（``prism-trader xcheck``）。
+- 免费、无需账号；接口没有官方文档和服务保证，随时可能变化或限流。
+- **只用不复权数据**。实测腾讯这个接口返回的"前复权"和不复权完全相同（分红、拆股都没调整，
+  例如 AAPL 2020-08-31 拆股当天显示下跌 74%），不能用于计算收益率。
+  复权需要的分红拆股信息只来自长桥。
+- 两个用途：
+  1. 交叉核对：和长桥的不复权价格逐日比对，发现长桥的错漏（``prism-trader xcheck``）。
      核对数据存在单独的 ``ref_bars`` 表，不会混进回测数据。
-  2. 备用：长桥拉取失败时，``daily`` 自动改用腾讯数据（日报里会标明），
-     也可以手动 ``fetch --source tencent``。
+  2. 备用：长桥拉取失败时补上最新几天的不复权价格，复权价格按长桥最后一次的复权因子顺延
+     （见 ``adjust.extend_adjusted``）。
 - 不提供每手股数，沿用库里已有的值。
 
 接口格式（日线）::
 
-    GET https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=hk00700,day,2024-01-01,2024-12-31,640,qfq
-    {"code":0,"data":{"hk00700":{"qfqday":[["2024-01-02","290.000","285.400","291.800","283.000","1234567.000"], ...]}}}
+    GET https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=hk00700,day,2024-01-01,2024-12-31,640,
+    {"code":0,"data":{"hk00700":{"day":[["2024-01-02","290.000","285.400","291.800","283.000","1234567.000"], ...]}}}
 
-每行是 **日期、开、收、高、低、成交量**（注意收盘在最高价前面），
-后面可能还有其它字段，忽略。不复权时最后一个参数留空，数据在 ``day`` 键下。
+每行是 **日期、开、收、高、低、成交量**（注意收盘在最高价前面），后面可能还有其它字段，忽略。
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from prism_trader.markets import split_symbol
 
 log = logging.getLogger(__name__)
 
-KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,{start},{end},{count},{fq}"
+KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,{start},{end},{count},"
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
     "Referer": "https://gu.qq.com/",
@@ -42,8 +44,11 @@ _CHUNK_DAYS = 365
 _COUNT = 640
 _REQUEST_INTERVAL_S = 0.25
 _RETRIES = 3
-# 美股在腾讯的代码带交易所后缀：纳斯达克 .OQ、纽交所 .N、美交所/Arca .AM
+# 美股在腾讯的代码带交易所后缀：纳斯达克 .OQ、纽交所 .N、美交所/Arca .AM。
+# 后缀不对时接口仍可能返回最新一两天的数据，所以要逐个试、选数据最多的
 _US_SUFFIXES = (".OQ", ".N", ".AM", "")
+# 识别代码时看最近 30 天，至少要有这么多根才算找对
+_RESOLVE_MIN_ROWS = 5
 
 COLUMNS = ["trade_date", "open", "high", "low", "close", "volume", "turnover"]
 
@@ -64,7 +69,7 @@ def candidate_codes(symbol: str) -> list[str]:
     return [f"us{ticker.upper()}{s}" for s in _US_SUFFIXES]
 
 
-def parse_kline(text: str, code: str, adjust: str) -> list[dict]:
+def parse_kline(text: str, code: str) -> list[dict]:
     """解析接口返回，得到 [{trade_date, open, high, low, close, volume, turnover}]。
 
     返回格式不对时抛 ``ValueError``，错误信息里带一段原文，方便排查接口变化。
@@ -81,8 +86,9 @@ def parse_kline(text: str, code: str, adjust: str) -> list[dict]:
     node = (payload.get("data") or {}).get(code)
     if not isinstance(node, dict):
         return []  # 代码不存在时 data 里没有这个键，或者是一个字符串
-    keys = ("qfqday", "day") if adjust == "forward" else ("day",)
-    rows = next((node[k] for k in keys if isinstance(node.get(k), list)), [])
+    rows = node.get("day")
+    if not isinstance(rows, list):
+        return []
 
     out = []
     for row in rows:
@@ -111,7 +117,7 @@ def _num(x) -> float | None:
 
 
 class TencentSource:
-    """和 ``LongbridgeSource`` 相同的接口：``daily_bars`` / ``lot_sizes``。"""
+    """接口和 ``LongbridgeSource`` 相同（``daily_bars`` / ``lot_sizes``），但只有不复权数据。"""
 
     name = "tencent"
 
@@ -123,16 +129,15 @@ class TencentSource:
     def lot_sizes(self, symbols: list[str]) -> dict[str, int]:
         return {}
 
-    def _request(self, code: str, start: date, end: date, adjust: str) -> list[dict]:
-        url = KLINE_URL.format(code=code, start=start.isoformat(), end=end.isoformat(),
-                               count=_COUNT, fq="qfq" if adjust == "forward" else "")
+    def _request(self, code: str, start: date, end: date) -> list[dict]:
+        url = KLINE_URL.format(code=code, start=start.isoformat(), end=end.isoformat(), count=_COUNT)
         last_exc: Exception | None = None
         for attempt in range(_RETRIES):
             try:
                 text = self._get(url)
                 if self._interval:
                     _time.sleep(self._interval)
-                return parse_kline(text, code, adjust)
+                return parse_kline(text, code)
             except ValueError:
                 raise
             except Exception as exc:  # noqa: BLE001 - 网络错误重试
@@ -142,22 +147,26 @@ class TencentSource:
         raise ConnectionError(f"腾讯接口请求失败（{code}）：{last_exc}") from last_exc
 
     def resolve(self, symbol: str, end: date | None = None) -> str | None:
-        """找到这只股票在腾讯的代码（美股要试交易所后缀）。找不到返回 None。"""
+        """找到这只股票在腾讯的代码。美股逐个试交易所后缀，选最近 30 天数据最多的。找不到返回 None。"""
         if symbol not in self._codes:
             end = end or date.today()
-            found = None
+            best, best_rows = None, 0
             for code in candidate_codes(symbol):
-                if self._request(code, end - timedelta(days=30), end, "none"):
-                    found = code
+                n = len(self._request(code, end - timedelta(days=30), end))
+                if n > best_rows:
+                    best, best_rows = code, n
+                if n >= 15:  # 一个月十几个交易日都有，就是它了，不必再试
                     break
-            self._codes[symbol] = found
-            if found is None:
-                log.warning("%s: 腾讯找不到这只股票（试过 %s）", symbol, candidate_codes(symbol))
+            if best_rows < _RESOLVE_MIN_ROWS:
+                log.warning("%s: 腾讯找不到这只股票的完整数据（试过 %s，最多 %d 根）",
+                            symbol, candidate_codes(symbol), best_rows)
+                best = None
+            self._codes[symbol] = best
         return self._codes[symbol]
 
-    def daily_bars(self, symbol: str, start: date, end: date, adjust: str = "forward") -> pd.DataFrame:
-        if adjust not in ("none", "forward"):
-            raise ValueError(f"腾讯只提供 none / forward，收到 {adjust!r}")
+    def daily_bars(self, symbol: str, start: date, end: date, adjust: str = "none") -> pd.DataFrame:
+        if adjust != "none":
+            raise ValueError(f"腾讯只提供可靠的不复权数据（adjust='none'），收到 {adjust!r}")
         code = self.resolve(symbol, end)
         if code is None:
             return pd.DataFrame(columns=COLUMNS)
@@ -166,25 +175,25 @@ class TencentSource:
         chunk_start = start
         while chunk_start <= end:
             chunk_end = min(chunk_start + timedelta(days=_CHUNK_DAYS - 1), end)
-            rows += self._fetch_range(code, chunk_start, chunk_end, adjust)
+            rows += self._fetch_range(code, chunk_start, chunk_end)
             chunk_start = chunk_end + timedelta(days=1)
 
         df = pd.DataFrame(rows, columns=COLUMNS)
         df = df[(df["trade_date"] >= start) & (df["trade_date"] <= end)]
         return df.drop_duplicates("trade_date").sort_values("trade_date").reset_index(drop=True)
 
-    def _fetch_range(self, code: str, start: date, end: date, adjust: str, depth: int = 0) -> list[dict]:
+    def _fetch_range(self, code: str, start: date, end: date, depth: int = 0) -> list[dict]:
         """拉一段。接口有单次条数上限，超出时只返回一部分；
         所以返回的数据如果晚于段首或早于段尾半个月以上，就把缺的那部分再请求一次。
         真的没有数据（还没上市、停牌）时补请求返回空，多花一次请求而已。"""
-        got = self._request(code, start, end, adjust)
+        got = self._request(code, start, end)
         if not got or depth >= 6:
             return got
         first = min(r["trade_date"] for r in got)
         last = max(r["trade_date"] for r in got)
         gap = timedelta(days=15)
         if first > start + gap:
-            got = self._fetch_range(code, start, first - timedelta(days=1), adjust, depth + 1) + got
+            got = self._fetch_range(code, start, first - timedelta(days=1), depth + 1) + got
         if last < end - gap:
-            got = got + self._fetch_range(code, last + timedelta(days=1), end, adjust, depth + 1)
+            got = got + self._fetch_range(code, last + timedelta(days=1), end, depth + 1)
         return got

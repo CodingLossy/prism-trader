@@ -1,14 +1,10 @@
 """长桥（主数据）与腾讯（核对数据）逐日交叉核对。
 
-两项检查：
+比较**不复权价格**：同一交易日的开高低收应该一致（交易所的原始成交价，与数据商无关）。
+差距超过一个最小价位且超过 0.05% 记为不一致。同时列出一边有、另一边没有的交易日；
+长桥入库时拒收过的日子会注明拒收原因，方便对照判断哪边对。
 
-1. **不复权价格**：同一交易日的开高低收应该一致（交易所的原始成交价，与数据商无关）。
-   差距超过一个最小价位且超过 0.05% 记为不一致。同时列出一边有、另一边没有的交易日。
-2. **等比前复权的日收益率**（需要全部历史）：两边各自用不复权 + 前复权算出等比前复权，
-   比较每日收益率。差距超过 0.3% 通常是某一边漏了或算错了一次分红/拆股。
-   长桥前复权（港股减法）和腾讯前复权口径可能不同，所以不直接比前复权价格，
-   而是比都能还原出来的总收益率。
-
+不比较复权后的收益率：腾讯这个接口的"前复权"实际上没有做任何调整，分红拆股信息只能来自长桥。
 成交量各家统计口径不同（是否含盘前盘后、碎股），只做提示，不算不一致。
 """
 
@@ -25,7 +21,6 @@ import pandas as pd
 from prism_trader.markets import split_symbol, tick_size
 
 PRICE_REL_TOL = 0.0005
-RETURN_TOL = 0.003
 VOLUME_REL_TOL = 0.05
 MAX_SAMPLES = 5
 
@@ -33,24 +28,20 @@ MAX_SAMPLES = 5
 @dataclass
 class SymbolCheck:
     symbol: str
-    status: str  # 一致 / 有差异 / 腾讯无数据 / 长桥无数据 / 腾讯拉取失败
+    status: str  # 一致 / 有差异 / 腾讯数据不全 / 腾讯无数据 / 长桥无数据 / 腾讯拉取失败
     window: list[str | None] = field(default_factory=lambda: [None, None])
     days_compared: int = 0
     price_mismatch_days: int = 0
     only_primary: list[str] = field(default_factory=list)
     only_reference: list[dict[str, Any]] = field(default_factory=list)
+    closed_days: list[str] = field(default_factory=list)  # 腾讯多出的零成交日（休市、停牌），只做提示
     price_samples: list[dict[str, Any]] = field(default_factory=list)
     volume_note: str | None = None
     error: str | None = None
-    returns_compared: int = 0
-    return_mismatch_days: int = 0
-    return_samples: list[dict[str, Any]] = field(default_factory=list)
-    total_return: dict[str, float] | None = None
 
     @property
     def problems(self) -> int:
-        return (self.price_mismatch_days + self.return_mismatch_days
-                + len(self.only_primary) + len(self.only_reference))
+        return self.price_mismatch_days + len(self.only_primary) + len(self.only_reference)
 
 
 def _by_date(df: pd.DataFrame | None, symbol: str) -> pd.DataFrame:
@@ -67,8 +58,6 @@ def compare_symbol(
     primary: pd.DataFrame | None,
     reference: pd.DataFrame | None,
     *,
-    primary_ratio: pd.DataFrame | None = None,
-    reference_ratio: pd.DataFrame | None = None,
     primary_issues: dict[date, str] | None = None,
 ) -> SymbolCheck:
     """比较一只股票。输入是 ``BarStore.load`` 返回的 DataFrame（index 为收盘时刻 UTC）。"""
@@ -79,6 +68,12 @@ def compare_symbol(
     if p.empty:
         return SymbolCheck(symbol, "长桥无数据")
 
+    if len(r) < 0.8 * len(p):
+        # 例如美股代码后缀没找对，腾讯只返回了最近一两天：重叠部分看起来"一致"，其实没核对到
+        return SymbolCheck(symbol, "腾讯数据不全",
+                           window=[min(r.index).isoformat(), max(r.index).isoformat()],
+                           error=f"腾讯只有 {len(r)} 天，长桥有 {len(p)} 天，没有核对")
+
     lo, hi = max(min(p.index), min(r.index)), min(max(p.index), max(r.index))
     p, r = p[(p.index >= lo) & (p.index <= hi)], r[(r.index >= lo) & (r.index <= hi)]
     res = SymbolCheck(symbol, "一致", window=[lo.isoformat(), hi.isoformat()])
@@ -87,8 +82,11 @@ def compare_symbol(
     res.only_primary = [d.isoformat() for d in sorted(set(p.index) - set(r.index))]
     for d in sorted(set(r.index) - set(p.index)):
         row = r.loc[d]
-        note = issues.get(d) or ("腾讯成交量为 0，可能是停牌日" if row.get("volume") == 0 else "")
-        res.only_reference.append({"date": d.isoformat(), "close": float(row["close"]), "note": note})
+        if row.get("volume") == 0 and d not in issues:
+            res.closed_days.append(d.isoformat())
+            continue
+        res.only_reference.append({"date": d.isoformat(), "close": float(row["close"]),
+                                   "note": issues.get(d, "")})
 
     common = sorted(set(p.index) & set(r.index))
     res.days_compared = len(common)
@@ -122,37 +120,9 @@ def compare_symbol(
                 if n:
                     res.volume_note = f"{n} 天成交量相差超过 {VOLUME_REL_TOL:.0%}（只做提示）"
 
-    if primary_ratio is not None and reference_ratio is not None:
-        _compare_returns(res, _by_date(primary_ratio, symbol), _by_date(reference_ratio, symbol), lo, hi)
-
     if res.problems:
         res.status = "有差异"
     return res
-
-
-def _compare_returns(res: SymbolCheck, p: pd.DataFrame, r: pd.DataFrame, lo: date, hi: date) -> None:
-    if p.empty or r.empty:
-        return
-    common = sorted(set(p.index) & set(r.index))
-    common = [d for d in common if lo <= d <= hi]
-    if len(common) < 2:
-        return
-    pc, rc = p.loc[common, "close"].astype(float), r.loc[common, "close"].astype(float)
-    rp, rr = pc.pct_change().iloc[1:], rc.pct_change().iloc[1:]
-    diff = (rp - rr).abs()
-    bad = diff > RETURN_TOL
-    res.returns_compared = len(diff)
-    res.return_mismatch_days = int(bad.sum())
-    for d in diff[bad].sort_values(ascending=False).index[:MAX_SAMPLES]:
-        res.return_samples.append({
-            "date": d.isoformat(),
-            "longbridge_pct": round(float(rp[d]) * 100, 3),
-            "tencent_pct": round(float(rr[d]) * 100, 3),
-        })
-    res.total_return = {
-        "longbridge": round(float(pc.iloc[-1] / pc.iloc[0]), 4),
-        "tencent": round(float(rc.iloc[-1] / rc.iloc[0]), 4),
-    }
 
 
 @dataclass
@@ -160,7 +130,6 @@ class XcheckReport:
     run_at: str
     start: str
     end: str
-    with_returns: bool
     symbols: list[SymbolCheck] = field(default_factory=list)
     fetch_errors: dict[str, str] = field(default_factory=dict)
 
@@ -182,8 +151,6 @@ class XcheckReport:
             head = f"{s.symbol:<9} {s.status}"
             if s.days_compared:
                 head += f"  比对 {s.days_compared} 天，价格不一致 {s.price_mismatch_days} 天"
-                if s.returns_compared:
-                    head += f"，收益率不一致 {s.return_mismatch_days} 天"
             lines.append(head)
             if s.error:
                 lines.append(f"    {s.error}")
@@ -193,46 +160,37 @@ class XcheckReport:
                 eg = "；".join(f"{x['date']}{('（' + x['note'] + '）') if x['note'] else ''}"
                               for x in s.only_reference[:MAX_SAMPLES])
                 lines.append(f"    只有腾讯有 {len(s.only_reference)} 天：{eg}")
+            if s.closed_days:
+                lines.append(f"    腾讯多出 {len(s.closed_days)} 个零成交日（休市或停牌，长桥没有是对的）："
+                             f"{', '.join(s.closed_days[:MAX_SAMPLES])}")
             for x in s.price_samples:
                 lines.append(f"    {x['date']} 开高低收 长桥 {x['longbridge']} / 腾讯 {x['tencent']}（最大差 {x['max_diff_pct']}%）")
-            for x in s.return_samples:
-                lines.append(f"    {x['date']} 等比复权日收益 长桥 {x['longbridge_pct']}% / 腾讯 {x['tencent_pct']}%")
-            if s.total_return and s.return_mismatch_days:
-                lines.append(f"    区间总收益 长桥 {s.total_return['longbridge']}× / 腾讯 {s.total_return['tencent']}×")
             if s.volume_note:
                 lines.append(f"    {s.volume_note}")
         return "\n".join(lines)
 
 
 def fetch_reference(store, source, symbols: list[str], start: date, end: date,
-                    adjusts: tuple[str, ...] = ("none", "forward"), note: str | None = None,
-                    progress=None) -> dict[str, str]:
-    """从第二数据源拉数据写入核对表 ref_bars。返回 {股票: 错误信息}（拉取失败的）。"""
+                    note: str | None = None, progress=None) -> dict[str, str]:
+    """从第二数据源拉不复权日线写入核对表 ref_bars。返回 {股票: 错误信息}（拉取失败的）。"""
     errors: dict[str, str] = {}
+    bars = {}
     ok = 0
-    for adjust in adjusts:
-        bars = {}
-        for i, sym in enumerate(symbols, 1):
-            if sym in errors:
-                continue
-            # 开头连续两只都连不上，多半是网络或接口整体不可用，剩下的不再逐只重试
-            if ok == 0 and sum("ConnectionError" in e for e in errors.values()) >= 2:
-                errors[sym] = "跳过：腾讯接口连不上"
-                continue
-            if progress:
-                progress(f"[{i}/{len(symbols)}] 腾讯 {sym} {start} ~ {end} ({adjust}) ...")
-            try:
-                bars[sym] = source.daily_bars(sym, start, end, adjust)
-                ok += 1
-            except Exception as exc:  # noqa: BLE001 - 核对源出错不影响其它股票
-                errors[sym] = f"{type(exc).__name__}: {exc}"
-        if bars:
-            store.ingest(bars, source=getattr(source, "name", "reference"), adjust=adjust,
-                         reference=True, note=note)
-    if "forward" in adjusts and "none" in adjusts:
-        from prism_trader.data.adjust import derive_ratio
-
-        derive_ratio(store, [s for s in symbols if s not in errors], note=note, reference=True)
+    for i, sym in enumerate(symbols, 1):
+        # 开头连续两只都连不上，多半是网络或接口整体不可用，剩下的不再逐只重试
+        if ok == 0 and sum("ConnectionError" in e for e in errors.values()) >= 2:
+            errors[sym] = "跳过：腾讯接口连不上"
+            continue
+        if progress:
+            progress(f"[{i}/{len(symbols)}] 腾讯 {sym} {start} ~ {end} ...")
+        try:
+            bars[sym] = source.daily_bars(sym, start, end, "none")
+            ok += 1
+        except Exception as exc:  # noqa: BLE001 - 核对源出错不影响其它股票
+            errors[sym] = f"{type(exc).__name__}: {exc}"
+    if bars:
+        store.ingest(bars, source=getattr(source, "name", "reference"), adjust="none",
+                     reference=True, note=note)
     return errors
 
 
@@ -244,14 +202,13 @@ def _issue_map(store, symbol: str) -> dict[date, str]:
     return {pd.Timestamp(d).date(): f"长桥该日入库时被拒：{i}" for d, i in df if "拒" in i or "周末" in i}
 
 
-def run_xcheck(store, symbols: list[str], *, start: date, end: date, with_returns: bool,
-               run_at: str, now_utc: pd.Timestamp | None = None,
+def run_xcheck(store, symbols: list[str], *, start: date, end: date, run_at: str, now_utc: pd.Timestamp | None = None,
                fetch_errors: dict[str, str] | None = None) -> XcheckReport:
     """比较库里已有的主数据和核对数据（不联网）。
 
     只比较已经收盘的K线：盘中运行时当天未走完的K线两边都可能有、也可能没有，不算差异。
     """
-    report = XcheckReport(run_at, start.isoformat(), end.isoformat(), with_returns,
+    report = XcheckReport(run_at, start.isoformat(), end.isoformat(),
                           fetch_errors=dict(fetch_errors or {}))
     now = now_utc or pd.Timestamp.now(tz="UTC")
 
@@ -260,17 +217,12 @@ def run_xcheck(store, symbols: list[str], *, start: date, end: date, with_return
         return {s: df[df.index <= now] for s, df in data.items()}
 
     p_none, r_none = load("none", False), load("none", True)
-    p_ratio = r_ratio = {}
-    if with_returns:
-        p_ratio, r_ratio = load("ratio", False), load("ratio", True)
     for sym in symbols:
         if sym in report.fetch_errors:
             report.symbols.append(SymbolCheck(sym, "腾讯拉取失败", error=report.fetch_errors[sym]))
             continue
         report.symbols.append(compare_symbol(
             sym, p_none.get(sym), r_none.get(sym),
-            primary_ratio=p_ratio.get(sym) if with_returns else None,
-            reference_ratio=r_ratio.get(sym) if with_returns else None,
             primary_issues=_issue_map(store, sym),
         ))
     return report
