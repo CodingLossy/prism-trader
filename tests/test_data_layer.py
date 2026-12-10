@@ -40,6 +40,21 @@ def test_validate_rejects_bad_rows():
     assert len(issues) == 3
 
 
+def test_validate_fixes_tiny_rounding_and_rejects_weekends():
+    df = pd.DataFrame({
+        "trade_date": [date(2024, 1, 5), date(2024, 1, 8), date(2024, 1, 6)],  # 周五、周一、周六
+        "open": [100.0, 100.0, 100.0],
+        "high": [99.95, 110.0, 101.0],  # 第一行最高价比开盘价低 0.05%，四舍五入级别
+        "low": [98.0, 80.0, 99.0],
+        "close": [99.0, 105.0, 100.0],
+    })
+    clean, issues = validate_bars("AAPL.US", df)
+    assert clean["trade_date"].tolist() == [date(2024, 1, 5), date(2024, 1, 8)]
+    assert clean.iloc[0]["high"] == 100.0  # 已修正
+    assert any("已修正" in i for _, _, i in issues)
+    assert any("周末" in i for _, _, i in issues)
+
+
 def _store_with_two_versions():
     store = BarStore(":memory:")
     v1 = {"AAPL.US": demo_daily_bars("AAPL.US", date(2024, 1, 1), date(2024, 2, 29), seed=1)}

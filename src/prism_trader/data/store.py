@@ -80,6 +80,14 @@ class IngestResult:
     issues: list[tuple[str, date | None, str]]
 
 
+# 高低价偏差在这个比例以内视为四舍五入误差，自动修正
+OHLC_FIX_TOLERANCE = 0.002
+
+
+def _ohlc(r) -> str:
+    return f"O={r['open']:g} H={r['high']:g} L={r['low']:g} C={r['close']:g}"
+
+
 def validate_bars(symbol: str, df: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, date | None, str]]]:
     """检查一只股票的日线，返回 (合格的行, 问题列表)。
 
@@ -100,10 +108,25 @@ def validate_bars(symbol: str, df: pd.DataFrame) -> tuple[pd.DataFrame, list[tup
         issues.append((symbol, d, "价格小于等于 0"))
     bad |= rule
 
-    rule = ((df["high"] < df[["open", "close", "low"]].max(axis=1)) |
-            (df["low"] > df[["open", "close", "high"]].min(axis=1))) & ~bad
-    for d in df.loc[rule, "trade_date"]:
-        issues.append((symbol, d, "最高价/最低价与开收盘价矛盾"))
+    rule = (pd.to_datetime(df["trade_date"]).dt.dayofweek >= 5) & ~bad
+    for _, r in df.loc[rule].iterrows():
+        issues.append((symbol, r["trade_date"], f"日期落在周末，不是交易日 {_ohlc(r)}"))
+    bad |= rule
+
+    # 最高价/最低价没有包住开收盘价。偏差很小（复权四舍五入造成）就修正后保留，
+    # 偏差大说明这根K线本身有问题，拒绝入库
+    top = df[["open", "close", "low"]].max(axis=1)
+    bottom = df[["open", "close", "high"]].min(axis=1)
+    gap = pd.concat([(top - df["high"]) / top, (df["low"] - bottom) / bottom], axis=1).max(axis=1)
+    broken = (gap > 0) & ~bad
+    fixable = broken & (gap <= OHLC_FIX_TOLERANCE)
+    for i, r in df.loc[fixable].iterrows():
+        issues.append((symbol, r["trade_date"], f"高低价偏差 {gap[i]:.3%}，已修正后入库 {_ohlc(r)}"))
+    df.loc[fixable, "high"] = df.loc[fixable, ["open", "high", "close", "low"]].max(axis=1)
+    df.loc[fixable, "low"] = df.loc[fixable, ["open", "high", "close", "low"]].min(axis=1)
+    rule = broken & ~fixable
+    for i, r in df.loc[rule].iterrows():
+        issues.append((symbol, r["trade_date"], f"高低价与开收盘价矛盾（偏差 {gap[i]:.2%}），拒绝 {_ohlc(r)}"))
     bad |= rule
 
     if "volume" in df:
