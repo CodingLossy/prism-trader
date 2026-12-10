@@ -396,7 +396,7 @@ function renderLedger(lg) {
               .join("")}
             <div class="ledger-grid">
               <div><h4>设定</h4><ul>
-                <li>股票池 ${esc(d.pool)}</li>
+                <li>股票池 ${esc(d.pool)}${d.pool_symbols ? `（已锁定：${esc(d.pool_symbols.join("、"))}）` : "（未锁定）"}</li>
                 <li>训练段 ${esc(d.train[0])} ~ ${esc(d.train[1])}</li>
                 <li>检验段 ${esc(d.test[0])} ~ ${esc(d.test[1])}</li>
               </ul><h4>通过标准（每个市场都要满足）</h4><ul>${criteria}</ul></div>

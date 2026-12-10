@@ -149,9 +149,10 @@ def _hypo_ctx(args: argparse.Namespace):
 def cmd_hypo_register(args: argparse.Namespace) -> int:
     hy, ledger = _hypo_ctx(args)
     h = hy.find_hypothesis(args.id, args.dir)
-    rec = hy.register(h, ledger)
+    rec = hy.register(h, ledger, args.pools_file)
     print(f"已登记 {h.id}「{h.title}」，内容哈希 {rec['hash']}")
     print(f"参数组合 {len(h.grid())} 个 | 训练段 {h.train[0]} ~ {h.train[1]} | 检验段 {h.test[0]} ~ {h.test[1]}")
+    print(f"股票池 {h.pool} 已锁定: {', '.join(rec['pool_symbols'])}")
     print("从现在起这个文件不能再改。建议马上提交到 Git，让登记时间有据可查：")
     print(f"  git add {h.path} {args.ledger} && git commit -m \"登记假设 {h.id}\"")
     return 0
@@ -193,6 +194,14 @@ def cmd_hypo_note(args: argparse.Namespace) -> int:
     hy, ledger = _hypo_ctx(args)
     rec = hy.add_note(args.id, args.text, ledger)
     print(f"已给 {rec['id']} 追加备注（{rec['at']}）：{rec['text']}")
+    print("记得提交到 Git：git add research && git commit")
+    return 0
+
+
+def cmd_hypo_lock_pool(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    rec = hy.lock_pool(args.id, ledger, args.pools_file, note=args.note)
+    print(f"已为 {rec['id']} 补录股票池 {rec['pool']}: {', '.join(rec['pool_symbols'])}")
     print("记得提交到 Git：git add research && git commit")
     return 0
 
@@ -441,6 +450,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("id", help="假设编号，例如 H001")
     q.add_argument("text", help="备注内容，含空格时用引号括起来")
     q.set_defaults(func=cmd_hypo_note)
+    q = hsub.add_parser("lock-pool", help="给登记时没记录股票清单的老假设补录一次（只能一次）")
+    q.add_argument("id", help="假设编号，例如 H002")
+    q.add_argument("--note", default="", help="补录说明，例如为什么能确认池子没改过")
+    q.set_defaults(func=cmd_hypo_lock_pool)
     q = hsub.add_parser("list", help="查看台账总览")
     q.set_defaults(func=cmd_hypo_list)
 

@@ -30,7 +30,7 @@ from prism_trader.markets import MARKETS, split_symbol
 from prism_trader.paper.engine import load_paper_status
 from prism_trader.paper.risk import DEFAULT_RISK_FILE
 from prism_trader.pools import DEFAULT_POOLS_FILE, Pool, load_pool
-from prism_trader.research.hypothesis import LEDGER_FILE, Ledger
+from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, PoolChangedError, check_pool, locked_pool_symbols
 from prism_trader.research.hypothesis import summary as ledger_summary
 
 log = logging.getLogger(__name__)
@@ -186,7 +186,9 @@ def _ma_cross_signal(close: pd.Series, fast: int, slow: int) -> dict[str, Any] |
     }
 
 
-def _signals(passed: list[dict[str, Any]], store: BarStore, pools_file: Path) -> list[dict[str, Any]]:
+def _signals(
+    passed: list[dict[str, Any]], store: BarStore, pools_file: Path, ledger: Ledger
+) -> list[dict[str, Any]]:
     groups = []
     for h in passed:
         reg, test = h["register"], h["test"]
@@ -206,7 +208,12 @@ def _signals(passed: list[dict[str, Any]], store: BarStore, pools_file: Path) ->
             group["unsupported"] = f"策略 {reg['strategy']} 暂不支持在看板上计算信号"
             groups.append(group)
             continue
-        pool = load_pool(reg["pool"], pools_file)
+        try:
+            pool = check_pool(reg["id"], reg["pool"], ledger, pools_file)
+        except PoolChangedError as exc:
+            group["unsupported"] = str(exc)
+            groups.append(group)
+            continue
         data = store.load(pool.symbols, adjust="forward")
         for symbol in pool.symbols:
             df = data.get(symbol)
@@ -245,14 +252,17 @@ def _weekly(series: pd.Series) -> list[list]:
     return [[ts.date().isoformat(), _f(v)] for ts, v in weekly.items()]
 
 
-def _performance(passed: list[dict[str, Any]], store: BarStore, pools_file: Path) -> list[dict[str, Any]]:
+def _performance(
+    passed: list[dict[str, Any]], store: BarStore, pools_file: Path, ledger: Ledger
+) -> list[dict[str, Any]]:
     """对通过的假设重跑检验段（只读，不写台账），给出权益曲线和指标。"""
     out = []
     for h in passed:
         reg, test = h["register"], h["test"]
         start, end = (pd.Timestamp(d).date() for d in reg["test"])
         try:
-            result = run_backtest(store, load_pool(reg["pool"], pools_file), BacktestParams(
+            pool = check_pool(reg["id"], reg["pool"], ledger, pools_file)
+            result = run_backtest(store, pool, BacktestParams(
                 pool=reg["pool"], start=start, end=end,
                 strategy=reg["strategy"], strategy_params=test["params"], as_of=test.get("as_of"),
             ))
@@ -297,9 +307,14 @@ def _ledger_view(ledger: Ledger) -> dict[str, Any]:
         reg = [e for e in es if e["event"] == "register"][-1]
         trains = [e for e in es if e["event"] == "train"]
         tests = [e for e in es if e["event"] == "test"]
-        notes = [e for e in es if e["event"] == "note"]
+        notes = [e for e in es if e["event"] in ("note", "pool_lock")]
         details[row["id"]] = {
-            "notes": [{"at": n["at"][:10], "text": n["text"]} for n in notes],
+            "notes": [
+                {"at": n["at"][:10],
+                 "text": n["text"] if n["event"] == "note" else f"补录股票清单（{', '.join(n['pool_symbols'])}）：{n['text']}"}
+                for n in notes
+            ],
+            "pool_symbols": locked_pool_symbols(row["id"], ledger),
             "statement": reg["statement"].strip(),
             "prior_exposure": (reg.get("prior_exposure") or "").strip(),
             "pool": reg["pool"],
@@ -424,8 +439,8 @@ def load_dashboard_snapshot(
         ).fetchall()]
         quotes = [q for s in pool.symbols if (q := _quote_row(s, bars.get(s, pd.DataFrame()), now))]
         passed = _passed_hypotheses(ledger)
-        signals = _signals(passed, store, pools_file)
-        performance = _performance(passed, store, pools_file)
+        signals = _signals(passed, store, pools_file, ledger)
+        performance = _performance(passed, store, pools_file, ledger)
         quality = _data_quality(store, pool)
 
     latest_prices = {q["symbol"]: q["last_close"] for q in quotes if q["last_close"] is not None}

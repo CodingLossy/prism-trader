@@ -101,7 +101,7 @@ def paper_env(tmp_path: Path):
     with BarStore(db) as store:
         for hid in ("P001", "P002"):
             h = hy.find_hypothesis(hid, hdir)
-            hy.register(h, ledger)
+            hy.register(h, ledger, pools)
             hy.train(h, store, ledger, pools_file=pools)
             hy.test(h, store, ledger, pools_file=pools)
 
@@ -371,3 +371,12 @@ def test_longbridge_refuses_live_credentials(monkeypatch, tmp_path: Path):
     env.write_text("LONGBRIDGE_APP_KEY=live-key\nLONGBRIDGE_ACCESS_TOKEN=live-token\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="LONGBRIDGE_PAPER_APP_KEY"):
         _resolve_longbridge_paper_creds(env)
+
+
+def test_paper_refuses_when_pool_changed(paper_env):
+    tmp_path, pools, db, ledger, _, _, _, _, guard, broker, now_utc = paper_env
+    pools.write_text(POOLS.replace('"SPY.US", "QQQ.US", "2800.HK"', '"SPY.US", "2800.HK"'), encoding="utf-8")
+    with BarStore(db) as store, pytest.raises(hy.PoolChangedError, match="删除 QQQ.US"):
+        execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+                     pools_file=pools, execute=True, now_utc=now_utc)
+    assert broker.snapshot({}).pending_orders == []

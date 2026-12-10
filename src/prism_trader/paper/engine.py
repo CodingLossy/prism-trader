@@ -30,7 +30,7 @@ from prism_trader.paper.risk import (
     load_risk_config,
 )
 from prism_trader.pools import DEFAULT_POOLS_FILE, load_pool
-from prism_trader.research.hypothesis import LEDGER_FILE, Ledger
+from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, check_pool
 
 
 @dataclass
@@ -116,7 +116,8 @@ def plan_orders(
     spec = get_strategy(reg["strategy"])
     raw_params = last_test["params"] if last_test else None
     params = spec.resolve(raw_params)
-    pool = load_pool(reg["pool"], pools_file)
+    # 股票池必须和登记时一致，否则这不是检验过的策略，拒绝下单
+    pool = check_pool(hypothesis_id, reg["pool"], ledger, pools_file)
     bars = store.load(pool.symbols, adjust="forward")
     db_lots = store.lot_sizes(pool.symbols)
     now = now_utc or pd.Timestamp.now(tz="UTC")
