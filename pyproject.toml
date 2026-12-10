@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "duckdb>=2.0.1",
     "longbridge>=5.7.0",
+    "mcp>=1.2",
     "nautilus-trader>=1.231.0",
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",

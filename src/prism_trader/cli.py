@@ -533,6 +533,13 @@ def cmd_paper_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from prism_trader.mcp_server import main as mcp_main
+
+    mcp_main()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -654,6 +661,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     q = psub.add_parser("check-longbridge", help="只读检测长桥模拟盘凭证（强制 enable_papertrading=True）")
     q.set_defaults(func=cmd_paper_check_longbridge)
+    p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
+    p.set_defaults(func=cmd_mcp)
+
     p = sub.add_parser("daily", help="每日例行：拉数据、结算并生成模拟盘订单、对账、写日报")
     p.add_argument("--pool", action="append", default=["default"],
                    help="除假设股票池外，额外更新数据的股票池（可重复）")

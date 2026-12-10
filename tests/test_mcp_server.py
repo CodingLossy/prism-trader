@@ -1,0 +1,144 @@
+"""只读 MCP 服务器：工具都标为只读、能查到数据、不会改动行情库，stdio 通信不被日志打乱。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from prism_trader.data.store import BarStore
+from prism_trader.research import hypothesis as hy
+
+from test_paper_trading import HYPO_PASS, POOLS, _rising_bars
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "pools.toml").write_text(POOLS, encoding="utf-8")
+    hdir = tmp_path / "research" / "hypotheses"
+    hdir.mkdir(parents=True)
+    (hdir / "P001.toml").write_text(HYPO_PASS, encoding="utf-8")
+    db = tmp_path / "data" / "market.duckdb"
+    with BarStore(db) as store:
+        bars = {
+            "SPY.US": _rising_bars(date(2023, 10, 1), date(2024, 12, 31), 400.0, 0.4),
+            "QQQ.US": _rising_bars(date(2023, 10, 1), date(2024, 12, 31), 350.0, 0.35),
+            "2800.HK": _rising_bars(date(2023, 10, 1), date(2024, 12, 31), 16.0, 0.02),
+        }
+        for adjust in ("none", "forward", "ratio"):
+            store.ingest(bars, source="demo", adjust=adjust)
+        store.replace_flags(["SPY.US"], date(2024, 1, 1), date(2024, 12, 31),
+                            [("SPY.US", date(2024, 3, 1), "价格不一致", "测试标记")])
+        ledger = hy.Ledger(tmp_path / "research" / "ledger.jsonl")
+        h = hy.find_hypothesis("P001", hdir)
+        hy.register(h, ledger, tmp_path / "config" / "pools.toml")
+        hy.train(h, store, ledger, pools_file=tmp_path / "config" / "pools.toml")
+        hy.test(h, store, ledger, pools_file=tmp_path / "config" / "pools.toml")
+    return tmp_path
+
+
+def _call(server, name: str, args: dict | None = None):
+    res = asyncio.run(server.call_tool(name, args or {}))
+    if getattr(res, "is_error", False):
+        raise AssertionError(res.content[0].text)
+    sc = getattr(res, "structured_content", None)
+    if sc is not None:
+        return sc.get("result", sc) if set(sc) == {"result"} else sc
+    return json.loads(res.content[0].text)
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_all_tools_are_read_only_and_none_can_trade(project):
+    from prism_trader.mcp_server import build_server
+
+    tools = asyncio.run(build_server(project).list_tools())
+    names = {t.name for t in tools}
+    # 工具清单写死：以后加任何工具都会让这里失败，逼着重新审查它是不是只读
+    assert names == {"overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
+                     "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest"}
+    assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+
+
+def test_tools_return_data_without_touching_the_database(project):
+    from prism_trader.mcp_server import build_server
+
+    db = project / "data" / "market.duckdb"
+    before = _digest(db)
+    server = build_server(project)
+
+    ov = _call(server, "overview")
+    assert ov["coverage"]["SPY.US"]["ratio"]["bars"] > 300
+    assert ov["suspicious_data_points"] == 1 and ov["hypotheses"]["count"] == 1
+
+    bars = _call(server, "get_bars", {"symbol": "2800.HK", "adjust": "none", "limit": 5})
+    assert bars["returned"] == 5 and bars["currency"] == "HKD" and bars["bars"][-1]["date"] == "2024-12-31"
+    spy = _call(server, "get_bars", {"symbol": "SPY.US", "start": "2024-02-01", "end": "2024-03-31"})
+    assert spy["suspicious_days"][0]["detail"] == "测试标记"
+
+    assert _call(server, "data_quality", {"symbol": "SPY.US"})["flags"][0]["kind"] == "价格不一致"
+    assert _call(server, "hypotheses")["hypotheses"][0]["status"] == "通过"
+    detail = _call(server, "hypothesis_detail", {"hypo_id": "P001"})
+    assert 'id = "P001"' in detail["file"] and {e["event"] for e in detail["events"]} >= {"register", "train", "test"}
+    assert _call(server, "current_signals")["passed_hypotheses"] == ["P001"]
+    assert _call(server, "paper_status")["kill_switch"]["active"] is False
+    assert _call(server, "recent_backtests") == []
+
+    # 出错时给出说明，而不是崩溃（在协议层变成 is_error 结果，见 stdio 测试）
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="库里没有 NOPE.US"):
+        asyncio.run(server.call_tool("get_bars", {"symbol": "NOPE.US"}))
+    with pytest.raises(ToolError, match="还没有日报"):
+        asyncio.run(server.call_tool("daily_report", {}))
+
+    assert _digest(db) == before  # 行情库一个字节都没变
+    assert not (project / "results").exists()  # 没有写任何结果文件
+
+
+def test_run_backtest_in_subprocess_records_nothing(project):
+    from prism_trader.mcp_server import build_server
+
+    out = _call(build_server(project), "run_backtest",
+                {"pool": "idx", "start": "2024-01-01", "fast": 5, "slow": 20, "adjust": "ratio"})
+    assert out["note"].startswith("探索性回测")
+    assert {m["market"] for m in out["markets"]} == {"US", "HK"}
+    assert out["suspicious_data"] and out["suspicious_data"][0].startswith("SPY.US")
+    assert not (project / "results").exists()
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="fast < slow"):
+        asyncio.run(build_server(project).call_tool("run_backtest", {"fast": 60, "slow": 20}))
+
+
+def test_stdio_session_end_to_end(project):
+    """像 MCP 客户端一样启动子进程、握手、调用工具：标准输出只能有协议消息。"""
+    from mcp.client.session import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    async def run():
+        params = StdioServerParameters(
+            command=sys.executable, args=["-c", "from prism_trader.mcp_server import main; main()"], cwd=project,
+        )
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+            res = await session.call_tool("hypotheses", {})
+            bt = await session.call_tool("run_backtest", {"pool": "idx", "start": "2024-06-01", "fast": 5, "slow": 20})
+            err = await session.call_tool("get_bars", {"symbol": "NOPE.US"})
+            return tools, res, bt, err
+
+    tools, res, bt, err = asyncio.run(run())
+    assert err.is_error and "库里没有 NOPE.US" in err.content[0].text
+    assert len(tools.tools) == 10
+    assert not res.is_error and "P001" in res.content[0].text
+    assert not bt.is_error and "探索性回测" in bt.content[0].text

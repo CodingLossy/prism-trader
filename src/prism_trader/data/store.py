@@ -166,7 +166,13 @@ def _table(reference: bool) -> str:
 class BarStore:
     """DuckDB 行情库。``path=":memory:"`` 可用于测试。"""
 
-    def __init__(self, path: str | Path = "data/market.duckdb") -> None:
+    def __init__(self, path: str | Path = "data/market.duckdb", *, read_only: bool = False) -> None:
+        """``read_only=True``：只读打开（MCP 服务器用），不建表、不能写入；库文件必须已存在。"""
+        if read_only:
+            if str(path) == ":memory:" or not Path(path).exists():
+                raise FileNotFoundError(f"行情库不存在：{path}。先运行 prism-trader fetch")
+            self.con = duckdb.connect(str(path), read_only=True)
+            return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.con = duckdb.connect(str(path))
