@@ -270,7 +270,11 @@
               <div class="sub-header"><h3 class="sub-title">数据问题记录</h3><span class="edition-badge" id="issues-badge"></span></div>
               <div class="issue-list" id="issue-list"></div>
             </div>
-            <div class="meta-footnote"><span>来源：data/market.duckdb 的 ingest_batches 与 data_issues 表</span></div>
+            <div class="sub-glass issues-box">
+              <div class="sub-header"><h3 class="sub-title">交叉核对标记（长桥 vs 腾讯）</h3><span class="edition-badge" id="flags-badge"></span></div>
+              <div class="issue-list" id="flag-list"></div>
+            </div>
+            <div class="meta-footnote"><span>来源：data/market.duckdb 的 ingest_batches、data_issues 与 data_flags 表；交叉核对由 prism-trader xcheck 和每日任务生成</span></div>
           </div>
         </section>
       </main>

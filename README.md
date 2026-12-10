@@ -212,7 +212,7 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `fetch --pool 池名 --start 日期` | 从长桥拉日线入库，同时更新每手股数（`--source tencent`：长桥不可用时用腾讯补最新几天） |
 | `xcheck [--pool 池名] [--recent 天数]` | 用腾讯的不复权价格交叉核对长桥数据 |
 | `demo-data --start 日期` | 生成演示数据 |
-| `coverage [--issues]` | 查看数据覆盖范围和质量问题 |
+| `coverage [--issues]` | 查看数据覆盖范围、质量问题和交叉核对标记 |
 | `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
 | `runs [--last N]` | 查看历次回测记录 |
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
@@ -260,6 +260,10 @@ uv run prism-trader xcheck --recent 30
 
 `daily` 每天还会用腾讯核对最近 30 天的不复权价格，有差异时写进日报提醒（`--xcheck-days 0` 关闭）。
 核对源本身连不上只是提示，不算错误。
+
+**可疑数据标记**：每次核对的结果记进 `data_flags` 表（价格不一致、长桥缺失的日子；只替换这次核对过的股票和区间，
+修好的问题会自然消失）。之后 `backtest`、`hypo train`、`hypo test` 的数据区间里有标记时会提醒，
+看板"数据质量"板块和 `coverage --issues` 能看到全部标记。标记只做提醒，不改数据、不改结论。
 
 **第一次全量核对的发现**（2016～2026，默认股票池）：
 

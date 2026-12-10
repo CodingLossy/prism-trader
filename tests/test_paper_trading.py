@@ -629,3 +629,6 @@ def test_daily_xcheck_flags_price_difference(paper_env, tmp_path):
         ref = s.load(["SPY.US"], adjust="none", reference=True)["SPY.US"]
     assert len(ref) < 30 < len(main)  # 日常核对只拉最近 30 天
     assert (main["close"].reindex(ref.index) != ref["close"]).sum() == 1
+    with BarStore(db) as s:  # 每日核对的结果记成可疑数据标记
+        flags = s.flags()
+    assert list(flags["symbol"]) == ["SPY.US"] and list(flags["kind"]) == ["价格不一致"]

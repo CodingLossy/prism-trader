@@ -176,13 +176,14 @@ def _ingest_fetch(report: DailyReport, db_path: Path, symbols: list[str], source
 
 def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today: date, days: int,
                   reference_factory: Callable[[], Any], now: pd.Timestamp) -> None:
-    from prism_trader.data.xcheck import fetch_reference, run_xcheck
+    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_flags
 
     start = today - timedelta(days=days)
     try:
         with BarStore(db_path) as store:
             errors = fetch_reference(store, reference_factory(), symbols, start, today, note="daily xcheck")
             xr = run_xcheck(store, symbols, start=start, end=today, run_at=report.run_at, now_utc=now, fetch_errors=errors)
+            save_flags(store, xr)
     except Exception as exc:  # noqa: BLE001
         log.exception("交叉核对失败")
         report.add("提示", "交叉核对", f"腾讯核对没有完成：{type(exc).__name__}: {exc}")
