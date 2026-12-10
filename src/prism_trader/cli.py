@@ -91,8 +91,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
         end=args.end,
         adjust=args.adjust,
         as_of=args.as_of,
-        fast_period=args.fast,
-        slow_period=args.slow,
+        strategy="ma_cross",
+        strategy_params={"fast_period": args.fast, "slow_period": args.slow},
     )
     with BarStore(args.db) as store:
         try:
@@ -120,16 +120,88 @@ def cmd_runs(args: argparse.Namespace) -> int:
         return 0
     lines = RUNS_FILE.read_text(encoding="utf-8").splitlines()
     print(f"共 {len(lines)} 次回测（包括结果不好的，全部保留）:\n")
+    from prism_trader.backtest.strategies import get_strategy
+
     for line in lines[-args.last:]:
         r = json.loads(line)
         p = r["params"]
+        try:
+            spec = get_strategy(p.get("strategy", "ma_cross"))
+            desc = spec.describe(spec.resolve(p.get("strategy_params")))
+        except (KeyError, ValueError):
+            desc = "（旧版记录）"
         markets = " | ".join(
             f"{m['market']} {m['total_return']:+.1%} (基准 {m['buy_and_hold_return']:+.1%})"
             for m in r["markets"]
         )
         demo = " [演示数据]" if "demo" in r["data_sources"] else ""
-        print(f"{r['run_at'][:19]}  {p['pool']}  均线 {p['fast_period']}/{p['slow_period']}  "
+        print(f"{r['run_at'][:19]}  {p['pool']}  {desc}  "
               f"{r['data_range'][0]}~{r['data_range'][1]}  {markets}{demo}")
+    return 0
+
+
+def _hypo_ctx(args: argparse.Namespace):
+    from prism_trader.research import hypothesis as hy
+
+    return hy, hy.Ledger(args.ledger)
+
+
+def cmd_hypo_register(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    h = hy.find_hypothesis(args.id, args.dir)
+    rec = hy.register(h, ledger)
+    print(f"已登记 {h.id}「{h.title}」，内容哈希 {rec['hash']}")
+    print(f"参数组合 {len(h.grid())} 个 | 训练段 {h.train[0]} ~ {h.train[1]} | 检验段 {h.test[0]} ~ {h.test[1]}")
+    print("从现在起这个文件不能再改。建议马上提交到 Git，让登记时间有据可查：")
+    print(f"  git add {h.path} {args.ledger} && git commit -m \"登记假设 {h.id}\"")
+    return 0
+
+
+def cmd_hypo_train(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    h = hy.find_hypothesis(args.id, args.dir)
+    print(f"训练 {h.id}：{len(h.grid())} 组参数，只用训练段 {h.train[0]} ~ {h.train[1]} ...")
+    with BarStore(args.db) as store:
+        rec = hy.train(h, store, ledger, as_of=args.as_of, pools_file=args.pools_file)
+    print(f"\n按训练段{rec['selection_metric']}排序（第 {rec['train_number']} 次训练）:")
+    for t in rec["trials"]:
+        mk = " | ".join(f"{m['market']} 夏普 {m['sharpe']:.2f} 年化 {m['cagr']:+.1%}" for m in t["markets"])
+        mark = "  ← 选中" if t["params"] == rec["best_params"] else ""
+        print(f"  {t['params']}  得分 {t['score']:.3f}  ({mk}){mark}")
+    print(f"\n检验段会使用参数 {rec['best_params']}。确认后运行 `prism-trader hypo test {h.id}`（只能跑一次）")
+    return 0
+
+
+def cmd_hypo_test(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    h = hy.find_hypothesis(args.id, args.dir)
+    with BarStore(args.db) as store:
+        rec = hy.test(h, store, ledger, as_of=args.as_of, force=args.force, pools_file=args.pools_file)
+    flag = "（⚠ 重复检验）" if rec["retest"] else ""
+    if "demo" in rec["data_sources"]:
+        print("⚠ 使用了合成的演示数据，结论没有意义，只用于验证流程")
+    print(f"{h.id}「{h.title}」样本外检验{flag}: 参数 {rec['params']} | 区间 {rec['data_range'][0]} ~ {rec['data_range'][1]}")
+    for m in rec["markets"]:
+        print(f"\n[{m['market']}] {'通过' if m['passed'] else '失败'}")
+        for c in m["checks"]:
+            print(f"  {'✓' if c['passed'] else '✗'} {c['detail']}")
+    print(f"\n结论: {'通过' if rec['passed'] else '失败'}（已写入台账 {args.ledger}，无论成败都保留）")
+    return 0
+
+
+def cmd_hypo_list(args: argparse.Namespace) -> int:
+    hy, ledger = _hypo_ctx(args)
+    s = hy.summary(ledger)
+    if not s["hypotheses"]:
+        print(f"台账是空的。在 {args.dir} 下写假设文件，然后 `prism-trader hypo register <编号>`")
+        return 0
+    for r in s["hypotheses"]:
+        extra = (f"，重复检验 {r['retests']} 次" if r["retests"] else "") + ("，演示数据" if r["demo_data"] else "")
+        print(f"{r['id']}  {r['status']:<8} 登记 {r['registered']}  试验 {r['trials']} 组{extra}  {r['title']}")
+    print(f"\n共登记 {len(s['hypotheses'])} 个假设，已检验 {s['tested']} 个，通过 {s['passed']} 个，"
+          f"累计试验 {s['total_trials']} 组参数")
+    if s["total_trials"] >= 20:
+        print("提醒：试验次数越多，碰巧通过一个的概率越大，看通过的结果时要把总试验数考虑进去")
     return 0
 
 
@@ -166,6 +238,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--log-level", default="ERROR", help="Nautilus 日志级别")
     p.set_defaults(func=cmd_backtest)
 
+    hp = sub.add_parser("hypo", help="假设登记与样本外检验")
+    hp.add_argument("--dir", type=Path, default=Path("research/hypotheses"), help="假设文件目录")
+    hp.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"), help="台账文件")
+    hsub = hp.add_subparsers(dest="hypo_command", required=True)
+    for name, func, text in [
+        ("register", cmd_hypo_register, "登记假设，锁定文件内容"),
+        ("train", cmd_hypo_train, "在训练段上搜索参数"),
+        ("test", cmd_hypo_test, "用选出的参数在检验段上跑一次并判定"),
+    ]:
+        q = hsub.add_parser(name, help=text)
+        q.add_argument("id", help="假设编号，例如 H001")
+        if name != "register":
+            q.add_argument("--as-of", help="只用这个时刻（UTC）之前入库的数据")
+        if name == "test":
+            q.add_argument("--force", action="store_true", help="强制重复检验（会在台账里标记）")
+        q.set_defaults(func=func)
+    q = hsub.add_parser("list", help="查看台账总览")
+    q.set_defaults(func=cmd_hypo_list)
+
     p = sub.add_parser("runs", help="查看历次回测记录")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
@@ -175,7 +266,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except Exception as e:  # noqa: BLE001
+        from prism_trader.research.hypothesis import HypothesisError
+
+        if isinstance(e, (HypothesisError, KeyError, ValueError, RuntimeError)):
+            print(f"错误: {e}")
+            return 1
+        raise
 
 
 if __name__ == "__main__":

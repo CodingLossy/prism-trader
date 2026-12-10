@@ -30,6 +30,8 @@ class MaCrossConfig(StrategyConfig, frozen=True):
     slow_period: int = 60
     # 每次开仓的目标金额（股票自身的计价货币：美股是美元，港股是港币）
     trade_notional: Decimal = Decimal("10000")
+    # 这个时刻（UTC 纳秒）之前只计算指标、不交易，用于样本外检验前的指标预热
+    trade_start_ns: int = 0
 
 
 class MaCross(Strategy):
@@ -70,6 +72,8 @@ class MaCross(Strategy):
     def on_trade_tick(self, tick: TradeTick) -> None:
         # 开盘成交价：执行上一个收盘时留下的信号
         side, self._pending = self._pending, None
+        if tick.ts_event < self.config.trade_start_ns:
+            return  # 还在预热期
         if side == OrderSide.BUY and self.portfolio.is_flat(self.config.instrument_id):
             qty = self._lots_for_notional(float(tick.price))
             if qty > 0:
@@ -78,9 +82,18 @@ class MaCross(Strategy):
             self.close_all_positions(self.config.instrument_id)
 
     def _lots_for_notional(self, price: float) -> int:
+        """目标金额和可用现金取小，按整手向下取整。
+
+        只看目标金额不够：之前亏过钱的话，现金可能已经不够目标金额，
+        硬买会让账户变成负数。
+        """
+        account = self.portfolio.account(self.config.instrument_id.venue)
+        free = float(account.balance_free(self.instrument.quote_currency).as_double())
+        fee_rate = float(self.instrument.taker_fee)
+        budget = min(float(self.config.trade_notional), free / (1 + fee_rate) * 0.995)
         lot = int(self.instrument.lot_size)
-        lots = int(float(self.config.trade_notional) // (price * lot))
-        return lots * lot
+        lots = int(budget // (price * lot))
+        return max(lots, 0) * lot
 
     def _market(self, side: OrderSide, qty: int) -> None:
         order = self.order_factory.market(

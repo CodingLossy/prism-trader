@@ -42,3 +42,10 @@ symbols = ["SPY.US", "AAPL.US", "2800.HK", "700.HK"]
 [pools.small.lot_sizes]
 "2800.HK" = 500
 "700.HK" = 100
+
+[pools.index]
+description = "宽基指数 ETF：标普 500、纳斯达克 100、恒生指数"
+symbols = ["SPY.US", "QQQ.US", "2800.HK"]
+
+[pools.index.lot_sizes]
+"2800.HK" = 500

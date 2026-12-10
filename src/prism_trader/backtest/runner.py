@@ -25,8 +25,9 @@ from nautilus_trader.model.enums import AccountType, OmsType
 from nautilus_trader.model.identifiers import TraderId
 from nautilus_trader.model.objects import Money
 
+from prism_trader.backtest import metrics
 from prism_trader.backtest.nautilus_bridge import CURRENCIES, daily_bar_type, make_equity, to_market_data, venue_for
-from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
+from prism_trader.backtest.strategies import get_strategy
 from prism_trader.data.store import BarStore
 from prism_trader.markets import MARKETS, split_symbol
 from prism_trader.pools import Pool
@@ -41,8 +42,8 @@ class BacktestParams:
     end: date | None = None
     adjust: str = "forward"
     as_of: str | None = None  # 只用这个时刻（UTC）之前入库的数据，复现历史研究用
-    fast_period: int = 20
-    slow_period: int = 60
+    strategy: str = "ma_cross"
+    strategy_params: dict = field(default_factory=dict)  # 不填的参数用策略默认值
     # 每个市场的起始资金（该市场货币）
     starting_cash: dict[str, int] = field(default_factory=lambda: {"US": 100_000, "HK": 800_000})
     # 单只股票的开仓金额。不填则把该市场的资金平均分给池子里每只股票，
@@ -59,18 +60,25 @@ class MarketResult:
     starting_cash: float
     final_equity: float
     total_return: float
+    cagr: float
+    sharpe: float
     max_drawdown: float
     trades: int
     fees: float
-    buy_and_hold_return: float  # 同一股票池等权买入持有，作为基准
+    # 同一股票池、同一时间段的等权买入持有，作为基准
+    buy_and_hold_return: float
+    bh_cagr: float
+    bh_sharpe: float
+    bh_max_drawdown: float
     account_cash: float  # 回测结束时 Nautilus 账户里的现金（持仓已全部平掉），用于核对
 
     def line(self) -> str:
         beat = "跑赢" if self.total_return > self.buy_and_hold_return else "跑输"
         return (
-            f"[{self.market}] 收益 {self.total_return:+.2%} | 最大回撤 {self.max_drawdown:.2%} | "
-            f"成交 {self.trades} 笔 | 手续费 {self.fees:,.0f} {self.currency} | "
-            f"等权买入持有 {self.buy_and_hold_return:+.2%}（{beat}）"
+            f"[{self.market}] 收益 {self.total_return:+.1%}（年化 {self.cagr:+.1%}）| 夏普 {self.sharpe:.2f} | "
+            f"最大回撤 {self.max_drawdown:.1%} | 成交 {self.trades} 笔 | 手续费 {self.fees:,.0f} {self.currency}\n"
+            f"     买入持有 {self.buy_and_hold_return:+.1%}（年化 {self.bh_cagr:+.1%}）| 夏普 {self.bh_sharpe:.2f} | "
+            f"最大回撤 {self.bh_max_drawdown:.1%}  → 收益{beat}"
         )
 
 
@@ -85,9 +93,10 @@ class BacktestResult:
     equity_curves: dict[str, pd.Series]
 
     def summary(self) -> str:
+        spec = get_strategy(self.params.strategy)
         lines = [
-            f"股票池 {self.params.pool} | 数据 {self.first_bar} ~ {self.last_bar} | "
-            f"复权 {self.params.adjust} | 均线 {self.params.fast_period}/{self.params.slow_period}",
+            f"股票池 {self.params.pool} | 交易区间 {self.first_bar} ~ {self.last_bar} | "
+            f"复权 {self.params.adjust} | {spec.describe(spec.resolve(self.params.strategy_params))}",
         ]
         if "demo" in self.data_sources:
             lines.append("⚠ 使用了合成的演示数据，结果没有任何参考价值，只用于验证流程")
@@ -96,9 +105,18 @@ class BacktestResult:
 
 
 def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level: str = "ERROR") -> BacktestResult:
+    spec = get_strategy(params.strategy)
+    strat_params = spec.resolve(params.strategy_params)
+    warmup = spec.warmup_bars(strat_params)
+
     as_of = pd.Timestamp(params.as_of, tz="UTC") if params.as_of else None
-    data = store.load(pool.symbols, adjust=params.adjust, start=params.start, end=params.end, as_of=as_of)
-    missing = [s for s, df in data.items() if df.empty]
+    # 不按 start 过滤：start 之前的K线用来预热指标（只算不交易），这样检验段一开始就能交易
+    data = store.load(pool.symbols, adjust=params.adjust, end=params.end, as_of=as_of)
+    trade_start = _trade_start(data, params.start)
+    for symbol, df in data.items():
+        before = df.index < trade_start
+        data[symbol] = df.iloc[max(int(before.sum()) - warmup, 0):]
+    missing = [s for s, df in data.items() if (df.index >= trade_start).sum() == 0]
     if missing:
         raise RuntimeError(f"本地库里没有这些股票的数据，请先拉取: {', '.join(missing)}")
 
@@ -137,14 +155,14 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
         instruments[symbol] = inst
         engine.add_instrument(inst)
         engine.add_data(to_market_data(symbol, inst, data[symbol]))
-        engine.add_strategy(MaCross(MaCrossConfig(
-            order_id_tag=str(len(instruments)),
+        engine.add_strategy(spec.build(
+            strat_params,
+            tag=str(len(instruments)),
             instrument_id=inst.id,
             bar_type=daily_bar_type(inst),
-            fast_period=params.fast_period,
-            slow_period=params.slow_period,
             trade_notional=Decimal(notional[market.code]),
-        )))
+            trade_start_ns=trade_start.value,
+        ))
 
     engine.run()
     fills = engine.trader.generate_order_fills_report()
@@ -155,8 +173,8 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     engine.dispose()
 
     closes = pd.DataFrame({s: df["close"] for s, df in data.items()})
-    first = min(df.index.min() for df in data.values())
-    last = max(df.index.max() for df in data.values())
+    closes = closes[closes.index >= trade_start]  # 只评估交易区间，预热期不算
+    first, last = closes.index.min(), closes.index.max()
 
     curves, results = {}, []
     for code in markets_used:
@@ -166,21 +184,30 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
             fills, closes[syms].dropna(how="all"), instruments, params.starting_cash[code]
         )
         curves[code] = curve
+        m = metrics.compute(curve)
+        bh = metrics.compute(metrics.buy_and_hold_curve(closes[syms]))
         # 自检：回测结束时所有持仓都已平掉，所以我们重算的权益应该等于 Nautilus 账户里的现金
         gap = abs(curve.iloc[-1] - final_cash[code]) / params.starting_cash[code]
         if gap > 0.005:
-            log.warning("[%s] 重算的权益 %.2f 与账户现金 %.2f 不一致，权益曲线可能有误",
-                        code, curve.iloc[-1], final_cash[code])
+            raise RuntimeError(
+                f"[{code}] 重算的权益 {curve.iloc[-1]:.2f} 与账户现金 {final_cash[code]:.2f} 不一致。"
+                "回测可能中途停止（例如账户余额为负），结果不可信，请用 --log-level WARNING 查看引擎日志"
+            )
         results.append(MarketResult(
             market=code,
             currency=market.currency,
             starting_cash=params.starting_cash[code],
             final_equity=float(curve.iloc[-1]),
-            total_return=float(curve.iloc[-1] / params.starting_cash[code] - 1),
-            max_drawdown=float((curve / curve.cummax() - 1).min()),
+            total_return=m.total_return,
+            cagr=m.cagr,
+            sharpe=m.sharpe,
+            max_drawdown=m.max_drawdown,
             trades=n_trades,
             fees=fees,
-            buy_and_hold_return=_buy_and_hold(closes[syms]),
+            buy_and_hold_return=bh.total_return,
+            bh_cagr=bh.cagr,
+            bh_sharpe=bh.sharpe,
+            bh_max_drawdown=bh.max_drawdown,
             account_cash=final_cash[code],
         ))
 
@@ -241,14 +268,12 @@ def _parse_commission(value) -> float:
     return total
 
 
-def _buy_and_hold(closes: pd.DataFrame) -> float:
-    """等权买入持有：每只股票从它第一天到最后一天的收益，取平均。"""
-    rets = []
-    for col in closes:
-        s = closes[col].dropna()
-        if len(s) > 1:
-            rets.append(s.iloc[-1] / s.iloc[0] - 1)
-    return float(np.mean(rets)) if rets else 0.0
+def _trade_start(data: dict[str, pd.DataFrame], start: date | None) -> pd.Timestamp:
+    """开始交易的时刻：start 当天 0 点（UTC），没有 start 就从最早的数据开始。"""
+    if start is not None:
+        return pd.Timestamp(start, tz="UTC")
+    firsts = [df.index.min() for df in data.values() if not df.empty]
+    return min(firsts) if firsts else pd.Timestamp.now(tz="UTC")
 
 
 def record_run(result: BacktestResult, path: Path = Path("results/runs.jsonl")) -> None:

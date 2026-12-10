@@ -64,3 +64,30 @@ def test_missing_data_raises():
     store = BarStore(":memory:")
     with pytest.raises(RuntimeError, match="没有这些股票的数据"):
         run_backtest(store, POOL, BacktestParams(pool="test"))
+
+
+def test_no_trades_before_start_and_warmup_is_used():
+    """检验段从 start 当天就能交易（指标用之前的数据预热），但 start 之前绝不成交。"""
+    store = BarStore(":memory:")
+    store.ingest({s: demo_daily_bars(s, date(2018, 1, 1), date(2021, 12, 31)) for s in POOL.symbols},
+                 source="demo", adjust="forward")
+    start = date(2021, 1, 1)
+    res = run_backtest(store, POOL, BacktestParams(pool="test", start=start,
+                                                   strategy_params={"fast_period": 1, "slow_period": 100}))
+    assert res.first_bar >= "2021-01-01"
+    fills_ts = res.fills["ts_last"]
+    assert (fills_ts >= pd.Timestamp(start, tz="UTC")).all()
+    # 预热生效：第一个月内就能产生交易（没有预热的话要等 100 个交易日）
+    assert (fills_ts < pd.Timestamp("2021-02-01", tz="UTC")).any()
+
+
+def test_buy_and_hold_curve():
+    from prism_trader.backtest.metrics import buy_and_hold_curve, compute
+    idx = pd.date_range("2020-01-01", periods=3, freq="D", tz="UTC")
+    closes = pd.DataFrame({"A": [10, 20, 10], "B": [None, 5, 10]}, index=idx)
+    curve = buy_and_hold_curve(closes)
+    # A: 1, 2, 1；B 从第二天开始: 1, 1, 2 -> 平均 1, 1.5, 1.5
+    assert curve.tolist() == [1.0, 1.5, 1.5]
+    m = compute(curve)
+    assert m.total_return == pytest.approx(0.5)
+    assert m.max_drawdown == 0.0

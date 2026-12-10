@@ -1,0 +1,25 @@
+id = "H002"
+title = "指数 ETF 趋势过滤能明显降低回撤，同时保住大部分收益"
+statement = """
+在宽基指数 ETF（SPY、QQQ、盈富基金）上，只在收盘价高于 N 日均线时持有，
+相比买入持有，最大回撤至少改善 5 个百分点，同时总收益不低于买入持有的 60%。
+这个假设不追求跑赢，而是检验"用一部分收益换更小的回撤"这笔交易划不划算。
+"""
+strategy = "ma_cross"
+pool = "index"
+
+prior_exposure = "登记前没有在这个股票池上跑过任何回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+fast_period = [1]              # 快线取 1 日均线，就是收盘价本身
+slow_period = [100, 150, 200]
+
+[split]
+train = ["2016-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_drawdown_improvement = 0.05   # 回撤比买入持有好至少 5 个百分点
+min_return_ratio = 0.6            # 总收益至少是买入持有的 60%
+min_trades = 4
