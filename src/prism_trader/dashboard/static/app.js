@@ -652,6 +652,19 @@ function renderDataQuality(dq) {
         )
         .join("")
     : emptyState("没有数据问题记录。");
+
+  const flags = dq.flags || [];
+  document.getElementById("flags-badge").textContent = `${dq.flag_count || 0} 条`;
+  document.getElementById("flag-list").innerHTML = flags.length
+    ? flags
+        .map(
+          (f) => `<div class="issue-row ${f.kind === "长桥缺失" ? "is-rejected" : ""}">
+            <span class="stock-code">${esc(f.symbol)}</span>
+            <span>${esc(f.trade_date)}</span>
+            <span>${esc(f.kind)}：${esc(f.detail)}</span></div>`
+        )
+        .join("")
+    : emptyState("没有可疑数据标记。运行 prism-trader xcheck 用腾讯数据核对。");
 }
 
 /* ------------------------------------------------------------ 加载与交互 */

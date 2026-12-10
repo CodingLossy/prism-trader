@@ -87,7 +87,7 @@ def _fetch_tencent_fallback(args: argparse.Namespace, pool, end: date) -> int:
 def cmd_xcheck(args: argparse.Namespace) -> int:
     from datetime import timedelta
 
-    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_report
+    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_flags, save_report
 
     pool = load_pool(args.pool, args.pools_file)
     end = args.end or date.today()
@@ -102,8 +102,10 @@ def cmd_xcheck(args: argparse.Namespace) -> int:
         report = run_xcheck(store, pool.symbols, start=start, end=end,
                             run_at=pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M 北京时间"),
                             fetch_errors=errors)
+        n_flags = save_flags(store, report)
     print()
     print(report.text())
+    print(f"\n已记录 {n_flags} 个可疑数据点（回测、假设检验时会提醒；`coverage --issues` 查看）")
     path = save_report(report, Path("results/xcheck"), date.today())
     print(f"\n报告已保存到 {path}")
     return 0
@@ -149,7 +151,23 @@ def cmd_coverage(args: argparse.Namespace) -> int:
             issues = store.issues()
             print(f"\n数据问题 {len(issues)} 条:")
             print(issues.to_string(index=False) if not issues.empty else "（无）")
+            flags = store.flags()
+            print(f"\n交叉核对标记的可疑数据 {len(flags)} 条（prism-trader xcheck 生成）:")
+            print(flags[["symbol", "trade_date", "kind", "detail"]].to_string(index=False) if not flags.empty else "（无）")
     return 0
+
+
+def _warn_flags(store: BarStore, symbols: list[str], start: date | None, end: date | None, label: str) -> None:
+    """数据区间里有交叉核对标记的可疑数据时提醒（不影响结果，只是让你知道）。"""
+    from prism_trader.data.xcheck import flags_summary
+
+    flags = store.flags(symbols, start, end)
+    if flags.empty:
+        return
+    print(f"\n⚠ {label}的数据里有 {len(flags)} 个交叉核对标记的可疑数据点（长桥和腾讯不一致，或长桥缺这一天）：")
+    for line in flags_summary(flags):
+        print(f"  {line}")
+    print("  单日差异对均线类策略影响很小；结论接近临界值时，留意这些日子。详情：prism-trader coverage --issues")
 
 
 def cmd_backtest(args: argparse.Namespace) -> int:
@@ -173,6 +191,8 @@ def cmd_backtest(args: argparse.Namespace) -> int:
             return 1
 
     print(result.summary())
+    with BarStore(args.db) as store:
+        _warn_flags(store, pool.symbols, args.start, args.end, "本次回测")
     record_run(result, RUNS_FILE)
 
     out = Path("results")
@@ -235,6 +255,7 @@ def cmd_hypo_train(args: argparse.Namespace) -> int:
     print(f"训练 {h.id}：{len(h.grid())} 组参数，只用训练段 {h.train[0]} ~ {h.train[1]} ...")
     with BarStore(args.db) as store:
         rec = hy.train(h, store, ledger, as_of=args.as_of, pools_file=args.pools_file)
+        _warn_flags(store, load_pool(h.pool, args.pools_file).symbols, h.train[0], h.train[1], "训练段")
     print(f"\n按训练段{rec['selection_metric']}排序（第 {rec['train_number']} 次训练）:")
     for t in rec["trials"]:
         mk = " | ".join(f"{m['market']} 夏普 {m['sharpe']:.2f} 年化 {m['cagr']:+.1%}" for m in t["markets"])
@@ -249,6 +270,7 @@ def cmd_hypo_test(args: argparse.Namespace) -> int:
     h = hy.find_hypothesis(args.id, args.dir)
     with BarStore(args.db) as store:
         rec = hy.test(h, store, ledger, as_of=args.as_of, force=args.force, pools_file=args.pools_file)
+        _warn_flags(store, load_pool(h.pool, args.pools_file).symbols, h.test[0], h.test[1], "检验段")
     flag = "（⚠ 重复检验）" if rec["retest"] else ""
     if "demo" in rec["data_sources"]:
         print("⚠ 使用了合成的演示数据，结论没有意义，只用于验证流程")
@@ -511,6 +533,13 @@ def cmd_paper_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from prism_trader.mcp_server import main as mcp_main
+
+    mcp_main()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -632,6 +661,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     q = psub.add_parser("check-longbridge", help="只读检测长桥模拟盘凭证（强制 enable_papertrading=True）")
     q.set_defaults(func=cmd_paper_check_longbridge)
+    p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
+    p.set_defaults(func=cmd_mcp)
+
     p = sub.add_parser("daily", help="每日例行：拉数据、结算并生成模拟盘订单、对账、写日报")
     p.add_argument("--pool", action="append", default=["default"],
                    help="除假设股票池外，额外更新数据的股票池（可重复）")

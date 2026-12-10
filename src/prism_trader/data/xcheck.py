@@ -35,7 +35,8 @@ class SymbolCheck:
     only_primary: list[str] = field(default_factory=list)
     only_reference: list[dict[str, Any]] = field(default_factory=list)
     closed_days: list[str] = field(default_factory=list)  # 腾讯多出的零成交日（休市、停牌），只做提示
-    price_samples: list[dict[str, Any]] = field(default_factory=list)
+    price_samples: list[dict[str, Any]] = field(default_factory=list)  # 差距最大的几天，用于显示
+    price_mismatches: list[dict[str, Any]] = field(default_factory=list)  # 全部不一致的日子，用于标记
     volume_note: str | None = None
     error: str | None = None
 
@@ -101,13 +102,14 @@ def compare_symbol(
             bad |= diff > tol + 1e-9
             worst = pd.concat([worst, diff / b], axis=1).max(axis=1)
         res.price_mismatch_days = int(bad.sum())
-        for d in worst[bad].sort_values(ascending=False).index[:MAX_SAMPLES]:
-            res.price_samples.append({
+        for d in worst[bad].sort_values(ascending=False).index:
+            res.price_mismatches.append({
                 "date": d.isoformat(),
                 "longbridge": [float(pc.at[d, c]) for c in ("open", "high", "low", "close")],
                 "tencent": [float(rc.at[d, c]) for c in ("open", "high", "low", "close")],
                 "max_diff_pct": round(float(worst[d]) * 100, 3),
             })
+        res.price_samples = res.price_mismatches[:MAX_SAMPLES]
 
         va, vb = pd.to_numeric(pc["volume"], errors="coerce"), pd.to_numeric(rc["volume"], errors="coerce")
         both = (va > 0) & (vb > 0)
@@ -261,6 +263,50 @@ def run_xcheck(store, symbols: list[str], *, start: date, end: date, run_at: str
             primary_issues=_issue_map(store, sym),
         ))
     return report
+
+
+CHECKED_STATUSES = ("一致", "有差异")
+
+
+def flags_from_report(report: XcheckReport) -> list[tuple[str, date, str, str]]:
+    """把核对结果变成可疑数据标记：价格不一致的日子、长桥缺失的日子。
+
+    腾讯缺失的日子不标记（不说明长桥有问题），休市日不标记。
+    """
+    out: list[tuple[str, date, str, str]] = []
+    for s in report.symbols:
+        if s.status not in CHECKED_STATUSES:
+            continue
+        for x in s.price_mismatches:
+            out.append((s.symbol, date.fromisoformat(x["date"]), "价格不一致",
+                        f"开高低收 长桥 {x['longbridge']} / 腾讯 {x['tencent']}（最大差 {x['max_diff_pct']}%）"))
+        for x in s.only_reference:
+            detail = f"长桥没有这天，腾讯收盘 {x['close']}"
+            if x["note"]:
+                detail += f"；{x['note']}"
+            out.append((s.symbol, date.fromisoformat(x["date"]), "长桥缺失", detail))
+    return out
+
+
+def save_flags(store, report: XcheckReport) -> int:
+    """把核对结果写进 data_flags（只替换实际核对过的股票和区间）。"""
+    checked = [s.symbol for s in report.symbols if s.status in CHECKED_STATUSES]
+    if not checked:
+        return 0
+    return store.replace_flags(checked, date.fromisoformat(report.start), date.fromisoformat(report.end),
+                               flags_from_report(report))
+
+
+def flags_summary(flags: pd.DataFrame, limit: int = 5) -> list[str]:
+    """给命令行和日报用的几行说明。"""
+    if flags is None or flags.empty:
+        return []
+    lines = []
+    for sym, g in flags.groupby("symbol", sort=True):
+        kinds = "，".join(f"{k} {n} 天" for k, n in g["kind"].value_counts().items())
+        eg = "、".join(pd.Timestamp(d).date().isoformat() for d in g["trade_date"].head(limit))
+        lines.append(f"{sym}：{kinds}（{eg}{' 等' if len(g) > limit else ''}）")
+    return lines
 
 
 def save_report(report: XcheckReport, out_dir: Path, day: date) -> Path:

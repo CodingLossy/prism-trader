@@ -312,3 +312,34 @@ def test_reference_fetch_is_incremental():
     assert n_first >= 3 and len(fake.urls) == 2
     assert "2021-06-20" in fake.urls[-1]
     assert len(ref) == len(full)
+
+
+# ---------------------------------------------------------------- 可疑数据标记
+
+
+def test_flags_replace_checked_window_and_keep_unchecked():
+    from prism_trader.data.xcheck import flags_summary, save_flags
+
+    start, end = date(2024, 1, 1), date(2024, 6, 30)
+    raw = _series(start, end, 40, seed=10)
+    bad = raw.copy()
+    bad.loc[10, ["close", "high"]] *= 1.05
+    with BarStore(":memory:") as store:
+        store.ingest({"2800.HK": raw.drop(index=[20]), "700.HK": raw}, source="longbridge", adjust="none")
+        store.ingest({"2800.HK": bad}, source="tencent", adjust="none", reference=True)
+        rep = run_xcheck(store, ["2800.HK", "700.HK"], start=start, end=end, run_at="t", now_utc=NOW,
+                         fetch_errors={"700.HK": "ConnectionError: x"})
+        store.replace_flags(["700.HK"], start, end, [("700.HK", date(2024, 2, 1), "价格不一致", "旧标记")])
+        assert save_flags(store, rep) == 2
+        flags = store.flags()
+        assert sorted(flags["kind"]) == ["价格不一致", "价格不一致", "长桥缺失"]
+        assert "旧标记" in set(flags["detail"])  # 700 这次没核对成，旧标记保留
+        assert any("2800.HK：价格不一致 1 天，长桥缺失 1 天" in x for x in flags_summary(flags))
+
+        # 修好以后再核对一次，2800 的标记消失
+        store.ingest({"2800.HK": raw}, source="longbridge", adjust="none")
+        store.ingest({"2800.HK": raw}, source="tencent", adjust="none", reference=True)
+        rep = run_xcheck(store, ["2800.HK"], start=start, end=end, run_at="t", now_utc=NOW)
+        assert save_flags(store, rep) == 0
+        assert store.flags(["2800.HK"]).empty
+        assert len(store.flags(["700.HK"], date(2024, 1, 15), date(2024, 2, 15))) == 1

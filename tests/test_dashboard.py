@@ -62,6 +62,7 @@ def test_empty_ledger_shows_no_signals(env):
     assert snap["overview"]["demo_data"] is True
     assert {q["symbol"] for q in snap["watchlist"]} == {"SPY.US", "2800.HK"}
     assert snap["data_quality"]["issue_counts"]["rejected"] == 1
+    assert snap["data_quality"]["flag_count"] == 0 and snap["data_quality"]["flags"] == []
     # 页面上不应再有编造的资金流和手写评分
     text = json.dumps(snap, ensure_ascii=False)
     for word in ("capital_flows", "sectors", "recommendations", "score", "买入", "止损"):

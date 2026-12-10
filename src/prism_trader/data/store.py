@@ -68,6 +68,14 @@ CREATE TABLE IF NOT EXISTS instruments (
     lot_size       INTEGER NOT NULL,   -- 每手股数，港股各不相同
     updated_at_ns  BIGINT  NOT NULL
 );
+CREATE TABLE IF NOT EXISTS data_flags (
+    symbol         VARCHAR NOT NULL,
+    trade_date     DATE    NOT NULL,
+    kind           VARCHAR NOT NULL,   -- 价格不一致 / 长桥缺失
+    detail         VARCHAR NOT NULL,
+    source         VARCHAR NOT NULL,   -- 'xcheck'（交叉核对）
+    flagged_at_ns  BIGINT  NOT NULL
+);
 CREATE TABLE IF NOT EXISTS data_issues (
     batch_id   VARCHAR NOT NULL,
     symbol     VARCHAR NOT NULL,
@@ -158,7 +166,13 @@ def _table(reference: bool) -> str:
 class BarStore:
     """DuckDB 行情库。``path=":memory:"`` 可用于测试。"""
 
-    def __init__(self, path: str | Path = "data/market.duckdb") -> None:
+    def __init__(self, path: str | Path = "data/market.duckdb", *, read_only: bool = False) -> None:
+        """``read_only=True``：只读打开（MCP 服务器用），不建表、不能写入；库文件必须已存在。"""
+        if read_only:
+            if str(path) == ":memory:" or not Path(path).exists():
+                raise FileNotFoundError(f"行情库不存在：{path}。先运行 prism-trader fetch")
+            self.con = duckdb.connect(str(path), read_only=True)
+            return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.con = duckdb.connect(str(path))
@@ -381,6 +395,46 @@ class BarStore:
                    count(DISTINCT batch_id) AS batches
             FROM {_table(reference)} GROUP BY symbol, adjust ORDER BY symbol, adjust
             """
+        ).df()
+
+    def replace_flags(self, symbols: list[str], start: date, end: date,
+                      flags: list[tuple[str, date, str, str]], source: str = "xcheck") -> int:
+        """用一次核对的结果替换这些股票在 [start, end] 内的可疑数据标记。
+
+        只替换实际核对过的股票和区间：修好了的问题自然消失，没核对到的旧标记保留。
+        ``flags`` 为 [(股票, 交易日, 类别, 说明)]。返回写入条数。
+        """
+        now = pd.Timestamp.now(tz="UTC").value
+        self.con.begin()
+        try:
+            self.con.execute(
+                "DELETE FROM data_flags WHERE source = ? AND symbol IN (SELECT unnest(?::VARCHAR[])) "
+                "AND trade_date BETWEEN ? AND ?",
+                [source, symbols, start, end],
+            )
+            if flags:
+                self.con.executemany(
+                    "INSERT INTO data_flags VALUES (?, ?, ?, ?, ?, ?)",
+                    [(sym, d, kind, detail, source, now) for sym, d, kind, detail in flags],
+                )
+            self.con.commit()
+        except Exception:
+            self.con.rollback()
+            raise
+        return len(flags)
+
+    def flags(self, symbols: list[str] | None = None, start: date | None = None,
+              end: date | None = None) -> pd.DataFrame:
+        """可疑数据标记（来自交叉核对），按股票、日期排序。"""
+        return self.con.execute(
+            """
+            SELECT symbol, trade_date, kind, detail, source, flagged_at_ns FROM data_flags
+            WHERE (?::VARCHAR[] IS NULL OR symbol IN (SELECT unnest(?::VARCHAR[])))
+              AND (?::DATE IS NULL OR trade_date >= ?::DATE)
+              AND (?::DATE IS NULL OR trade_date <= ?::DATE)
+            ORDER BY symbol, trade_date
+            """,
+            [symbols, symbols, start, start, end, end],
         ).df()
 
     def issues(self, batch_id: str | None = None) -> pd.DataFrame:

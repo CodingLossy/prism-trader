@@ -212,7 +212,7 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `fetch --pool 池名 --start 日期` | 从长桥拉日线入库，同时更新每手股数（`--source tencent`：长桥不可用时用腾讯补最新几天） |
 | `xcheck [--pool 池名] [--recent 天数]` | 用腾讯的不复权价格交叉核对长桥数据 |
 | `demo-data --start 日期` | 生成演示数据 |
-| `coverage [--issues]` | 查看数据覆盖范围和质量问题 |
+| `coverage [--issues]` | 查看数据覆盖范围、质量问题和交叉核对标记 |
 | `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
 | `runs [--last N]` | 查看历次回测记录 |
 | `hypo register/train/test 编号` | 假设登记、训练段选参、检验段判定 |
@@ -222,6 +222,7 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `hypo note 编号 "说明"` | 给已登记的假设追加备注（事后发现的问题，不改旧记录） |
 | `hypo list` | 假设台账总览 |
 | `dashboard [--open --port N]` | 启动本地网页看板（只读） |
+| `mcp` | 启动只读 MCP 服务器，供 AI 客户端查询 |
 | `paper status/plan/run/halt/resume` | 模拟盘调仓预演/执行、硬风控与全局熔断开关 |
 | `paper check-longbridge` | 只读检测长桥模拟盘凭证 |
 
@@ -261,6 +262,10 @@ uv run prism-trader xcheck --recent 30
 `daily` 每天还会用腾讯核对最近 30 天的不复权价格，有差异时写进日报提醒（`--xcheck-days 0` 关闭）。
 核对源本身连不上只是提示，不算错误。
 
+**可疑数据标记**：每次核对的结果记进 `data_flags` 表（价格不一致、长桥缺失的日子；只替换这次核对过的股票和区间，
+修好的问题会自然消失）。之后 `backtest`、`hypo train`、`hypo test` 的数据区间里有标记时会提醒，
+看板"数据质量"板块和 `coverage --issues` 能看到全部标记。标记只做提醒，不改数据、不改结论。
+
 **第一次全量核对的发现**（2016～2026，默认股票池）：
 
 - 两边绝大多数日子完全一致；腾讯自己也有错，例如 AAPL 2016-01-07 收盘腾讯 96.56，实际是 96.45（长桥对）。
@@ -278,6 +283,44 @@ uv run prism-trader xcheck --recent 30
 注意：腾讯接口没有官方文档和服务保证，可能变化或限流；接口格式变了会在报告里看到"返回格式无法识别"和一段原文。
 腾讯不提供每手股数，备用时沿用库里已有的值。
 
+## 只读 MCP 服务器（让 AI 查数据、看回测）
+
+```
+uv run prism-trader mcp
+```
+
+通过 MCP（stdio）把系统开放给支持 MCP 的 AI 客户端。**只读**：没有任何能下单、切换熔断、改台账、拉数据的工具，
+行情库以只读方式打开；探索性回测在子进程里跑，不写回测记录。
+
+| 工具 | 作用 |
+| --- | --- |
+| `overview` | 全局概况：股票池、数据覆盖、可疑数据数、台账统计、熔断状态、最近日报提醒 |
+| `get_bars` | 日线（ratio / forward / none），附带区间内的可疑数据标记 |
+| `data_quality` | 入库问题、交叉核对标记、最近一次核对汇总 |
+| `hypotheses` / `hypothesis_detail` | 台账总览；单个假设的原文和全部事件 |
+| `current_signals` | 通过检验的假设的当前信号 |
+| `paper_status` | 模拟盘现金、持仓、挂单、熔断、风控阈值、审计日志 |
+| `daily_report` | 每日任务报告 |
+| `recent_backtests` / `run_backtest` | 命令行回测记录；探索性双均线回测（未经检验，不能当结论） |
+
+**接入 AI 客户端**：先在 PowerShell 里运行 `where.exe uv` 找到 uv 的完整路径，然后在客户端的 MCP 配置文件里加入
+（路径换成你自己的，反斜杠要写两个）：
+
+```json
+{
+  "mcpServers": {
+    "prism-trader": {
+      "command": "C:\\Users\\你的用户名\\.local\\bin\\uv.exe",
+      "args": ["--directory", "D:\\Projects\\prism-trader", "run", "prism-trader", "mcp"]
+    }
+  }
+}
+```
+
+保存后重启客户端。之后可以直接问"我的模拟盘现在什么状态""H002 为什么通过""941.HK 有哪些可疑数据"。
+
+注意：DuckDB 同一时间只允许一个程序写库。`daily`、`fetch` 或看板正在写入时，MCP 工具会提示稍后再试。
+
 ## 目录结构
 
 ```
@@ -287,6 +330,8 @@ src/prism_trader/
   markets.py                           美股/港股的时区、开收盘时间、价格精度
   pools.py                             读取股票池
   cli.py                               命令行入口
+  mcp_server.py                        只读 MCP 服务器
+  mcp_backtest.py                      MCP 探索性回测的子进程
   data/
     store.py                           DuckDB 行情库：只追加、版本化、as-of 查询、质量检查
     longbridge_source.py               长桥日线拉取（分段请求、每手股数）
@@ -334,7 +379,7 @@ results/                               回测输出和运行记录（不提交�
 - [x] 第二阶段：假设登记、训练段选参、检验段一次性判定、台账
 - [x] 本地网页看板：信号、检验表现、台账、行情、数据质量
 - [x] 第三阶段：接长桥模拟盘，风控和全局熔断开关（本地模拟盘闭环 + 长桥模拟盘硬锁适配器）
-- [ ] 第四阶段：只读 MCP 服务器，让 AI 查数据、看回测，但不能下单
+- [x] 第四阶段：只读 MCP 服务器，让 AI 查数据、看回测，但不能下单
 
 ## 免责声明
 

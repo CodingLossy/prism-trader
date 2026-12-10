@@ -363,8 +363,15 @@ def _data_quality(store: BarStore, pool: Pool) -> dict[str, Any]:
     recent = issues.merge(
         batches[["batch_id", "ingested_at_ns"]], on="batch_id", how="left"
     ).sort_values(["ingested_at_ns", "symbol", "trade_date"], ascending=[False, True, True]).head(40)
+    flags = store.flags(pool.symbols)
+    recent_flags = flags.sort_values("trade_date", ascending=False).head(40) if not flags.empty else flags
     return {
         "coverage": coverage,
+        "flag_count": len(flags),
+        "flags": [
+            {"symbol": r.symbol, "trade_date": _iso_date(r.trade_date), "kind": r.kind, "detail": r.detail}
+            for r in recent_flags.itertuples()
+        ],
         "batches": [
             {
                 "batch_id": r.batch_id, "source": r.source, "adjust": r.adjust,

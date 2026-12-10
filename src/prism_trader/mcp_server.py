@@ -1,0 +1,330 @@
+"""只读 MCP 服务器：让 AI 客户端（支持 MCP 的桌面应用）查询行情、台账、信号、模拟盘状态，跑探索性回测。
+
+**只读，没有任何能改变状态的工具**：
+- 不能下单、不能切换熔断、不能运行模拟盘；
+- 不能登记、训练、检验假设（台账只能在命令行里由人操作）；
+- 不能拉数据、不能写行情库（库以只读方式打开）；
+- 探索性回测在子进程里跑，不写回测记录。
+
+启动：``uv run prism-trader mcp``（stdio）。客户端配置见 README。
+所有路径都相对于启动时的工作目录（项目根目录）。
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
+
+from prism_trader.data.store import BarStore
+from prism_trader.markets import split_symbol
+from prism_trader.pools import load_pool
+
+READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+
+INSTRUCTIONS = """prism-trader 是用户自己的美股/港股量化研究系统（数据来自长桥，腾讯做交叉核对）。
+这个服务器只读：可以查行情、数据质量、假设台账、当前信号、模拟盘状态、每日报告，跑探索性回测。
+不能下单、不能改台账、不能拉数据。
+
+使用原则：
+- 先调用 overview 了解全局。
+- 只有台账里"通过"样本外检验的假设才有参考价值；run_backtest 的结果是探索性的，
+  在训练段之外反复调参再看结果属于过拟合，不能当作结论，回答用户时要说明这一点。
+- 复权：ratio 是等比前复权（默认，算收益用它）；forward 是长桥前复权，港股是减法复权，
+  高分红股票早年价格被严重压低，不要用 forward 算港股长期收益；none 是不复权的真实成交价。
+- 数据有"可疑标记"（长桥和腾讯不一致、或长桥缺这一天）时要告诉用户。
+- 这是研究工具，不是投资建议。"""
+
+
+def _plain(obj: Any) -> Any:
+    """转成纯 JSON 类型（numpy 数字、日期等），保证 MCP 能序列化。"""
+    return json.loads(json.dumps(obj, ensure_ascii=False, default=_default))
+
+
+def _default(o: Any) -> Any:
+    if hasattr(o, "item"):  # numpy 标量
+        return o.item()
+    if hasattr(o, "isoformat"):
+        return o.isoformat()
+    return str(o)
+
+
+def _iso(d: Any) -> str:
+    return pd.Timestamp(d).date().isoformat()
+
+
+def build_server(root: Path | None = None) -> MCPServer:
+    root = (root or Path.cwd()).resolve()
+    db_path = root / "data" / "market.duckdb"
+    pools_file = root / "config" / "pools.toml"
+    ledger_path = root / "research" / "ledger.jsonl"
+    hypo_dir = root / "research" / "hypotheses"
+    results = root / "results"
+    paper_dir = root / "data" / "paper"
+    risk_file = root / "config" / "risk.toml"
+
+    server = MCPServer("prism-trader", instructions=INSTRUCTIONS, version="0.1.0")
+
+    def open_store() -> BarStore:
+        try:
+            return BarStore(db_path, read_only=True)
+        except FileNotFoundError as exc:
+            raise ToolError(str(exc)) from exc
+        except Exception as exc:  # duckdb.IOException：别的进程正在写
+            raise ToolError(f"行情库暂时打不开（可能 daily、fetch 或看板正在写入），稍后再试：{exc}") from exc
+
+    def ledger():
+        from prism_trader.research.hypothesis import Ledger
+
+        return Ledger(ledger_path)
+
+    def pool_symbols(pool: str) -> list[str]:
+        try:
+            return load_pool(pool, pools_file).symbols
+        except KeyError as exc:
+            raise ToolError(str(exc)) from exc
+
+    def safe_flags(store: BarStore, symbols: list[str] | None = None, start=None, end=None) -> pd.DataFrame:
+        try:
+            return store.flags(symbols, start, end)
+        except Exception:  # noqa: BLE001 - 旧库还没有 data_flags 表
+            return pd.DataFrame(columns=["symbol", "trade_date", "kind", "detail"])
+
+    # ------------------------------------------------------------ 总览
+
+    @server.tool(annotations=READ_ONLY)
+    def overview() -> dict[str, Any]:
+        """全局概况：股票池、每只股票的数据覆盖和最新日期、可疑数据数量、假设台账统计、
+        熔断开关状态、最近一次每日任务的提醒。先调用这个。"""
+        import tomllib
+
+        from prism_trader.research import hypothesis as hy
+
+        raw_pools = tomllib.loads(pools_file.read_text(encoding="utf-8")).get("pools", {})
+        pools = {name: {"description": cfg.get("description", ""), "symbols": cfg.get("symbols", [])}
+                 for name, cfg in raw_pools.items()}
+        with open_store() as store:
+            cov = store.coverage()
+            flags = safe_flags(store)
+        coverage = {}
+        for r in cov.itertuples():
+            coverage.setdefault(r.symbol, {})[r.adjust] = {"bars": int(r.bars), "first": _iso(r.first_date),
+                                                            "last": _iso(r.last_date)}
+        summary = hy.summary(ledger())
+        daily = _latest_json(results / "daily")
+        from prism_trader.paper.engine import load_paper_status
+
+        paper = load_paper_status(paper_dir=paper_dir, risk_file=risk_file)
+        return _plain({
+            "pools": pools,
+            "coverage": coverage,
+            "suspicious_data_points": int(len(flags)),
+            "hypotheses": {k: summary[k] for k in ("tested", "passed", "total_trials")}
+            | {"count": len(summary["hypotheses"])},
+            "kill_switch": paper["kill_switch"],
+            "latest_daily": None if daily is None else {
+                "run_at": daily.get("run_at"), "has_errors": daily.get("has_errors"),
+                "alerts": daily.get("alerts", []),
+            },
+        })
+
+    # ------------------------------------------------------------ 行情与数据质量
+
+    @server.tool(annotations=READ_ONLY)
+    def get_bars(symbol: str, adjust: str = "ratio", start: str | None = None, end: str | None = None,
+                 limit: int = 120) -> dict[str, Any]:
+        """日线行情。symbol 用长桥格式，如 AAPL.US、700.HK。
+        adjust：ratio 等比前复权（默认，算收益用）/ forward 长桥前复权 / none 不复权真实成交价。
+        start/end 为 YYYY-MM-DD；返回区间内最近 limit 根（最多 1000），日期为该市场当地交易日。"""
+        if adjust not in ("ratio", "forward", "none"):
+            raise ToolError("adjust 只能是 ratio / forward / none")
+        try:
+            _, market = split_symbol(symbol)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        limit = max(1, min(int(limit), 1000))
+        s = date.fromisoformat(start) if start else None
+        e = date.fromisoformat(end) if end else None
+        with open_store() as store:
+            df = store.load([symbol], adjust=adjust, start=s, end=e)[symbol]
+            flags = safe_flags(store, [symbol], s, e)
+        if df.empty:
+            raise ToolError(f"库里没有 {symbol} 的 {adjust} 数据")
+        total = len(df)
+        df = df.tail(limit)
+        rows = [{"date": ts.tz_convert(market.tz).date().isoformat(),
+                 **{c: (None if pd.isna(df.at[ts, c]) else round(float(df.at[ts, c]), 4))
+                    for c in ("open", "high", "low", "close", "volume")}}
+                for ts in df.index]
+        return {
+            "symbol": symbol, "adjust": adjust, "currency": market.currency,
+            "rows_in_range": total, "returned": len(rows), "bars": rows,
+            "suspicious_days": [{"date": _iso(r.trade_date), "kind": r.kind, "detail": r.detail}
+                                for r in flags.itertuples()],
+        }
+
+    @server.tool(annotations=READ_ONLY)
+    def data_quality(symbol: str | None = None) -> dict[str, Any]:
+        """数据质量：入库时被拒绝或修正的K线、交叉核对标记的可疑日子（长桥和腾讯不一致、长桥缺失）、
+        最近一次交叉核对的汇总。可以只看一只股票。"""
+        with open_store() as store:
+            issues = store.issues()
+            flags = safe_flags(store, [symbol] if symbol else None)
+        if symbol:
+            issues = issues[issues["symbol"] == symbol]
+        issues = issues.drop_duplicates(["symbol", "trade_date", "issue"])
+        xc = _latest_json(results / "xcheck")
+        return _plain({
+            "ingest_issues": [{"symbol": r.symbol, "date": None if pd.isna(r.trade_date) else _iso(r.trade_date),
+                               "issue": r.issue} for r in issues.tail(100).itertuples()],
+            "flags": [{"symbol": r.symbol, "date": _iso(r.trade_date), "kind": r.kind, "detail": r.detail}
+                      for r in flags.itertuples()],
+            "latest_xcheck": None if xc is None else {
+                "run_at": xc.get("run_at"), "range": [xc.get("start"), xc.get("end")], "summary": xc.get("summary"),
+            },
+        })
+
+    # ------------------------------------------------------------ 研究台账与信号
+
+    @server.tool(annotations=READ_ONLY)
+    def hypotheses() -> dict[str, Any]:
+        """假设台账总览：每个假设的状态（未训练/已训练未检验/通过/失败）、试验参数组数、备注数，
+        以及累计试验次数（试得越多，碰巧通过的概率越大）。"""
+        from prism_trader.research import hypothesis as hy
+
+        return _plain(hy.summary(ledger()))
+
+    @server.tool(annotations=READ_ONLY)
+    def hypothesis_detail(hypo_id: str) -> dict[str, Any]:
+        """一个假设的完整记录：假设文件原文（规则、训练段/检验段、通过标准）和台账里的全部事件
+        （登记、训练、检验、备注）。训练试验明细只保留得分最高的 10 组。"""
+        from prism_trader.research import hypothesis as hy
+
+        try:
+            h = hy.find_hypothesis(hypo_id, hypo_dir)
+        except (FileNotFoundError, KeyError, ValueError) as exc:
+            raise ToolError(str(exc)) from exc
+        events = []
+        for e in ledger().entries(h.id):
+            e = dict(e)
+            if e.get("event") == "train" and isinstance(e.get("trials"), list):
+                e["trials"] = sorted(e["trials"], key=lambda t: t.get("score", 0), reverse=True)[:10]
+            events.append(e)
+        return _plain({"id": h.id, "file": h.path.read_text(encoding="utf-8") if h.path else None, "events": events})
+
+    @server.tool(annotations=READ_ONLY)
+    def current_signals() -> dict[str, Any]:
+        """通过样本外检验的假设，按最新收盘价给出的当前信号（每只股票持有还是空仓、最近一次变化）。
+        只有通过检验的假设才会出现在这里。"""
+        from prism_trader.dashboard.analytics import _passed_hypotheses, _signals
+
+        lg = ledger()
+        passed = _passed_hypotheses(lg)
+        with open_store() as store:
+            groups = _signals(passed, store, pools_file, lg)
+        return _plain({"passed_hypotheses": [h["register"]["id"] for h in passed], "signals": groups})
+
+    # ------------------------------------------------------------ 模拟盘与每日任务
+
+    @server.tool(annotations=READ_ONLY)
+    def paper_status() -> dict[str, Any]:
+        """本地模拟盘状态：现金、持仓、挂单、全局熔断开关、风控阈值、最近的审计日志。只读。"""
+        from prism_trader.paper.engine import load_paper_status
+
+        with open_store() as store:
+            prices = {}
+            for sym, df in store.load(_held_symbols(paper_dir), adjust="none").items():
+                if not df.empty:
+                    prices[sym] = float(df["close"].iloc[-1])
+        return _plain(load_paper_status(paper_dir=paper_dir, risk_file=risk_file, latest_prices=prices))
+
+    @server.tool(annotations=READ_ONLY)
+    def daily_report(day: str | None = None) -> dict[str, Any]:
+        """每日任务的报告（数据更新、交叉核对、模拟盘成交和新订单、对账、提醒）。
+        day 为 YYYY-MM-DD，默认最近一次。"""
+        d = results / "daily"
+        if day:
+            path = d / f"{date.fromisoformat(day).isoformat()}.json"
+            if not path.exists():
+                raise ToolError(f"没有 {day} 的日报")
+            return json.loads(path.read_text(encoding="utf-8"))
+        rep = _latest_json(d)
+        if rep is None:
+            raise ToolError("还没有日报。运行 prism-trader daily 生成")
+        return rep
+
+    # ------------------------------------------------------------ 回测
+
+    @server.tool(annotations=READ_ONLY)
+    def recent_backtests(limit: int = 10) -> list[dict[str, Any]]:
+        """命令行 backtest 的最近几次记录（探索性，未经样本外检验）。"""
+        path = results / "runs.jsonl"
+        if not path.exists():
+            return []
+        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        return [json.loads(ln) for ln in lines[-max(1, min(limit, 50)):]][::-1]
+
+    @server.tool(annotations=READ_ONLY)
+    def run_backtest(pool: str = "default", start: str | None = None, end: str | None = None,
+                     fast: int = 20, slow: int = 60, adjust: str = "ratio") -> dict[str, Any]:
+        """探索性回测：双均线策略（快线上穿慢线持有，下穿空仓；fast=1 即价格与慢线比较的趋势过滤），
+        次日开盘成交，含交易成本，对比等权买入持有。在子进程里跑，不写任何记录，通常要几秒到几十秒。
+        结果未经样本外检验，不能当结论；要形成结论必须在命令行登记假设、训练、检验。"""
+        if not (1 <= fast < slow <= 400):
+            raise ToolError("需要 1 <= fast < slow <= 400")
+        if adjust not in ("ratio", "forward", "none"):
+            raise ToolError("adjust 只能是 ratio / forward / none")
+        pool_symbols(pool)
+        args = {"root": str(root), "pool": pool, "start": start, "end": end, "fast": fast, "slow": slow,
+                "adjust": adjust}
+        proc = subprocess.run(
+            [sys.executable, "-m", "prism_trader.mcp_backtest", json.dumps(args)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=root,
+        )
+        marker = [ln for ln in proc.stdout.splitlines() if ln.startswith(RESULT_MARKER)]
+        if not marker:
+            tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
+            raise ToolError("回测失败：" + " | ".join(tail))
+        out = json.loads(marker[-1][len(RESULT_MARKER):])
+        if "error" in out:
+            raise ToolError(out["error"])
+        return out
+
+    return server
+
+
+from prism_trader.mcp_backtest import RESULT_MARKER  # noqa: E402
+
+
+def _latest_json(directory: Path) -> dict[str, Any] | None:
+    if not directory.exists():
+        return None
+    files = sorted(directory.glob("*.json"))
+    for f in reversed(files):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return None
+
+
+def _held_symbols(paper_dir: Path) -> list[str]:
+    path = paper_dir / "local_account.json"
+    if not path.exists():
+        return []
+    try:
+        return list(json.loads(path.read_text(encoding="utf-8")).get("positions", {}))
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def main() -> None:
+    build_server().run("stdio")
