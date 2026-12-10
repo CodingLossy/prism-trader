@@ -1,0 +1,113 @@
+# prism-trader
+
+美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
+数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
+
+> 当前是第一阶段：**数据层 + 示例回测**。还没有实盘和模拟盘功能。
+
+## 设计原则
+
+1. **防未来函数**
+   - 日线时间戳记在当日收盘时刻（不是 0 点），策略收盘后才能看到当天K线
+   - 收盘时产生的信号，**下一个交易日开盘**才成交，按开盘价成交
+   - 有测试专门检查：所有成交都发生在开盘时刻
+2. **数据可复现**
+   - 本地库只追加不覆盖，重新拉取会生成新版本
+   - `--as-of` 可以复现任意历史时刻手上的数据（前复权价格会随分红变化，这一点很重要）
+   - 入库前做质量检查，坏数据不入库，问题单独记录
+3. **不删失败记录**
+   - 每次回测的参数和结果都追加到 `results/runs.jsonl`，好坏都留
+   - 回头能看到自己一共试了多少次，避免只记住碰巧好看的那次
+4. **结果诚实**
+   - 每次回测都同时给出"等权买入持有"基准
+   - 默认资金等权满仓分配，和基准可以公平比较
+   - 计入交易成本：美股 0.05%，港股 0.13%（含 0.1% 印花税），买卖双边都收
+
+## 快速开始
+
+需要 [uv](https://docs.astral.sh/uv/)（Python 包管理器）。
+
+```bash
+uv sync                 # 安装依赖（第一次会下载 NautilusTrader，约 100MB）
+uv run pytest -q        # 跑测试
+```
+
+### 不用账户先跑通（演示数据）
+
+```bash
+uv run prism-trader demo-data --start 2016-01-01
+uv run prism-trader backtest
+```
+
+⚠ 演示数据是随机生成的假行情，结果没有任何意义，只用来确认流程能跑。
+
+### 用长桥真实数据
+
+1. 在 [长桥开发者中心](https://open.longbridge.com) 创建应用，拿到 App Key、App Secret、Access Token
+2. 复制 `.env.example` 为 `.env`，填入凭证（`.env` 不会被提交到 Git）
+3. 拉数据、跑回测：
+
+```bash
+uv run prism-trader fetch --start 2016-01-01          # 默认股票池，前复权
+uv run prism-trader coverage --issues                 # 看看数据覆盖情况和质量问题
+uv run prism-trader backtest                          # 默认均线 20/60
+uv run prism-trader backtest --fast 10 --slow 50      # 换参数
+uv run prism-trader runs                              # 看历次回测记录
+```
+
+长桥免费行情的历史K线**按账户等级每月限量**（100 到 3000 只股票），默认股票池 14 只，够用。
+
+**第一次用真实数据时请检查**：`fetch` 如果提示"日线日期落在周末"，说明长桥返回的时间戳时区和预期不一样，
+需要调整 `src/prism_trader/data/longbridge_source.py` 里的 `_trade_date`。
+
+## 常用命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `fetch --pool 池名 --start 日期` | 从长桥拉日线入库，同时更新每手股数 |
+| `demo-data --start 日期` | 生成演示数据 |
+| `coverage [--issues]` | 查看数据覆盖范围和质量问题 |
+| `backtest [--fast N --slow N --start --end --as-of]` | 跑双均线示例回测 |
+| `runs [--last N]` | 查看历次回测记录 |
+
+股票池在 `config/pools.toml` 里定义，可以自己加。
+
+## 目录结构
+
+```
+config/pools.toml                      股票池定义
+src/prism_trader/
+  markets.py                           美股/港股的时区、开收盘时间、价格精度
+  pools.py                             读取股票池
+  cli.py                               命令行入口
+  data/
+    store.py                           DuckDB 行情库：只追加、版本化、as-of 查询、质量检查
+    longbridge_source.py               长桥日线拉取（分段请求、每手股数）
+    demo_source.py                     演示数据生成
+  backtest/
+    nautilus_bridge.py                 本地数据 -> Nautilus 的 Equity / TradeTick / Bar
+    runner.py                          回测运行、权益曲线、基准对比、运行记录
+    strategies/ma_cross.py             示例策略：双均线
+tests/                                 测试
+data/                                  本地行情库（不提交）
+results/                               回测输出和运行记录（不提交）
+```
+
+## 已知限制
+
+- **没有退市股票**：现在只适合固定股票池上的择时策略。做全市场选股前需要换带退市数据的数据源
+- **股票池本身有一点后见之明**：默认池选的是"2015 年前后就是大公司"的股票，尽量减轻，但不可能完全消除
+- **两个市场分开记账**：美元账户和港币账户的收益分开算，不做汇率换算
+- **滑点只用固定费率近似**：按开盘价成交，额外成本统一算在手续费率里
+- **前复权价格不是当时真实价格**：适合算收益率，不适合做"股价低于 X 元"这类绝对价格的规则
+
+## 路线图
+
+- [x] 第一阶段：数据层 + 示例回测
+- [ ] 第二阶段：假设登记和检验（先登记假设和通过标准，再跑回测），样本外检验
+- [ ] 第三阶段：接长桥模拟盘，风控和全局熔断开关
+- [ ] 第四阶段：只读 MCP 服务器，让 AI 查数据、看回测，但不能下单
+
+## 免责声明
+
+本项目只用于学习和研究，不构成任何投资建议。实盘交易风险自负。

@@ -1,0 +1,32 @@
+[project]
+name = "prism-trader"
+version = "0.1.0"
+description = "美股和港股量化研究系统（NautilusTrader 底座 + 长桥数据）"
+readme = "README.md"
+authors = [
+    { name = "Claude", email = "noreply@anthropic.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=2.0.1",
+    "longbridge>=5.7.0",
+    "nautilus-trader>=1.231.0",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+]
+
+[project.scripts]
+prism-trader = "prism_trader:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore:Timestamp.utcnow"]

@@ -1,0 +1,44 @@
+# 股票池定义。代码用长桥格式 <ticker>.<market>。
+#
+# 选股原则：按"十年前就已经是大公司"来挑，而不是"过去十年涨得最好"，
+# 否则股票池本身就带了后见之明（另一种幸存者偏差）。
+#
+# lot_sizes 只是兜底值：拉取数据时会从长桥查询真实每手股数并存入本地库，
+# 本地库里有值时以库里为准。
+
+[pools.default]
+description = "美股和港股大盘股加宽基 ETF（2015 年前后的大市值公司）"
+symbols = [
+    # 美股
+    "SPY.US",   # 标普 500 ETF
+    "QQQ.US",   # 纳斯达克 100 ETF
+    "AAPL.US",
+    "MSFT.US",
+    "JPM.US",
+    "JNJ.US",
+    "XOM.US",
+    "WMT.US",
+    # 港股
+    "2800.HK",  # 盈富基金（恒指 ETF）
+    "700.HK",   # 腾讯
+    "5.HK",     # 汇丰
+    "941.HK",   # 中国移动
+    "1299.HK",  # 友邦
+    "388.HK",   # 港交所
+]
+
+[pools.default.lot_sizes]
+"2800.HK" = 500
+"700.HK" = 100
+"5.HK" = 400
+"941.HK" = 500
+"1299.HK" = 200
+"388.HK" = 100
+
+[pools.small]
+description = "冒烟测试用的小池子"
+symbols = ["SPY.US", "AAPL.US", "2800.HK", "700.HK"]
+
+[pools.small.lot_sizes]
+"2800.HK" = 500
+"700.HK" = 100
