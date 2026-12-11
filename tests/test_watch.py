@@ -379,12 +379,14 @@ def test_watch_journal_dedup_and_forward_return_review(tmp_path: Path):
     assert append_watch_events(alerts, stocks, news, "2026-12-01 10:00:00", journal_path=jpath) == 0
     events = load_journal_events(jpath)
     assert len(events) == 2 and events[1]["sentiment"] == "利好"
+    # 跨日事件（12-02 在 12-01 扫描里写入）不应借用 12-01 的现价，应留空并在评估时取 12-02 真实收盘价 210.0
+    assert events[0]["price_at_event"] == 200.0 and events[1]["price_at_event"] is None
 
     prices = {
         "100.HK": [
             ("2026-12-01", 200.0),
-            ("2026-12-02", 210.0),  # +5% for ev0
-            ("2026-12-03", 204.0),  # +2% for ev0, -2.86% for ev1 (price_at_event=200 -> +2%)
+            ("2026-12-02", 210.0),  # +5% for ev0; base_px=210.0 for ev1
+            ("2026-12-03", 204.0),  # +2% for ev0; -2.86% for ev1
             ("2026-12-04", 220.0),  # +10% (+3d for ev0)
             ("2026-12-05", 216.0),
             ("2026-12-08", 230.0),  # +15% (+5d for ev0)
@@ -396,5 +398,6 @@ def test_watch_journal_dedup_and_forward_return_review(tmp_path: Path):
     assert rev["by_kind"]["BUY_ZONE"]["avg_3d"] == pytest.approx(0.10)
     assert rev["by_kind"]["BUY_ZONE"]["avg_5d"] == pytest.approx(0.15)
     assert rev["by_kind"]["BUY_ZONE"]["win_rate_1d"] == 1.0
+    assert rev["by_kind"]["NEW_FILING"]["avg_1d"] == pytest.approx((204.0 / 210.0) - 1.0, abs=1e-4)
     md = format_review_markdown(rev)
     assert "BUY_ZONE" in md and "+5.00%" in md and "+15.00%" in md

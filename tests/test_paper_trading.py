@@ -729,3 +729,54 @@ def test_global_tsmom_paper_rebalance_and_multi_hypothesis_isolation(tmp_path: P
     st = load_paper_status(paper_dir=paper_dir, risk_file=risk)
     assert set(st["hypothesis_accounts"]) == {"G001", "P001"}
     assert {p["symbol"] for p in st["hypothesis_accounts"]["G001"]["positions"]} == {"SPY.US", "SHV.US"}
+
+
+def test_daily_refreshes_fred_macro_incrementally_without_blocking(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, *_ = paper_env
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+
+    # 1. 正常拉取宏观序列写入 DuckDB
+    r_ok = run_daily(
+        db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+        extra_pools=(), fetcher=_fake_fetcher(db, None),
+        macro_fetcher=lambda sids, s, e: {"VIXCLS": [(date(2024, 12, 31), 17.5)]},
+        today=date(2025, 1, 1), now_utc=pd.Timestamp("2025-01-01 22:30", tz="UTC"),
+        report_dir=tmp_path / "daily",
+    )
+    assert r_ok.macro == {"series": 1, "rows_written": 1, "rows_skipped": 0}
+    assert "宏观：FRED 1 条序列" in r_ok.text()
+    assert not r_ok.has_errors
+
+    # 2. FRED 临时失败时仅记“提示”且不影响主流程成功退出
+    def broken_macro(_sids, _s, _e):
+        raise RuntimeError("FRED timeout")
+
+    r_err = run_daily(
+        db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+        extra_pools=(), fetcher=_fake_fetcher(db, None),
+        macro_fetcher=broken_macro,
+        today=date(2025, 1, 1), now_utc=pd.Timestamp("2025-01-01 22:30", tz="UTC"),
+        report_dir=tmp_path / "daily",
+    )
+    assert not r_err.has_errors
+    assert any(a.level == "提示" and a.step == "宏观数据" for a in r_err.alerts)
+
+
+def test_reconcile_handles_hk_ahead_of_us_timezone_gap(paper_env):
+    from prism_trader.ops.reconcile import reconcile
+
+    _, pools, db, ledger, paper_dir, cfg, _, _, guard, broker, _ = paper_env
+    with BarStore(db) as store:
+        # 模拟港股已出 2025-01-02 收盘而美股仍停在 2024-12-31 的跨时区窗口
+        _add_bar(store, "2800.HK", date(2025, 1, 2), 23.0)
+        execute_plan(
+            "P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
+            pools_file=pools, execute=True, now_utc=pd.Timestamp("2025-01-02 08:30", tz="UTC"),
+        )
+        rep = reconcile("P001", store=store, ledger=ledger, paper_dir=paper_dir, config=cfg, pools_file=pools)
+    assert rep.start_date == "2024-12-31"
+    assert not rep.message
+    assert set(rep.equity) == {"US", "HK"}

@@ -68,6 +68,8 @@ def append_watch_events(
         st = stock_by_sym.get(sym) or {}
         tech = st.get("technicals") or {}
         ni = news_by_id.get(news_id) or {}
+        # 仅当事件发布日与本次扫描日为同一天时，当前实时价才代表真实触发价；跨日补录的历史新闻/公告留空，复盘时按发布日收盘价作基准
+        same_day_event = (trade_date == scan_at[:10])
         rec = {
             "event_id": eid,
             "recorded_at": scan_at,
@@ -86,8 +88,8 @@ def append_watch_events(
             "category": ni.get("category", ""),
             "sentiment": ni.get("sentiment", ""),
             "tags": list(ni.get("tags") or []),
-            "price_at_event": st.get("last_price"),
-            "chg_pct_at_event": st.get("chg_pct"),
+            "price_at_event": st.get("last_price") if same_day_event else None,
+            "chg_pct_at_event": st.get("chg_pct") if same_day_event else None,
             "zone_status": st.get("zone_status", ""),
             "trend": tech.get("trend", ""),
             "rsi14": tech.get("rsi14"),
@@ -176,7 +178,8 @@ def evaluate_journal_events(
         tdate = str(ev.get("trade_date") or "")
         series = price_series_by_symbol.get(sym) or []
 
-        base_px = ev.get("price_at_event")
+        rec_date = str(ev.get("recorded_at") or "")[:10]
+        base_px = ev.get("price_at_event") if (not rec_date or rec_date == tdate) else None
         if base_px is None or float(base_px) <= 0:
             same_day = [px for d, px in series if d == tdate]
             base_px = same_day[-1] if same_day else None

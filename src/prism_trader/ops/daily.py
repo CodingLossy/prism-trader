@@ -57,6 +57,7 @@ class DailyReport:
     paper: list[dict[str, Any]] = field(default_factory=list)
     reconcile: list[dict[str, Any]] = field(default_factory=list)
     xcheck: dict[str, Any] = field(default_factory=dict)
+    macro: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
 
     @property
@@ -83,6 +84,9 @@ class DailyReport:
             x = self.xcheck
             label = source_label(x.get("source", "tencent"))
             lines.append(f"核对：{label}最近 {x['days']} 天，{x['ok']} 只一致，{x['diff']} 只有差异，{x['missing']} 只{label}无数据")
+        if self.macro:
+            m = self.macro
+            lines.append(f"宏观：FRED {m.get('series', 0)} 条序列，新写入 {m.get('rows_written', 0)} 行，未变化跳过 {m.get('rows_skipped', 0)} 行")
         for m, info in self.data_freshness.items():
             lines.append(f"  {m} 最新收盘 {info['last_date']}（{info['days_since']} 天前）")
         for p in self.paper:
@@ -230,6 +234,39 @@ def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today:
         report.add("提示", "交叉核对", f"{label}拉取失败 {len(errors)} 只，例如 {next(iter(errors.items()))}")
 
 
+def fred_macro_fetcher(series_ids: tuple[str, ...], start: date, end: date) -> dict[str, list[tuple[date, float]]]:
+    from prism_trader.data.fred_source import FredSource
+
+    src = FredSource()
+    return {sid: src.fetch_series(sid, start, end) for sid in series_ids}
+
+
+def _daily_macro(
+    report: DailyReport,
+    db_path: Path,
+    today: date,
+    macro_fetcher: Callable[[tuple[str, ...], date, date], dict[str, list[tuple[date, float]]]],
+) -> None:
+    import os
+
+    from prism_trader.data.fred_source import DEFAULT_FRED_SERIES
+    from prism_trader.watch.notify import load_env_file
+
+    if macro_fetcher is fred_macro_fetcher:
+        load_env_file()
+        if not os.environ.get("FRED_API_KEY", "").strip():
+            return
+    start = today - timedelta(days=30)
+    try:
+        fetched = macro_fetcher(DEFAULT_FRED_SERIES, start, today)
+        with BarStore(db_path) as store:
+            written, skipped = store.ingest_macro(fetched, source="fred")
+        report.macro = {"series": len(fetched), "rows_written": written, "rows_skipped": skipped}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("FRED 宏观数据每日增量刷新失败: %s", exc)
+        report.add("提示", "宏观数据", f"FRED 最近 30 天刷新未完成（不影响模拟盘）：{type(exc).__name__}: {exc}")
+
+
 def run_daily(
     *,
     db_path: Path,
@@ -243,6 +280,7 @@ def run_daily(
     fallback_fetcher: Fetcher | None = None,
     xcheck_days: int = 0,
     reference_factory: Callable[[], Any] = tencent_reference,
+    macro_fetcher: Callable[[tuple[str, ...], date, date], dict[str, list[tuple[date, float]]]] | None = fred_macro_fetcher,
     today: date | None = None,
     now_utc: pd.Timestamp | None = None,
     report_dir: Path = Path("results/daily"),
@@ -286,9 +324,13 @@ def run_daily(
                 level = "警告" if name == "longbridge" and fallback_fetcher else "错误"
                 report.add(level, "拉取数据", f"{name}: {type(exc).__name__}: {exc}{more}")
 
-    # 2b. 用腾讯核对最近的不复权价格（只做提示，核对源本身出错不算错误）
+    # 2b. 用第二数据源核对最近的不复权价格（只做提示，核对源本身出错不算错误）
     if xcheck_days > 0 and fetched_from == "longbridge" and symbols:
         _daily_xcheck(report, db_path, symbols, today, xcheck_days, reference_factory, now)
+
+    # 2c. 若配置了 FRED_API_KEY 且未跳过联网拉取，增量更新最近 30 天官方宏观序列（失败仅提示）
+    if fetcher is not None and macro_fetcher is not None:
+        _daily_macro(report, db_path, today, macro_fetcher)
 
     # 3. 数据新鲜度
     with BarStore(db_path) as store:

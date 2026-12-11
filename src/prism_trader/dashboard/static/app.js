@@ -527,17 +527,39 @@ function renderPaper(paper) {
   if (!paper) return;
   const ks = paper.kill_switch;
   const acc = paper.local_account;
+  const hypoAccts = paper.hypothesis_accounts || {};
+  const hypoIds = Object.keys(hypoAccts).sort();
   const lim = paper.limits;
   const ksLabel = !ks.active ? "正常（未触发）" : ks.mode === "close_only" ? "仅允许平仓" : "已熔断停机";
   const ksTone = !ks.active ? "tone-up" : "tone-down";
   const ksSub = ks.active ? ks.reason : "可通过 paper halt 手动熔断";
 
-  document.getElementById("paper-kpis").innerHTML = `
-    <div class="kpi-tile">
+  const kpiTiles = [
+    `<div class="kpi-tile">
       <div class="kpi-label">全局熔断开关</div>
       <div class="kpi-value ${ksTone}">${esc(ksLabel)}</div>
       <div class="kpi-sub">${esc(ksSub)}</div>
-    </div>
+    </div>`,
+  ];
+
+  if (hypoIds.length) {
+    hypoIds.forEach((hid) => {
+      const sub = hypoAccts[hid];
+      const hasHkPos = (sub.positions || []).some((p) => p.market === "HK") || (sub.pending_orders || []).some((o) => o.market === "HK");
+      const usTxt = `$${Number(sub.equity.US).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+      const subParts = [`现金 $${Number(sub.cash.US).toLocaleString("en-US", { maximumFractionDigits: 0 })}`, `回撤 ${fmtPct(sub.drawdown.US, 1)}`];
+      if (hasHkPos || sub.equity.HK !== 800000) {
+        subParts.push(`港股 HK$${Number(sub.equity.HK).toLocaleString("en-US", { maximumFractionDigits: 0 })}`);
+      }
+      kpiTiles.push(`
+      <div class="kpi-tile">
+        <div class="kpi-label">独立模拟盘 · ${esc(hid)}</div>
+        <div class="kpi-value">${usTxt}</div>
+        <div class="kpi-sub">${esc(subParts.join(" · "))}</div>
+      </div>`);
+    });
+  } else {
+    kpiTiles.push(`
     <div class="kpi-tile">
       <div class="kpi-label">模拟盘美股权益</div>
       <div class="kpi-value">$${Number(acc.equity.US).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
@@ -547,34 +569,45 @@ function renderPaper(paper) {
       <div class="kpi-label">模拟盘港股权益</div>
       <div class="kpi-value">HK$${Number(acc.equity.HK).toLocaleString("en-US", { maximumFractionDigits: 0 })}</div>
       <div class="kpi-sub">现金 HK$${Number(acc.cash.HK).toLocaleString("en-US", { maximumFractionDigits: 0 })} · 回撤 ${fmtPct(acc.drawdown.HK, 1)}</div>
-    </div>
+    </div>`);
+  }
+
+  kpiTiles.push(`
     <div class="kpi-tile">
       <div class="kpi-label">回撤自动熔断线</div>
       <div class="kpi-value">${fmtPct(lim.max_drawdown_halt, 0)}</div>
       <div class="kpi-sub">触发后切换为 ${esc(lim.auto_halt_mode)}</div>
-    </div>`;
+    </div>`);
+  document.getElementById("paper-kpis").innerHTML = kpiTiles.join("");
 
   const posTbody = document.getElementById("paper-positions-tbody");
-  const pending = acc.pending_orders || [];
-  const posRows = acc.positions.map(
-    (p) => `<tr>
-            <td class="col-left">${esc(p.symbol)}</td>
+  const sources = hypoIds.length
+    ? hypoIds.map((hid) => ({ tag: hid, data: hypoAccts[hid] }))
+    : [{ tag: "", data: acc }];
+  const posRows = [];
+  const pendingRows = [];
+  sources.forEach(({ tag, data }) => {
+    const tagBadge = tag ? `<span class="market-tag">${esc(tag)}</span> ` : "";
+    (data.positions || []).forEach((p) => {
+      posRows.push(`<tr>
+            <td class="col-left">${tagBadge}${esc(p.symbol)}</td>
             <td class="col-num">${p.quantity}</td>
             <td class="col-num">${fmtPrice(p.avg_cost, p.currency)}</td>
             <td class="col-num">${fmtPrice(p.market_value, p.currency)}</td>
-          </tr>`
-  );
-  const pendingRows = pending.map(
-    (o) => `<tr>
-            <td class="col-left">${esc(o.symbol)} <span class="market-tag">待开盘${o.side === "BUY" ? "买入" : "卖出"}</span></td>
+          </tr>`);
+    });
+    (data.pending_orders || []).forEach((o) => {
+      pendingRows.push(`<tr>
+            <td class="col-left">${tagBadge}${esc(o.symbol)} <span class="market-tag">待开盘${o.side === "BUY" ? "买入" : "卖出"}</span></td>
             <td class="col-num">${o.quantity}</td>
             <td class="col-num" title="信号日收盘价，实际按下一交易日开盘价成交">参考 ${fmtPrice(o.ref_price, o.currency)}</td>
             <td class="col-num">信号日 ${esc(o.trade_date)}</td>
-          </tr>`
-  );
+          </tr>`);
+    });
+  });
   posTbody.innerHTML = posRows.length || pendingRows.length
     ? posRows.concat(pendingRows).join("")
-    : `<tr><td colspan="4">${emptyState("当前空仓。运行 prism-trader paper plan --hypo H002 预演调仓。")}</td></tr>`;
+    : `<tr><td colspan="4">${emptyState("当前空仓。运行 prism-trader daily 或 paper run --hypo H010 启动前瞻模拟。")}</td></tr>`;
 
   document.getElementById("paper-limits-list").innerHTML = [
     ["仅允许通过检验的假设", lim.require_passed_hypothesis ? "开启" : "关闭"],
@@ -591,12 +624,15 @@ function renderPaper(paper) {
   document.getElementById("paper-audit-badge").textContent = `最近 ${audits.length} 条`;
   const evtLabel = {
     dry_run: "预演",
+    paper_run: "例行执行",
     order_submitted: "已提交",
     order_filled: "开盘成交",
     order_cancelled: "未成交",
     order_rejected: "风控拒绝",
     kill_switch_trip: "触发熔断",
     kill_switch_resume: "解除熔断",
+    watch_manual_preview: "短线预演",
+    watch_manual_order: "短线确认单",
   };
   document.getElementById("paper-audit-list").innerHTML = audits.length
     ? audits
@@ -605,6 +641,8 @@ function renderPaper(paper) {
           const summary =
             a.event === "dry_run"
               ? `${a.hypothesis_id} (${a.broker}) 计划 ${a.proposed} 笔 · 通过 ${a.approved} / 拒绝 ${a.rejected}`
+              : a.event === "paper_run"
+              ? `${a.hypothesis_id} (${a.broker}) 信号日 ${a.signal_date || "—"} · 结算 ${a.settled || 0} 笔 / 计划 ${a.proposed || 0} 笔`
               : a.event === "order_submitted"
               ? `${a.side} ${a.symbol} ${a.quantity} 股，参考价 ${a.ref_price}，${a.status === "PENDING_NEXT_OPEN" ? "等待下一交易日开盘成交" : a.status} (${a.order_id})`
               : a.event === "order_filled"
@@ -615,6 +653,8 @@ function renderPaper(paper) {
               ? `${a.side} ${a.symbol} ${a.quantity} 股 — ${(a.reasons || []).join("；")}`
               : a.event === "kill_switch_trip"
               ? `模式 ${a.mode} — ${a.reason}`
+              : a.event === "watch_manual_preview" || a.event === "watch_manual_order"
+              ? `${a.side} ${a.symbol} ${a.quantity} 股 @ ${a.ref_price} (${a.broker})`
               : `已解除熔断（原模式 ${a.prev_mode || "normal"}）`;
           return `<div class="issue-row ${isBad ? "is-rejected" : ""}">
             <span class="stock-code">${esc(evtLabel[a.event] || a.event)}</span>

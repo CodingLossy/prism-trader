@@ -500,11 +500,11 @@ def execute_plan(
         return plan
 
     plan.executed = True
-    # 记录每次正式运行看到的最新收盘日，对账时用第一次运行的日期作为回测起点
+    # 记录每次正式运行看到的跨市场共同最新收盘日（取各标的最新日期的最小值，避免港股已收盘而美股未开盘导致对账缺日）
     signal_dates = sorted({s["last_date"] for s in plan.signals})
     risk_guard.audit.append(
         "paper_run", hypothesis_id=hypothesis_id, broker=broker.mode_label,
-        signal_date=signal_dates[-1] if signal_dates else None,
+        signal_date=signal_dates[0] if signal_dates else None,
         settled=len(fills), proposed=len(plan.orders),
     )
     for item in plan.orders:

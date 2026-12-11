@@ -518,6 +518,10 @@ def load_dashboard_snapshot(
         macro = _macro_overview(store)
 
     latest_prices = {q["symbol"]: q["last_close"] for q in quotes if q["last_close"] is not None}
+    for group in signals:
+        for item in group.get("items") or []:
+            if item.get("last_close") is not None:
+                latest_prices.setdefault(item["symbol"], item["last_close"])
     paper = load_paper_status(paper_dir=resolved_paper_dir, risk_file=risk_file, latest_prices=latest_prices)
 
     return {
