@@ -1,6 +1,8 @@
 /* Polaris Market Desk 前端渲染与交互逻辑（只读看板） */
 
 let dashboardData = null;
+let watchData = null;
+let currentWatchNewsFilter = "ALL";
 let currentMarketFilter = "ALL";
 let watchSort = { key: null, dir: -1 };
 
@@ -731,6 +733,7 @@ function setupInteractions() {
     refreshLabel.textContent = "读取中...";
     try {
       renderAll(await fetchDashboard(true));
+      await refreshWatchPanel();
       refreshLabel.textContent = "已更新";
     } catch (err) {
       console.error(err);
@@ -779,6 +782,221 @@ function setupInteractions() {
 
   // 7. 权益曲线悬浮查看
   setupChartHover();
+
+  // 8. 短线盯盘手动刷新
+  const watchRefreshBtn = document.getElementById("refresh-watch-btn");
+  if (watchRefreshBtn) {
+    watchRefreshBtn.addEventListener("click", async () => {
+      watchRefreshBtn.disabled = true;
+      watchRefreshBtn.textContent = "读取中...";
+      try {
+        await refreshWatchPanel();
+      } finally {
+        watchRefreshBtn.textContent = "刷新盯盘状态";
+        watchRefreshBtn.disabled = false;
+      }
+    });
+  }
+}
+
+/* ------------------------------------------------------------ 短线盯盘与实时新闻 */
+
+async function fetchWatch() {
+  const res = await fetch("/api/watch", { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function fmtInflow(v, currency) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+  const num = Number(v);
+  const abs = Math.abs(num);
+  const sign = num > 0 ? "+" : "";
+  const unit = currency === "HKD" ? "HK$" : "$";
+  if (abs >= 1e8) return `${sign}${unit}${(num / 1e8).toFixed(2)}亿`;
+  if (abs >= 1e4) return `${sign}${unit}${(num / 1e4).toFixed(0)}万`;
+  return `${sign}${unit}${num.toFixed(0)}`;
+}
+
+function watchStatusBadge(status) {
+  if (status === "触发止损") return `<span class="w-badge is-danger">${esc(status)}</span>`;
+  if (status === "落入低吸区间" || status === "突破关注位" || status === "到达止盈") {
+    return `<span class="w-badge is-good">${esc(status)}</span>`;
+  }
+  return `<span class="w-badge is-neutral">${esc(status || "观察区间")}</span>`;
+}
+
+function renderPriceGauge(stock) {
+  const p = stock.plan || {};
+  const px = stock.last_price;
+  const pts = [p.stop_loss, p.buy_zone?.[0], p.buy_zone?.[1], p.breakout, p.take_profit, px].filter(
+    (x) => x !== null && x !== undefined && Number.isFinite(Number(x))
+  );
+  if (pts.length < 2) return "";
+  const lo = Math.min(...pts) * 0.98;
+  const hi = Math.max(...pts) * 1.02;
+  const pos = (v) => `${Math.max(0, Math.min(100, ((v - lo) / (hi - lo || 1)) * 100)).toFixed(1)}%`;
+
+  const buyBand =
+    p.buy_zone && p.buy_zone.length === 2
+      ? `<div class="gauge-buyzone" style="left:${pos(p.buy_zone[0])};width:${Math.max(2, ((p.buy_zone[1] - p.buy_zone[0]) / (hi - lo || 1)) * 100).toFixed(1)}%" title="低吸区间 ${p.buy_zone[0]} - ${p.buy_zone[1]}"></div>`
+      : "";
+  const pin = (val, cls, label) =>
+    val ? `<span class="gauge-pin ${cls}" style="left:${pos(val)}" title="${label} ${val}"></span>` : "";
+
+  return `
+    <div class="watch-gauge-wrap">
+      <div class="watch-gauge-track">
+        ${buyBand}
+        ${pin(p.stop_loss, "pin-stop", "止损")}
+        ${pin(p.breakout, "pin-break", "突破")}
+        ${pin(p.take_profit, "pin-tp", "止盈")}
+        ${pin(px, "pin-now", "当前价")}
+      </div>
+      <div class="watch-plan-levels">
+        <span>止损 <b>${p.stop_loss ?? "—"}</b></span>
+        <span>低吸 <b>${p.buy_zone ? `${p.buy_zone[0]}~${p.buy_zone[1]}` : "—"}</b></span>
+        <span>突破 <b>${p.breakout ?? "—"}</b></span>
+        <span>止盈 <b>${p.take_profit ?? "—"}</b></span>
+      </div>
+    </div>`;
+}
+
+function renderWatchNewsList(w) {
+  const listEl = document.getElementById("watch-news-list");
+  const filterEl = document.getElementById("watch-news-filters");
+  if (!listEl || !filterEl) return;
+
+  const syms = ["ALL", ...(w.stocks || []).map((s) => s.symbol)];
+  filterEl.innerHTML = syms
+    .map((s) => {
+      const label = s === "ALL" ? "全部" : s;
+      const active = currentWatchNewsFilter === s ? "active" : "";
+      return `<button type="button" class="watch-filter-btn ${active}" data-sym="${esc(s)}">${esc(label)}</button>`;
+    })
+    .join("");
+  filterEl.querySelectorAll(".watch-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      currentWatchNewsFilter = btn.dataset.sym || "ALL";
+      renderWatchNewsList(w);
+    });
+  });
+
+  const news = (w.news || []).filter(
+    (n) => currentWatchNewsFilter === "ALL" || n.symbol === currentWatchNewsFilter
+  );
+  if (!news.length) {
+    listEl.innerHTML = emptyState("暂无新闻记录。运行 `uv run prism-trader watch --once` 即可拉取实时新闻与港交所公告。");
+    return;
+  }
+
+  listEl.innerHTML = news
+    .slice(0, 24)
+    .map((n) => {
+      const sentCls = n.sentiment === "利好" ? "is-good" : n.sentiment === "利空" ? "is-danger" : "is-neutral";
+      const catCls = n.category === "官方公告" ? "is-filing" : n.category === "7x24快讯" ? "is-flash" : "is-neutral";
+      const tags = (n.tags || [])
+        .map((t) => `<span class="news-tag">#${esc(t)}</span>`)
+        .join("");
+      const titleHtml = n.url
+        ? `<a class="news-headline" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`
+        : `<span class="news-headline">${esc(n.title)}</span>`;
+      return `
+        <article class="watch-news-item">
+          <div class="news-meta-row">
+            <span class="news-sym">${esc(n.symbol)}</span>
+            <span class="w-badge ${catCls}">${esc(n.category)}</span>
+            <span class="w-badge ${sentCls}">${esc(n.sentiment)}</span>
+            <span class="news-source">${esc(n.source)}</span>
+            <span class="news-time">${esc(n.published_at)}</span>
+          </div>
+          ${titleHtml}
+          ${n.summary ? `<div class="news-summary">${esc(n.summary)}</div>` : ""}
+          ${tags ? `<div class="news-tags-row">${tags}</div>` : ""}
+        </article>`;
+    })
+    .join("");
+}
+
+function renderLiveWatch(w) {
+  watchData = w;
+  const metaEl = document.getElementById("watch-scan-meta");
+  const alertsEl = document.getElementById("watch-alerts-box");
+  const gridEl = document.getElementById("watch-cards-grid");
+  if (!metaEl || !gridEl) return;
+
+  if (!w || (!w.stocks?.length && !w.scan_at)) {
+    metaEl.textContent = "尚未配置 config/watch.toml";
+    gridEl.innerHTML = emptyState("请在 config/watch.toml 配置关注标的并运行 `uv run prism-trader watch --once`。");
+    return;
+  }
+
+  metaEl.textContent = w.scan_at
+    ? `最近扫描 ${w.scan_at} · 分钟周期 ${w.bar_period || "Min_15"} · 监控 ${(w.stocks || []).length} 只`
+    : `已加载 ${(w.stocks || []).length} 只计划标的（尚未执行首次扫描，请运行 uv run prism-trader watch --once）`;
+
+  const alerts = w.active_alerts || [];
+  if (alerts.length) {
+    alertsEl.hidden = false;
+    alertsEl.innerHTML =
+      `<div class="watch-alerts-title">当前活跃提醒（${alerts.length}）</div>` +
+      alerts
+        .slice(0, 8)
+        .map((a) => {
+          const cls = a.level === "紧急" ? "is-danger" : a.level === "机会" ? "is-good" : "is-warn";
+          const link = a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">原文 ↗</a>` : "";
+          return `<div class="watch-alert-row"><span class="w-badge ${cls}">${esc(a.level)}</span> <b>${esc(a.symbol)}</b> ${esc(a.message)}${link}</div>`;
+        })
+        .join("");
+  } else {
+    alertsEl.hidden = true;
+    alertsEl.innerHTML = "";
+  }
+
+  gridEl.innerHTML = (w.stocks || [])
+    .map((s) => {
+      const chgVal = s.chg_pct !== null && s.chg_pct !== undefined ? Number(s.chg_pct) / 100 : null;
+      const tech = s.technicals || {};
+      const spark = buildSparkline(tech.sparkline || []);
+      const flowClass = toneClass(s.net_inflow);
+      return `
+        <div class="watch-card">
+          <div class="watch-card-top">
+            <div>
+              <div class="watch-sym-line">
+                <span class="watch-code">${esc(s.symbol)}</span>
+                <span class="watch-name">${esc(s.name)}</span>
+              </div>
+              <div class="watch-sub-line">每手 ${s.lot_size} 股 · 上限 ${Number(s.plan?.max_notional || 0).toLocaleString()} ${esc(s.currency)}</div>
+            </div>
+            ${watchStatusBadge(s.zone_status)}
+          </div>
+          <div class="watch-price-row">
+            <span class="watch-price">${fmtPrice(s.last_price, s.currency)}</span>
+            <span class="watch-chg ${toneClass(chgVal)}">${chgVal !== null ? fmtPct(chgVal) : "—"}</span>
+            <div class="watch-spark">${spark}</div>
+          </div>
+          <div class="watch-metrics-grid">
+            <div><span>${esc(tech.bar_period || "15m")}趋势</span><b>${esc(tech.trend || "—")}</b></div>
+            <div><span>RSI14</span><b>${tech.rsi14 ?? "—"}</b></div>
+            <div><span>量比</span><b>${tech.vol_ratio ? `${tech.vol_ratio}x` : "—"}</b></div>
+            <div><span>盘中净流入</span><b class="${flowClass}">${fmtInflow(s.net_inflow, s.currency)}</b></div>
+          </div>
+          ${renderPriceGauge(s)}
+          ${s.thesis ? `<div class="watch-thesis">${esc(s.thesis)}</div>` : ""}
+        </div>`;
+    })
+    .join("");
+
+  renderWatchNewsList(w);
+}
+
+async function refreshWatchPanel() {
+  try {
+    renderLiveWatch(await fetchWatch());
+  } catch (err) {
+    console.warn("读取 /api/watch 失败:", err);
+  }
 }
 
 async function init() {
@@ -788,6 +1006,8 @@ async function init() {
   } catch (err) {
     document.getElementById("market-oneliner").textContent = `读取本地数据失败：${err.message}`;
   }
+  await refreshWatchPanel();
+  setInterval(refreshWatchPanel, 30000);
 }
 
 document.addEventListener("DOMContentLoaded", init);

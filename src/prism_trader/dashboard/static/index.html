@@ -43,7 +43,8 @@
       <nav class="side-nav glass-card" aria-label="看板板块导航">
         <div class="side-nav-label">Sections</div>
         <ul class="nav-list" id="section-nav">
-          <li><a href="#sec-overview" class="nav-link active" data-target="sec-overview">概览</a></li>
+          <li><a href="#sec-live-watch" class="nav-link active" data-target="sec-live-watch">短线盯盘</a></li>
+          <li><a href="#sec-overview" class="nav-link" data-target="sec-overview">概览</a></li>
           <li><a href="#sec-signals" class="nav-link" data-target="sec-signals">今日信号</a></li>
           <li><a href="#sec-performance" class="nav-link" data-target="sec-performance">检验表现</a></li>
           <li><a href="#sec-ledger" class="nav-link" data-target="sec-ledger">假设台账</a></li>
@@ -55,6 +56,36 @@
       </nav>
 
       <main class="main-column">
+        <!-- 0. 个股短线盯盘与实时新闻 -->
+        <section class="panel glass-card" id="sec-live-watch" data-collapsible>
+          <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-live-watch">
+            <div class="panel-title-group">
+              <h2 class="section-heading">Live Watch</h2>
+              <span class="section-sub">个股短线计划 · 实时行情与分钟线 · 多源新闻与港交所公告</span>
+            </div>
+            <span class="chevron-wrap" aria-hidden="true"><svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg></span>
+          </button>
+          <div class="panel-body" id="body-live-watch">
+            <div class="watch-toolbar">
+              <span class="watch-scan-meta" id="watch-scan-meta">等待读取短线盯盘状态...</span>
+              <button type="button" class="ghost-btn ghost-btn-sm" id="refresh-watch-btn">刷新盯盘状态</button>
+            </div>
+            <div class="watch-alerts-box" id="watch-alerts-box" hidden></div>
+            <div class="watch-cards-grid" id="watch-cards-grid"></div>
+            <div class="watch-news-block">
+              <div class="watch-news-header">
+                <span class="watch-news-title">实时新闻与港交所公告</span>
+                <div class="watch-news-filters" id="watch-news-filters"></div>
+              </div>
+              <div class="watch-news-list" id="watch-news-list"></div>
+            </div>
+            <div class="meta-footnote">
+              <span>刷新方式：命令行运行 <code>uv run prism-trader watch --loop --interval 60 --notify</code> 持续写入，看板每 30 秒自动同步</span>
+              <span>人工确认下单：<code>uv run prism-trader watch-order --symbol 100.HK --side BUY</code></span>
+            </div>
+          </div>
+        </section>
+
         <!-- 1. 概览 -->
         <section class="panel glass-card" id="sec-overview" data-collapsible>
           <button type="button" class="panel-header" aria-expanded="true" aria-controls="body-overview">

@@ -1237,3 +1237,341 @@ body {
   display: block;
   margin: 6px 0 10px;
 }
+
+
+/* ------------------------------------------------------------ 短线盯盘与实时新闻 */
+
+.watch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.watch-scan-meta {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.ghost-btn-sm {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.watch-alerts-box {
+  background: rgba(252, 165, 165, 0.08);
+  border: 1px solid rgba(252, 165, 165, 0.24);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.watch-alerts-title {
+  font-size: 12px;
+  color: var(--wheat);
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.watch-alert-row {
+  font-size: 13px;
+  color: var(--text-1);
+  padding: 4px 0;
+  line-height: 1.5;
+}
+
+.watch-alert-row a {
+  color: var(--sky);
+  text-decoration: none;
+}
+
+.watch-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.watch-card {
+  background: var(--glass-sub-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-md);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.watch-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.watch-sym-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.watch-code {
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--text-1);
+}
+
+.watch-name {
+  font-size: 13px;
+  color: var(--sky);
+}
+
+.watch-sub-line {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.watch-price-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.watch-price {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-1);
+}
+
+.watch-chg {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-spark {
+  margin-left: auto;
+  width: 96px;
+  height: 26px;
+}
+
+.watch-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(8, 13, 22, 0.36);
+  border-radius: var(--r-sm);
+}
+
+.watch-metrics-grid span {
+  display: block;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.watch-metrics-grid b {
+  font-size: 12px;
+  color: var(--text-1);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-gauge-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.watch-gauge-track {
+  position: relative;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.gauge-buyzone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--r-pill);
+  background: rgba(167, 243, 208, 0.28);
+}
+
+.gauge-pin {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.gauge-pin.pin-stop { background: var(--down); }
+.gauge-pin.pin-break { background: var(--wheat); }
+.gauge-pin.pin-tp { background: var(--up); }
+.gauge-pin.pin-now {
+  width: 11px;
+  height: 11px;
+  background: var(--sky);
+  box-shadow: 0 0 0 3px rgba(186, 230, 253, 0.28);
+}
+
+.watch-plan-levels {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-plan-levels b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.watch-thesis {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+  border-top: 1px solid var(--row-divider);
+  padding-top: 8px;
+}
+
+.w-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.w-badge.is-good { color: var(--up); background: var(--up-bg); border: 1px solid var(--up-border); }
+.w-badge.is-danger { color: var(--down); background: var(--down-bg); border: 1px solid var(--down-border); }
+.w-badge.is-warn { color: var(--wheat); background: var(--wheat-bg); border: 1px solid rgba(253, 230, 138, 0.3); }
+.w-badge.is-filing { color: var(--lavender); background: var(--lavender-bg); border: 1px solid rgba(221, 214, 254, 0.3); }
+.w-badge.is-flash { color: var(--sky); background: var(--sky-bg); border: 1px solid var(--sky-border); }
+.w-badge.is-neutral { color: var(--text-2); background: rgba(255, 255, 255, 0.06); border: 1px solid var(--glass-border); }
+
+.watch-news-block {
+  background: var(--glass-sub-bg);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-md);
+  padding: 14px 16px;
+}
+
+.watch-news-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.watch-news-title {
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.watch-news-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.watch-filter-btn {
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.watch-filter-btn.active {
+  background: var(--sky-bg);
+  border-color: var(--sky-border);
+  color: var(--sky);
+}
+
+.watch-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.watch-news-item {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--row-divider);
+}
+
+.watch-news-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.news-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+
+.news-sym {
+  font-weight: 700;
+  color: var(--sky);
+}
+
+.news-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.news-headline {
+  display: block;
+  color: var(--text-1);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+  line-height: 1.45;
+}
+
+a.news-headline:hover {
+  color: var(--sky);
+  text-decoration: underline;
+}
+
+.news-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.news-tags-row {
+  margin-top: 5px;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.news-tag {
+  font-size: 11px;
+  color: var(--text-3);
+}

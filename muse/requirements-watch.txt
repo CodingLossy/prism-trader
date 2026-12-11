@@ -1,0 +1,5 @@
+# Muse 个人空间（Secure VM）运行 prism-trader 短线盯盘模块的最小依赖清单。
+# 盯盘与多源新闻模块仅使用 Python 3.12+ 标准库和长桥行情 SDK，
+# 不需要安装 nautilus-trader、duckdb、pandas、numpy 或 pyarrow。
+# 若仅以 --news-only 模式运行新闻聚合，甚至无需安装本清单中的任何包。
+longbridge>=5.7.0

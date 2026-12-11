@@ -17,17 +17,32 @@ from urllib.parse import parse_qs, urlparse
 
 from prism_trader.dashboard.analytics import load_dashboard_snapshot
 from prism_trader.pools import DEFAULT_POOLS_FILE
+from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE
+from prism_trader.watch.monitor import load_watch_snapshot
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 class DashboardState:
-    def __init__(self, db_path: Path, pools_file: Path, pool_name: str) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        pools_file: Path,
+        pool_name: str,
+        *,
+        watch_config: Path = DEFAULT_WATCH_FILE,
+        watch_state: Path = DEFAULT_WATCH_STATE,
+    ) -> None:
         self.db_path = db_path
         self.pools_file = pools_file
         self.pool_name = pool_name
+        self.watch_config = watch_config
+        self.watch_state = watch_state
         self._snapshot: dict[str, Any] | None = None
         self._lock = threading.Lock()
+
+    def watch_snapshot(self) -> dict[str, Any]:
+        return load_watch_snapshot(config_path=self.watch_config, state_path=self.watch_state)
 
     def snapshot(self, *, refresh: bool = False) -> dict[str, Any]:
         with self._lock:  # 多个请求同时刷新时只算一次
@@ -86,6 +101,13 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
                 refresh = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
                 try:
                     self._send_json(state.snapshot(refresh=refresh))
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+
+            if parsed.path == "/api/watch":
+                try:
+                    self._send_json(state.watch_snapshot())
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return

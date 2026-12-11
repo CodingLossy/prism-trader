@@ -547,6 +547,145 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_watch_snapshot(snap: dict) -> None:
+    print(f"=== 短线盯盘扫描 {snap['scan_at']}（分钟周期 {snap['bar_period']}）===")
+    for s in snap.get("stocks", []):
+        px = s.get("last_price")
+        chg = s.get("chg_pct")
+        px_txt = f"{px:.2f} {s['currency']}" if px is not None else "无行情"
+        chg_txt = f"{chg:+.2f}%" if chg is not None else "--"
+        tech = s.get("technicals") or {}
+        rsi = f"RSI {tech['rsi14']}" if tech.get("rsi14") is not None else "RSI --"
+        vr = f"量比 {tech['vol_ratio']}x" if tech.get("vol_ratio") is not None else ""
+        flow = s.get("net_inflow")
+        flow_txt = f"净流入 {flow / 1e4:+,.0f}万" if flow is not None else "净流入 --"
+        print(
+            f"  {s['symbol']:<8} {s['name']:<10} {px_txt:<14} {chg_txt:<8} "
+            f"[{s['zone_status']}]  {tech.get('trend', '--')}  {rsi}  {vr}  {flow_txt}"
+        )
+        for a in s.get("alerts") or []:
+            print(f"    ! [{a['level']}] {a['message']}")
+    new_alerts = snap.get("new_alerts") or []
+    if new_alerts:
+        print(f"\n本轮新触发提醒 {len(new_alerts)} 条：")
+        for a in new_alerts[:12]:
+            print(f"  - [{a['level']}] {a['symbol']} {a['message']}")
+    else:
+        print("\n本轮无新增触价或突发新闻提醒。")
+    news = snap.get("news") or []
+    if news:
+        print(f"\n最新新闻与公告（展示前 8 条，共 {len(news)} 条）：")
+        for n in news[:8]:
+            tags = (" ".join(f"#{t}" for t in n.get("tags") or []))
+            print(f"  [{n['published_at']}] {n['symbol']} ({n['sentiment']}|{n['source']}) {n['title']} {tags}")
+    for nr in snap.get("notify_results") or []:
+        mark = "✓" if nr["ok"] else "✗"
+        print(f"  微信推送 [{nr['channel']}] {mark} {nr['detail']}")
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    import time as _time
+    from datetime import datetime as _dt
+
+    from prism_trader.watch.monitor import SHANGHAI, format_brief_markdown, scan_once
+    from prism_trader.watch.notify import configured_channels, send_wechat
+
+    if args.test_notify:
+        channels = configured_channels()
+        if not channels:
+            print("未检测到微信推送配置。请在 .env 中任选配置 PRISM_WECOM_WEBHOOK / PRISM_SERVERCHAN_KEY / PRISM_PUSHPLUS_TOKEN。")
+            return 1
+        res = send_wechat(
+            "prism-trader 微信推送测试",
+            "收到这条消息说明短线盯盘与新闻推送通道已打通。\n\n测试时间："
+            + _dt.now(SHANGHAI).strftime("%Y-%m-%d %H:%M:%S 北京时间"),
+        )
+        ok_all = True
+        for r in res:
+            mark = "✓" if r.ok else "✗"
+            print(f"[{r.channel}] {mark} {r.detail}")
+            ok_all = ok_all and r.ok
+        return 0 if ok_all else 1
+
+    if args.notify and not configured_channels():
+        print("提示：已开启 --notify，但 .env 尚未配置微信推送密钥（PRISM_WECOM_WEBHOOK / PRISM_SERVERCHAN_KEY / PRISM_PUSHPLUS_TOKEN），本次仅写看板不推送。")
+
+    def _render(snap: dict) -> None:
+        if args.json:
+            pub = {k: v for k, v in snap.items() if k not in ("seen_news_ids", "last_alert_sent")}
+            print(json.dumps(pub, ensure_ascii=False, indent=2))
+        elif args.brief:
+            print(format_brief_markdown(snap))
+        else:
+            _print_watch_snapshot(snap)
+
+    if not args.loop:
+        snap = scan_once(
+            config_path=args.config,
+            state_path=args.state,
+            notify=args.notify,
+            skip_quotes=args.news_only,
+        )
+        _render(snap)
+        if not args.json and not args.brief:
+            print(f"\n状态已写入 {args.state}，打开 `uv run prism-trader dashboard` 即可在网页查看。")
+        return 0
+
+    print(f"启动短线盘中循环盯盘（间隔 {args.interval} 秒，微信推送={'开' if args.notify else '关'}），按 Ctrl+C 停止 ...")
+    try:
+        while True:
+            try:
+                snap = scan_once(
+                    config_path=args.config,
+                    state_path=args.state,
+                    notify=args.notify,
+                    skip_quotes=args.news_only,
+                )
+                _render(snap)
+                print()
+            except Exception as exc:  # noqa: BLE001
+                print(f"本轮扫描出错：{type(exc).__name__}: {exc}")
+            _time.sleep(max(10, int(args.interval)))
+    except KeyboardInterrupt:
+        print("\n盯盘循环已停止。")
+    return 0
+
+
+def cmd_watch_order(args: argparse.Namespace) -> int:
+    from prism_trader.watch.monitor import plan_manual_order
+
+    res = plan_manual_order(
+        args.symbol,
+        args.side,
+        notional=args.notional,
+        quantity=args.qty,
+        broker_name=args.broker,
+        execute=args.execute,
+        config_path=args.config,
+        state_path=args.state,
+        risk_file=args.risk_file,
+        paper_dir=args.paper_dir,
+    )
+    mode = "正式提交" if res["executed"] else "预演（未下单）"
+    print(
+        f"[{mode}] {res['side']} {res['symbol']} {res['name']}  "
+        f"{res['quantity']} 股（每手 {res['lot_size']}）@ 参考价 {res['ref_price']:.2f} "
+        f"≈ {res['notional']:,.2f} {res['currency']} | 通道: {res['broker']}"
+    )
+    if res["approved"]:
+        print("风控检查: ✓ 通过")
+        if res["executed"] and res["receipt"]:
+            print(f"已提交订单: {res['receipt']['order_id']}（状态 {res['receipt']['status']}）")
+        else:
+            print("确认无误后，追加 `--execute` 参数即可提交模拟盘订单。")
+    else:
+        print("风控检查: ✗ 拒绝")
+        for r in res["reasons"]:
+            print(f"  - {r}")
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="prism-trader", description="美股和港股量化研究系统")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="本地行情库路径")
@@ -672,6 +811,32 @@ def build_parser() -> argparse.ArgumentParser:
     q.set_defaults(func=cmd_paper_check_longbridge)
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
     p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser("watch", help="个股短线计划监控、实时新闻与港交所公告聚合、微信提醒推送")
+    p.add_argument("--config", type=Path, default=Path("config/watch.toml"), help="短线盯盘配置文件")
+    p.add_argument("--state", type=Path, default=Path("data/watch_state.json"), help="盯盘状态与看板数据文件")
+    p.add_argument("--once", action="store_true", help="扫描一次即退出（默认）")
+    p.add_argument("--loop", action="store_true", help="按间隔循环盯盘（盘中使用）")
+    p.add_argument("--interval", type=int, default=60, help="循环盯盘间隔秒数（默认 60）")
+    p.add_argument("--news-only", action="store_true", help="仅抓取多源新闻，不调用长桥行情")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p.add_argument("--brief", action="store_true", help="输出精简 Markdown 简报")
+    p.add_argument("--notify", action="store_true", help="触发新提醒或突发新闻时推送到微信")
+    p.add_argument("--test-notify", action="store_true", help="立即发一条测试消息验证微信推送是否配置成功")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("watch-order", help="针对短线盯盘标的生成人工确认订单（默认仅预演，加 --execute 提交模拟盘）")
+    p.add_argument("--symbol", required=True, help="股票代码，例如 100.HK")
+    p.add_argument("--side", choices=["BUY", "SELL", "buy", "sell"], required=True, help="买卖方向")
+    p.add_argument("--notional", type=float, help="计划买入金额（不填按 watch.toml 的 max_notional）")
+    p.add_argument("--qty", type=int, help="直接指定股数（自动按整手向下取整）")
+    p.add_argument("--broker", choices=["local", "longbridge"], default="local", help="模拟盘通道（默认 local）")
+    p.add_argument("--execute", action="store_true", help="人工确认后实际提交模拟盘订单")
+    p.add_argument("--config", type=Path, default=Path("config/watch.toml"))
+    p.add_argument("--state", type=Path, default=Path("data/watch_state.json"))
+    p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))
+    p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
+    p.set_defaults(func=cmd_watch_order)
 
     p = sub.add_parser("daily", help="每日例行：拉数据、结算并生成模拟盘订单、对账、写日报")
     p.add_argument("--pool", action="append", default=["default"],
