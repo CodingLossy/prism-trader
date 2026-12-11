@@ -11,6 +11,7 @@ from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from prism_trader.backtest.strategies.all_weather_momentum import AllWeatherMomentum, AllWeatherMomentumConfig
 from prism_trader.backtest.strategies.etf_vol_defense import EtfVolDefense, EtfVolDefenseConfig
 from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
 from prism_trader.backtest.strategies.momentum_rotation import MomentumRotation, MomentumRotationConfig
@@ -113,6 +114,26 @@ def _build_etf_vol_defense(
     ))
 
 
+def _build_all_weather_momentum(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return AllWeatherMomentum(AllWeatherMomentumConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        defensive_symbol=str(params["defensive_symbol"]),
+        lookback_days=int(params["lookback_days"]),
+        vol_window=int(params["vol_window"]),
+        target_vol=float(params["target_vol"]),
+        max_asset_weight=float(params["max_asset_weight"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
 STRATEGIES: dict[str, StrategySpec] = {
     "ma_cross": StrategySpec(
         name="ma_cross",
@@ -178,6 +199,24 @@ STRATEGIES: dict[str, StrategySpec] = {
             + f" / 防守 {p['defensive_symbol']}"
         ),
         build=_build_etf_vol_defense,
+        scope="market",
+    ),
+    "all_weather_momentum": StrategySpec(
+        name="all_weather_momentum",
+        defaults={
+            "defensive_symbol": "SHV.US",
+            "lookback_days": 189,
+            "vol_window": 60,
+            "target_vol": 0.10,
+            "max_asset_weight": 0.50,
+            "rebalance_band": 0.05,
+        },
+        warmup_bars=lambda p: max(int(p["lookback_days"]), int(p["vol_window"])) + 10,
+        describe=lambda p: (
+            f"跨资产全天候动量 {p['lookback_days']}日超额动量 目标波动 {float(p['target_vol']):.0%}"
+            f" / 防守 {p['defensive_symbol']}"
+        ),
+        build=_build_all_weather_momentum,
         scope="market",
     ),
 }

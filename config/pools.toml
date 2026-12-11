@@ -125,3 +125,7 @@ symbols = [
 [pools.us_etf_defense]
 description = "美股宽基 ETF + 短期美债防守组合（SPY / QQQ + SHV）"
 symbols = ["SPY.US", "QQQ.US", "SHV.US"]
+
+[pools.us_all_weather]
+description = "美股跨资产全天候组合：股票（SPY/QQQ）+ 黄金（GLD）+ 中期美债（IEF）+ 短期美债防守（SHV）"
+symbols = ["SPY.US", "QQQ.US", "GLD.US", "IEF.US", "SHV.US"]

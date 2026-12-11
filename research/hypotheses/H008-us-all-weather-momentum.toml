@@ -1,0 +1,33 @@
+id = "H008"
+title = "美股跨资产全天候风险平价加超额动量防守在 2022-2026 跑赢静态全天候并显著控回撤"
+statement = """
+在美股跨资产全天候池（us_all_weather：SPY、QQQ、黄金 GLD、中期美债 IEF、短期美债 SHV）上，
+每月第一个交易日收盘后筛选过去 N 日累计收益跑赢同期 SHV 的风险资产，按 60 日波动率倒数做风险平价
+加权（单资产权重封顶 50%），并按目标年化波动率缩放风险仓位，其余资金全部投入 SHV 赚取短债利息。
+以池内等权买入持有（静态 40% 股 / 20% 黄金 / 20% 中期债 / 20% 短债）为基准，要求在 2022-2026
+样本外检验段同时达到：夏普不低于 1.00、年化收益不低于静态全天候基准、最大回撤比基准至少改善 3 个百分点。
+"""
+strategy = "all_weather_momentum"
+pool = "us_all_weather"
+adjust = "ratio"
+
+prior_exposure = "此前在 H007 中见过 SPY/QQQ/SHV 表现；GLD.US、IEF.US 及 all_weather_momentum 策略在登记前从未跑过任何历史回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+lookback_days = [126, 189, 252]
+vol_window = [60]
+target_vol = [0.10, 0.12]
+max_asset_weight = [0.50]
+rebalance_band = [0.05]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_sharpe = 1.00
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.03
+min_trades = 15
