@@ -75,8 +75,63 @@ class NewsItem:
         return asdict(self)
 
 
+def _normalize_proxy_mode(raw: str | None, *, default: str) -> str:
+    if raw is None:
+        return default
+    val = raw.strip()
+    if not val:
+        return default
+    low = val.lower()
+    if low in ("direct", "none", "off", "false", "0"):
+        return "direct"
+    if low in ("system", "env", "auto", "true", "on", "1"):
+        return "system"
+    return val
+
+
+def resolve_news_proxy_modes() -> dict[str, str]:
+    """解析国内直连源（东财/华尔街见闻）与海外源（Google/Yahoo）的代理模式。
+
+    优先级：
+    - 国内源：``PRISM_DIRECT_NEWS_PROXY`` > ``PRISM_NEWS_ALL_PROXY`` > ``"direct"``
+    - 海外源：``PRISM_NEWS_PROXY`` > ``PRISM_NEWS_ALL_PROXY`` > ``"system"``
+    云端虚拟机（如 Muse）如需全部走容器代理，只需设置 ``PRISM_NEWS_ALL_PROXY=system`` 或代理地址。
+    """
+    all_raw = os.environ.get("PRISM_NEWS_ALL_PROXY")
+    all_mode = _normalize_proxy_mode(all_raw, default="") if (all_raw is not None and all_raw.strip()) else None
+
+    dom_raw = os.environ.get("PRISM_DIRECT_NEWS_PROXY")
+    if dom_raw is not None and dom_raw.strip():
+        domestic = _normalize_proxy_mode(dom_raw, default="direct")
+    elif all_mode is not None:
+        domestic = all_mode
+    else:
+        domestic = "direct"
+
+    ov_raw = os.environ.get("PRISM_NEWS_PROXY")
+    if ov_raw is not None and ov_raw.strip():
+        overseas = _normalize_proxy_mode(ov_raw, default="system")
+    elif ov_raw is not None:
+        # 显式设为空字符串沿用旧行为：直连
+        overseas = "direct"
+    elif all_mode is not None:
+        overseas = all_mode
+    else:
+        overseas = "system"
+
+    return {"domestic": domestic, "overseas": overseas}
+
+
+def _build_opener(mode: str) -> urllib.request.OpenerDirector:
+    if mode == "direct":
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    if mode == "system":
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({"http": mode, "https": mode}))
+
+
 def _direct_get(url: str, *, referer: str | None = None) -> str:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = _build_opener(resolve_news_proxy_modes()["domestic"])
     headers = {"User-Agent": _UA}
     if referer:
         headers["Referer"] = referer
@@ -86,13 +141,7 @@ def _direct_get(url: str, *, referer: str | None = None) -> str:
 
 
 def _proxy_get(url: str) -> str:
-    if "PRISM_NEWS_PROXY" in os.environ:
-        proxy = os.environ["PRISM_NEWS_PROXY"].strip()
-        handler = urllib.request.ProxyHandler({} if (not proxy or proxy.lower() in ("direct", "none"))
-                                              else {"http": proxy, "https": proxy})
-        opener = urllib.request.build_opener(handler)
-    else:
-        opener = urllib.request.build_opener()
+    opener = _build_opener(resolve_news_proxy_modes()["overseas"])
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
     with opener.open(req, timeout=15) as resp:
         return resp.read().decode("utf-8", errors="replace")
@@ -102,9 +151,60 @@ def _strip_html(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text or "").strip()
 
 
+_MEDIA_SUFFIX_RE = re.compile(
+    r"(?:_[^_]{1,16}|(?:\s+[-—–|｜]\s*|-\s*)(?:[^-—–|｜]{1,24}))$"
+)
+_MEDIA_HINT_RE = re.compile(
+    r"(?:\.cn|\.com|网|财经|直播|市场|频道|资讯|快讯|日报|时报|新闻|证券|股吧|社区|专栏|视点|观察|"
+    r"tradingview|finance|news|reuters|bloomberg|benzinga|moomoo|yahoo)",
+    re.IGNORECASE,
+)
+
+
+def _clean_headline(title: str) -> str:
+    """剥离财经转载标题末尾的媒体/频道后缀（如 `_股市直播_市场`、`- CFi.CN 中财网`），仅用于去重比较。"""
+    s = (title or "").strip()
+    for _ in range(3):
+        m = _MEDIA_SUFFIX_RE.search(s)
+        if not m:
+            break
+        suffix = m.group(0)
+        prefix = s[: m.start()].strip()
+        if len(re.sub(r"[\s\W_]+", "", prefix)) < 8:
+            break
+        # `_后缀` 常见于站点栏目拼接；`- / |` 后缀要求包含明显媒体/频道特征，避免误伤正文
+        if suffix.startswith("_") or _MEDIA_HINT_RE.search(suffix):
+            s = prefix
+        else:
+            break
+    return s
+
+
 def _norm_title(title: str) -> str:
-    s = re.sub(r"[\s\W_]+", "", title.lower())
+    s = re.sub(r"[\s\W_]+", "", _clean_headline(title).lower())
     return s[:40]
+
+
+def news_fingerprint(symbol: str, title: str) -> str:
+    return f"{symbol.upper()}|{_norm_title(title)}"
+
+
+def titles_similar(norm_a: str, norm_b: str) -> bool:
+    """判定两篇同标的归一化标题是否为同一条新闻的跨来源转载。"""
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    shorter = min(len(norm_a), len(norm_b))
+    if shorter >= 10 and (norm_a in norm_b or norm_b in norm_a):
+        return True
+    if shorter >= 10:
+        bg_a = {norm_a[i:i + 2] for i in range(len(norm_a) - 1)}
+        bg_b = {norm_b[i:i + 2] for i in range(len(norm_b) - 1)}
+        union = len(bg_a | bg_b)
+        if union > 0 and (len(bg_a & bg_b) / union) >= 0.65:
+            return True
+    return False
 
 
 def _make_id(symbol: str, title: str, url: str) -> str:
@@ -122,6 +222,22 @@ def _fmt_ts(dt: datetime) -> tuple[str, float]:
 def _matches_keywords(text: str, keywords: tuple[str, ...]) -> bool:
     low = text.lower()
     return any(kw.lower() in low for kw in keywords if kw)
+
+
+_MARKET_ROUNDUP_MARKERS = (
+    "三大指数", "收盘播报", "早盘播报", "午盘播报", "盘前必读", "收评", "午评",
+    "早报", "晚报", "涨跌停复盘", "资金流向一览", "市场综述", "今日要闻", "盘面回顾",
+)
+
+
+def _matches_stock_news(title: str, body: str, keywords: tuple[str, ...]) -> bool:
+    """7x24 快讯相关性判定：优先标题命中，拦截大盘综合收评通稿，避免正文顺带提及造成误报。"""
+    if _matches_keywords(title, keywords):
+        return True
+    head_blob = f"{title} {body[:120]}"
+    if any(m in head_blob for m in _MARKET_ROUNDUP_MARKERS):
+        return False
+    return _matches_keywords(body[:80], keywords)
 
 
 def classify_news(title: str, summary: str = "", *, is_filing: bool = False) -> tuple[str, list[str]]:
@@ -221,7 +337,7 @@ def parse_eastmoney_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsIte
         code = str(x.get("code") or "")
         url = f"https://finance.eastmoney.com/a/{code}.html" if code else "https://kuaixun.eastmoney.com/"
         for plan in plans:
-            if not _matches_keywords(blob, plan.match_keywords):
+            if not _matches_stock_news(title, digest, plan.match_keywords):
                 continue
             sentiment, tags = classify_news(title or digest[:40], digest)
             out.append(NewsItem(
@@ -267,7 +383,7 @@ def parse_wscn_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsItem]:
         pub_str, pub_ts = _fmt_ts(dt)
         url = str(x.get("uri") or "https://wallstreetcn.com/live/global")
         for plan in plans:
-            if not _matches_keywords(f"{title} {content}", plan.match_keywords):
+            if not _matches_stock_news(title, content, plan.match_keywords):
                 continue
             sentiment, tags = classify_news(title, content)
             out.append(NewsItem(
@@ -436,7 +552,7 @@ def fetch_yahoo_news(plan: StockPlan, *, limit: int = 8, get: Getter | None = No
     out: list[NewsItem] = []
     for n in payload.get("news") or []:
         title = str(n.get("title") or "").strip()
-        if not title:
+        if not title or not _matches_keywords(title, plan.match_keywords):
             continue
         ts = n.get("providerPublishTime")
         dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(SHANGHAI) if ts else datetime.now(SHANGHAI)
@@ -459,6 +575,43 @@ def fetch_yahoo_news(plan: StockPlan, *, limit: int = 8, get: Getter | None = No
 
 
 # ------------------------------------------------------------------ 聚合与去重
+
+
+def deduplicate_news_items(
+    items: list[NewsItem],
+    *,
+    cutoff_ts: float,
+    max_per_symbol: int = 15,
+) -> list[NewsItem]:
+    """对单只标的的新闻列表按时间倒序去重（含跨来源媒体后缀剥离与 24 小时近似标题去重）。"""
+    ordered = sorted(items, key=lambda x: x.published_ts, reverse=True)
+    deduped: list[NewsItem] = []
+    kept_norms: list[tuple[str, float, str]] = []
+    filings_kept = 0
+    for it in ordered:
+        key = _norm_title(it.title)
+        if it.category == "官方公告":
+            if any(k == key and cat == "官方公告" for k, _, cat in kept_norms):
+                continue
+        else:
+            if any(
+                abs(it.published_ts - ts) <= 86_400 and titles_similar(key, prev_key)
+                for prev_key, ts, _ in kept_norms
+            ):
+                continue
+        # 保留窗口内的新闻；官方公告额外保底保留最近 2 条，避免公告栏空白
+        if it.published_ts < cutoff_ts:
+            if it.category == "官方公告" and filings_kept < 2:
+                filings_kept += 1
+            else:
+                continue
+        elif it.category == "官方公告":
+            filings_kept += 1
+        kept_norms.append((key, it.published_ts, it.category))
+        deduped.append(it)
+        if len(deduped) >= max_per_symbol:
+            break
+    return deduped
 
 
 def collect_news(
@@ -487,29 +640,9 @@ def collect_news(
         if plan.market == "US":
             raw_by_sym[plan.symbol].extend(fetch_yahoo_news(plan, limit=6))
 
-    result: dict[str, list[NewsItem]] = {}
-    for plan in plans:
-        items = raw_by_sym[plan.symbol]
-        # 优先级排序：官方公告 > 7x24快讯 > 财经资讯，同级别按时间倒序
-        items.sort(key=lambda x: x.published_ts, reverse=True)
-        deduped: list[NewsItem] = []
-        seen_norm: set[str] = set()
-        filings_kept = 0
-        for it in items:
-            key = _norm_title(it.title)
-            if key in seen_norm:
-                continue
-            # 保留窗口内的新闻；官方公告额外保底保留最近 2 条，避免公告栏空白
-            if it.published_ts < cutoff_ts:
-                if it.category == "官方公告" and filings_kept < 2:
-                    filings_kept += 1
-                else:
-                    continue
-            elif it.category == "官方公告":
-                filings_kept += 1
-            seen_norm.add(key)
-            deduped.append(it)
-            if len(deduped) >= max_per_symbol:
-                break
-        result[plan.symbol] = deduped
-    return result
+    return {
+        plan.symbol: deduplicate_news_items(
+            raw_by_sym[plan.symbol], cutoff_ts=cutoff_ts, max_per_symbol=max_per_symbol,
+        )
+        for plan in plans
+    }

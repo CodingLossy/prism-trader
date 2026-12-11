@@ -29,10 +29,11 @@ from prism_trader.watch.config import (
     upsert_stock_plan,
 )
 from prism_trader.watch.journal import (
+    DEFAULT_WATCH_CLOSES,
     DEFAULT_WATCH_JOURNAL,
     evaluate_journal_events,
     format_review_markdown,
-    load_daily_closes_from_duckdb,
+    load_combined_daily_closes,
     load_journal_events,
 )
 from prism_trader.watch.monitor import (
@@ -45,7 +46,7 @@ from prism_trader.watch.monitor import (
 
 def _public_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     """剔除内部去重索引字段，便于 Agent 与前端空间直接消费。"""
-    return {k: v for k, v in snap.items() if k not in ("seen_news_ids", "last_alert_sent")}
+    return {k: v for k, v in snap.items() if k not in ("seen_news_ids", "seen_news_norms", "last_alert_sent")}
 
 
 def _print_json(data: Any) -> None:
@@ -242,7 +243,8 @@ def _cmd_plan_rm(args: argparse.Namespace) -> int:
 def _cmd_review(args: argparse.Namespace) -> int:
     events = load_journal_events(args.journal)
     syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
-    prices = load_daily_closes_from_duckdb(syms, args.db) if syms else {}
+    closes_path = args.closes if args.closes is not None else (args.journal.parent / DEFAULT_WATCH_CLOSES.name)
+    prices = load_combined_daily_closes(syms, db_path=args.db, closes_path=closes_path) if syms else {}
     review = evaluate_journal_events(events, prices)
     if args.json:
         _print_json(review)
@@ -327,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("review", help="复盘事件账本中各类提醒与新闻触发后 +1/+3/+5 个交易日的收益与胜率")
     p.add_argument("--journal", type=Path, default=DEFAULT_WATCH_JOURNAL, help="事件账本文件路径")
     p.add_argument("--db", type=Path, default=Path("data/market.duckdb"), help="可选本地 DuckDB 行情库路径")
+    p.add_argument("--closes", type=Path, default=None, help="可选轻量日线收盘缓存 JSON 路径（默认与账本同目录 watch_daily_closes.json）")
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.add_argument("--brief", action="store_true", help="输出 Markdown 复盘报告（默认）")
     p.set_defaults(func=_cmd_review)

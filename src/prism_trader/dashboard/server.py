@@ -21,7 +21,7 @@ from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE
 from prism_trader.watch.journal import (
     DEFAULT_WATCH_JOURNAL,
     evaluate_journal_events,
-    load_daily_closes_from_duckdb,
+    load_combined_daily_closes,
     load_journal_events,
 )
 from prism_trader.watch.monitor import load_watch_snapshot
@@ -55,7 +55,8 @@ class DashboardState:
     def watch_review(self) -> dict[str, Any]:
         events = load_journal_events(self.watch_journal)
         syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
-        prices = load_daily_closes_from_duckdb(syms, self.db_path) if syms else {}
+        closes_path = self.watch_journal.parent / "watch_daily_closes.json"
+        prices = load_combined_daily_closes(syms, db_path=self.db_path, closes_path=closes_path) if syms else {}
         return evaluate_journal_events(events, prices)
 
     def snapshot(self, *, refresh: bool = False) -> dict[str, Any]:

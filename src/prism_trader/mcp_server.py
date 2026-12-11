@@ -308,13 +308,14 @@ def build_server(root: Path | None = None) -> MCPServer:
         """读取短线事件持久化账本（data/watch_events.jsonl）并按本地日线统计 +1/+3/+5 个交易日收益与胜率。只读。"""
         from prism_trader.watch.journal import (
             evaluate_journal_events,
-            load_daily_closes_from_duckdb,
+            load_combined_daily_closes,
             load_journal_events,
         )
 
         events = load_journal_events(watch_journal)
         syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
-        prices = load_daily_closes_from_duckdb(syms, db_path) if syms else {}
+        closes_path = watch_journal.parent / "watch_daily_closes.json"
+        prices = load_combined_daily_closes(syms, db_path=db_path, closes_path=closes_path) if syms else {}
         return _plain(evaluate_journal_events(events, prices))
 
     # ------------------------------------------------------------ 回测

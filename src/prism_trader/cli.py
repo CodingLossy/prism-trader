@@ -598,7 +598,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     from prism_trader.research.hypothesis import Ledger
     from prism_trader.watch.journal import (
         evaluate_journal_events,
-        load_daily_closes_from_duckdb,
+        load_combined_daily_closes,
         load_journal_events,
     )
     from prism_trader.watch.monitor import load_watch_snapshot
@@ -619,7 +619,8 @@ def cmd_report(args: argparse.Namespace) -> int:
     watch_snap = load_watch_snapshot(config_path=args.watch_config, state_path=args.watch_state)
     events = load_journal_events(args.watch_journal)
     ev_syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
-    ev_prices = load_daily_closes_from_duckdb(ev_syms, args.db) if ev_syms else {}
+    ev_closes = args.watch_journal.parent / "watch_daily_closes.json"
+    ev_prices = load_combined_daily_closes(ev_syms, db_path=args.db, closes_path=ev_closes) if ev_syms else {}
     watch_rev = evaluate_journal_events(events, ev_prices)
 
     payload = {

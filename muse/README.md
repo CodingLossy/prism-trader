@@ -10,7 +10,7 @@
 - `src/prism_trader/watch/config.py`：读取与校验 `config/watch.toml`（纯标准库）。
 - `src/prism_trader/watch/news.py`：聚合 5 个信息源并去重分类（长桥官方公告、东方财富 7×24 快讯、华尔街见闻 7×24 电报、东方财富个股搜索、Google News 中文 RSS；美股标的自动补充 Yahoo News）。
 - `src/prism_trader/watch/monitor.py`：拉取长桥实时行情、分钟线技术指标（纯标准库 EMA5/EMA20/RSI14/量比）与盘中资金净流入，计算触价提醒与冷却去重，落盘至 `data/watch_state.json`。
-- `src/prism_trader/watch/journal.py`：自动把每次新触发的提醒与突发新闻以 JSONL 持久化到 `data/watch_events.jsonl`，支持事后统计 +1/+3/+5 个交易日收益与胜率。
+- `src/prism_trader/watch/journal.py`：自动把每次新触发的提醒与突发新闻以 JSONL 持久化到 `data/watch_events.jsonl`，同时在 `data/watch_daily_closes.json` 维护轻量日线收盘缓存（零 DuckDB 依赖），在云端也能自动回填历史事件基准价并计算 +1/+3/+5 个交易日收益与胜率。
 - `src/prism_trader/watch/__main__.py`：专供云端轻量环境与 AI Agent 调用的独立命令行入口，支持 JSON 与 Markdown 简报双格式输出。
 
 ## 2. 在 Muse 虚拟机中的快速初始化
@@ -32,10 +32,14 @@ LONGBRIDGE_APP_KEY=...
 LONGBRIDGE_APP_SECRET=...
 LONGBRIDGE_ACCESS_TOKEN=...
 LONGBRIDGE_LANGUAGE=zh-CN
+# 若云端虚拟机限制 WebSocket 或要求统一走出口代理，只需增加下面两行，无需打代码补丁：
+LONGBRIDGE_QUOTE_TRANSPORT=http
+PRISM_NEWS_ALL_PROXY=system
 ```
 
 说明：
-- 若 Muse 虚拟机位于海外网络，Google News 中文 RSS 与 Yahoo Finance 通常无需代理即可直连；如需显式关闭或指定新闻代理，可设置 `PRISM_NEWS_PROXY=direct` 或代理地址。
+- `LONGBRIDGE_QUOTE_TRANSPORT=http`（或 `PRISM_QUOTE_TRANSPORT=http`）：将长桥行情、K 线、资金流和公告全部切为纯 HTTPS REST 拉取，避免云端防火墙拦截 WebSocket 长连接。
+- `PRISM_NEWS_ALL_PROXY=system`（或显式填 `http://127.0.0.1:7890`）：让东方财富、华尔街见闻、Google News 和 Yahoo 全部 5 个新闻通道统一跟随容器 `HTTP_PROXY`/`HTTPS_PROXY` 出口代理；也可按需用 `PRISM_DIRECT_NEWS_PROXY`（国内源）和 `PRISM_NEWS_PROXY`（海外源）分别指定。
 - 若尚未填入长桥凭证，可先用 `--news-only` 参数验证新闻通道。
 
 ## 3. 安全与权限边界（硬性约定）

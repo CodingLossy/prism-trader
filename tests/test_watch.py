@@ -501,3 +501,176 @@ def test_watch_scan_computes_real_holding_pnl_and_brief(tmp_path: Path):
     assert holding["unrealized_pnl_pct"] == pytest.approx(-0.1, abs=1e-4)
     md = format_brief_markdown(snap)
     assert "持仓 600 股" in md and "成本 200.00" in md and "-12,000.00 HKD" in md
+
+
+def test_news_dedup_roundup_filter_and_proxy_switches(tmp_path: Path, monkeypatch):
+    from prism_trader.watch.news import (
+        deduplicate_news_items,
+        resolve_news_proxy_modes,
+    )
+
+    p = tmp_path / "watch.toml"
+    p.write_text(WATCH_TOML, encoding="utf-8")
+    cfg = load_watch_config(p)
+    t0 = datetime(2026, 12, 11, 14, 0, tzinfo=SH).timestamp()
+
+    # 1. 同一条瑞银 500 港元新闻跨来源带 `_股市直播_市场` 后缀时必须去重为 1 条
+    dup_items = [
+        NewsItem(
+            id="id_a", symbol="100.HK", source="中金在线",
+            title="港股异动丨MiniMax逆势大涨超18%，获瑞银看高至500港元_股市直播_市场",
+            url="https://cnfol/1", published_at="2026-12-11 13:27", published_ts=t0,
+            category="财经资讯", sentiment="利好", tags=["评级/目标价"],
+        ),
+        NewsItem(
+            id="id_b", symbol="100.HK", source="TradingView",
+            title="港股异动丨MiniMax逆势大涨超18%，获瑞银看高至500港元",
+            url="https://tv/1", published_at="2026-12-11 13:25", published_ts=t0 - 120,
+            category="财经资讯", sentiment="利好", tags=["评级/目标价"],
+        ),
+        NewsItem(
+            id="id_c", symbol="100.HK", source="东方财富网",
+            title="M4旗舰模型采用自研MSA2架构 MINIMAX-W盘中涨超20%",
+            url="https://em/2", published_at="2026-12-11 13:41", published_ts=t0 + 60,
+            category="财经资讯", sentiment="利好", tags=["产品/合作"],
+        ),
+    ]
+    deduped = deduplicate_news_items(dup_items, cutoff_ts=t0 - 86_400, max_per_symbol=10)
+    assert len(deduped) == 2
+    assert {x.id for x in deduped} == {"id_a", "id_c"}
+
+    # 2. 7x24 大盘收评通稿正文顺带提及 MINIMAX 时必须过滤，而标题直接命中仍保留
+    em724 = json.dumps({"data": {"fastNewsList": [
+        {
+            "title": "港股三大指数收盘播报：恒指跌1.2%",
+            "digest": "今日市场整体回调，多只科技股震荡，其中盘中资金小幅流向部分大模型个股如MINIMAX等标的。",
+            "showTime": "2026-12-11 16:05:00",
+            "code": "roundup1",
+        },
+        {
+            "title": "MINIMAX-W获瑞银上调目标价至500港元",
+            "digest": "瑞银研报看好商业化进程",
+            "showTime": "2026-12-11 13:20:00",
+            "code": "direct1",
+        },
+    ]}})
+    parsed_724 = parse_eastmoney_724(em724, cfg.stocks)
+    assert len(parsed_724) == 1 and "瑞银" in parsed_724[0].title
+
+    # 3. 环境变量代理开关：默认直连国内+系统海外；PRISM_NEWS_ALL_PROXY=system 时全通道走系统代理
+    for k in ("PRISM_NEWS_ALL_PROXY", "PRISM_DIRECT_NEWS_PROXY", "PRISM_NEWS_PROXY"):
+        monkeypatch.delenv(k, raising=False)
+    assert resolve_news_proxy_modes() == {"domestic": "direct", "overseas": "system"}
+
+    monkeypatch.setenv("PRISM_NEWS_ALL_PROXY", "system")
+    assert resolve_news_proxy_modes() == {"domestic": "system", "overseas": "system"}
+
+    monkeypatch.setenv("PRISM_DIRECT_NEWS_PROXY", "http://127.0.0.1:7890")
+    assert resolve_news_proxy_modes() == {"domestic": "http://127.0.0.1:7890", "overseas": "system"}
+
+
+def test_alert_coalescing_neutral_flash_filter_and_cloud_daily_closes_review(tmp_path: Path, monkeypatch):
+    from prism_trader.watch.journal import (
+        evaluate_journal_events,
+        load_combined_daily_closes,
+        load_journal_events,
+        update_watch_daily_closes,
+    )
+    from prism_trader.watch.monitor import resolve_quote_transport
+
+    watch_cfg = tmp_path / "watch.toml"
+    watch_cfg.write_text(WATCH_TOML, encoding="utf-8")
+    state_path = tmp_path / "state.json"
+    journal_path = tmp_path / "watch_events.jsonl"
+    closes_path = tmp_path / "watch_daily_closes.json"
+    t0 = datetime(2026, 12, 11, 16, 12, tzinfo=SH)
+
+    # 1. 验证行情传输环境变量开关与 doctor 展示
+    monkeypatch.delenv("PRISM_QUOTE_TRANSPORT", raising=False)
+    monkeypatch.delenv("LONGBRIDGE_QUOTE_TRANSPORT", raising=False)
+    assert resolve_quote_transport() == "ws"
+    monkeypatch.setenv("LONGBRIDGE_QUOTE_TRANSPORT", "http")
+    assert resolve_quote_transport() == "http"
+    doc = run_doctor(config_path=watch_cfg, env_file=tmp_path / "missing.env", check_network=False)
+    assert doc["quote_transport"] == "http"
+    assert "domestic" in doc["news_proxy"] and "overseas" in doc["news_proxy"]
+
+    # 2. 同价位同时触发 BREAKOUT + INTRADAY_MOVE + VOLUME_SPIKE 合并成 1 条提醒；中性无事件标签 7x24 不入账
+    def fake_live(_cfg):
+        return (
+            {"100.HK": {"last_price": 227.6, "prev_close": 186.4, "chg_pct": 22.1, "quote_time": "2026-12-11 16:08:00"}},
+            {"100.HK": {"trend": "短线多头", "rsi14": 78.3, "vol_ratio": 2.4, "volume_spike": True, "bar_period": "Min_15"}},
+            {"100.HK": 900_000_000.0},
+        )
+
+    news_round_1 = [
+        NewsItem(
+            id="neutral_wire", symbol="100.HK", source="东方财富7x24",
+            title="MINIMAX相关讨论帖热度居前", url="https://em/n0",
+            published_at="2026-12-11 15:50", published_ts=(t0 - timedelta(minutes=22)).timestamp(),
+            category="7x24快讯", sentiment="中性", tags=[],
+        ),
+        NewsItem(
+            id="ubs_1", symbol="100.HK", source="中金在线",
+            title="港股异动丨MiniMax逆势大涨超18%，获瑞银看高至500港元_股市直播_市场", url="https://cnfol/u1",
+            published_at="2026-12-11 15:30", published_ts=(t0 - timedelta(minutes=42)).timestamp(),
+            category="财经资讯", sentiment="利好", tags=["评级/目标价"],
+        ),
+    ]
+    s1 = scan_once(
+        config_path=watch_cfg, state_path=state_path, journal_path=journal_path, closes_path=closes_path,
+        live_fetcher=fake_live, news_fetcher=lambda _c: {"100.HK": news_round_1}, now=t0,
+    )
+    # 行情 3 条合并成 1 条 BREAKOUT + 1 条利好新闻（中性快讯被过滤）
+    assert [a["kind"] for a in s1["new_alerts"]] == ["BREAKOUT", "NEW_NEWS"]
+    assert "盘中大涨" in s1["new_alerts"][0]["message"] and "量比 2.40x" in s1["new_alerts"][0]["message"]
+
+    # 3. 5 分钟后另一来源转载同一条瑞银新闻（不同 id，但归一化标题一致）跨轮去重，不重复推送
+    news_round_2 = [
+        NewsItem(
+            id="ubs_2_tv", symbol="100.HK", source="TradingView",
+            title="港股异动丨MiniMax逆势大涨超18%，获瑞银看高至500港元", url="https://tv/u2",
+            published_at="2026-12-11 15:31", published_ts=(t0 - timedelta(minutes=41)).timestamp(),
+            category="财经资讯", sentiment="利好", tags=["评级/目标价"],
+        ),
+    ]
+    s2 = scan_once(
+        config_path=watch_cfg, state_path=state_path, journal_path=journal_path, closes_path=closes_path,
+        live_fetcher=fake_live, news_fetcher=lambda _c: {"100.HK": news_round_2}, now=t0 + timedelta(minutes=5),
+    )
+    assert s2["new_alerts"] == []
+
+    # 4. 云端无 DuckDB 时，仅凭 watch_daily_closes.json 也能回填历史触发价并计算 +1/+3/+5 交易日复盘
+    assert closes_path.exists()
+    update_watch_daily_closes(
+        {
+            "100.HK": {
+                "2026-12-09": 177.0,
+                "2026-12-10": 186.4,
+                "2026-12-14": 235.0,
+                "2026-12-15": 240.0,
+                "2026-12-16": 245.0,
+                "2026-12-17": 250.0,
+                "2026-12-18": 255.0,
+            }
+        },
+        closes_path,
+    )
+    # 模拟一条 12-09 跨日补录、原本无 price_at_event 的历史新闻
+    with journal_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "event_id": "hist_1209", "recorded_at": "2026-12-11 16:12:00",
+            "triggered_at": "2026-12-09 14:00", "trade_date": "2026-12-09",
+            "symbol": "100.HK", "name": "MINIMAX-W", "kind": "NEW_NEWS",
+            "sentiment": "利好", "price_at_event": None,
+        }, ensure_ascii=False) + "\n")
+
+    combined = load_combined_daily_closes(
+        ["100.HK"], db_path=tmp_path / "nonexistent.duckdb", closes_path=closes_path,
+    )
+    rev = evaluate_journal_events(load_journal_events(journal_path), combined)
+    hist_row = next(r for r in rev["recent_events"] if r["event_id"] == "hist_1209")
+    assert hist_row["price_at_event"] == 177.0
+    assert hist_row["ret_1d"] == pytest.approx(186.4 / 177.0 - 1.0, abs=1e-4)
+    assert rev["evaluated_events"] == 3
+

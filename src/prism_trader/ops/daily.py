@@ -290,7 +290,7 @@ def _daily_watch_review(report: DailyReport, db_path: Path, watch_journal: Path)
     try:
         from prism_trader.watch.journal import (
             evaluate_journal_events,
-            load_daily_closes_from_duckdb,
+            load_combined_daily_closes,
             load_journal_events,
         )
 
@@ -298,7 +298,8 @@ def _daily_watch_review(report: DailyReport, db_path: Path, watch_journal: Path)
         if not events:
             return
         syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
-        prices = load_daily_closes_from_duckdb(syms, db_path) if syms else {}
+        closes_path = watch_journal.parent / "watch_daily_closes.json"
+        prices = load_combined_daily_closes(syms, db_path=db_path, closes_path=closes_path) if syms else {}
         rev = evaluate_journal_events(events, prices)
         report.watch_review = {
             "total_events": rev["total_events"],

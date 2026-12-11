@@ -14,8 +14,20 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE, StockPlan, WatchConfig, load_watch_config
-from prism_trader.watch.journal import DEFAULT_WATCH_JOURNAL, append_watch_events
-from prism_trader.watch.news import NewsItem, collect_news
+from prism_trader.watch.journal import (
+    DEFAULT_WATCH_JOURNAL,
+    append_watch_events,
+    load_watch_daily_closes,
+    update_watch_daily_closes,
+)
+from prism_trader.watch.news import (
+    NewsItem,
+    _norm_title,
+    collect_news,
+    news_fingerprint,
+    resolve_news_proxy_modes,
+    titles_similar,
+)
 from prism_trader.watch.notify import NotifyResult, configured_channels, format_alerts_markdown, load_env_file, send_wechat
 
 log = logging.getLogger(__name__)
@@ -23,6 +35,54 @@ try:
     SHANGHAI = ZoneInfo("Asia/Shanghai")
 except Exception:  # noqa: BLE001 - 极简 Linux 容器未装 tzdata 时退回固定 UTC+8
     SHANGHAI = timezone(timedelta(hours=8))
+
+try:
+    _MARKET_TZS = {"HK": ZoneInfo("Asia/Hong_Kong"), "US": ZoneInfo("America/New_York")}
+except Exception:  # noqa: BLE001
+    _MARKET_TZS = {"HK": timezone(timedelta(hours=8)), "US": timezone(timedelta(hours=-5))}
+
+_PRICE_ALERT_PRIORITY: dict[str, int] = {
+    "STOP_LOSS": 0,
+    "TAKE_PROFIT": 1,
+    "BREAKOUT": 2,
+    "BUY_ZONE": 3,
+    "INTRADAY_MOVE": 4,
+    "VOLUME_SPIKE": 5,
+}
+_HIGH_VALUE_EVENT_TAGS = frozenset({"业绩/销量", "产品/合作", "融资/减持", "评级/目标价", "监管/风险"})
+
+
+def resolve_quote_transport() -> str:
+    """解析长桥行情传输模式（``ws`` 或 ``http``）。
+
+    支持 ``PRISM_QUOTE_TRANSPORT`` 与长桥官方 ``LONGBRIDGE_QUOTE_TRANSPORT`` 两个环境变量；
+    云端虚拟机若受限无法建 WebSocket 长连接，设为 ``http`` 即可走纯 HTTPS REST 拉取行情。
+    """
+    raw = (os.environ.get("PRISM_QUOTE_TRANSPORT") or os.environ.get("LONGBRIDGE_QUOTE_TRANSPORT") or "").strip().lower()
+    if raw in ("http", "https", "rest"):
+        return "http"
+    return "ws"
+
+
+def coalesce_price_alerts(price_alerts: list[AlertItem]) -> list[AlertItem]:
+    """将同只标的同一轮扫描触发的多条行情类提醒按优先级合并为一条，避免一价多报。"""
+    if len(price_alerts) <= 1:
+        return list(price_alerts)
+    ordered = sorted(price_alerts, key=lambda a: _PRICE_ALERT_PRIORITY.get(a.kind, 99))
+    primary = ordered[0]
+    extras = [a.message for a in ordered[1:] if a.message]
+    merged_msg = f"{primary.message}；同时" + "、".join(extras) if extras else primary.message
+    return [
+        AlertItem(
+            symbol=primary.symbol,
+            kind=primary.kind,
+            level=primary.level,
+            message=merged_msg,
+            triggered_at=primary.triggered_at,
+            url=primary.url,
+            news_id=primary.news_id,
+        )
+    ]
 
 
 @dataclass
@@ -249,18 +309,65 @@ def _load_prev_state(state_path: Path) -> dict[str, Any]:
 
 
 def _open_quote_context():
-    """创建静默的长桥行情上下文（关闭套餐横幅打印，确保 CLI --json 输出纯净）。"""
+    """创建静默的长桥行情上下文（关闭套餐横幅打印，并按环境变量支持 HTTP/WS 传输切换）。"""
     from longbridge.openapi import Config, QuoteContext
 
-    prev = os.environ.get("LONGBRIDGE_PRINT_QUOTE_PACKAGES")
+    prev_pkg = os.environ.get("LONGBRIDGE_PRINT_QUOTE_PACKAGES")
+    prev_tr = os.environ.get("LONGBRIDGE_QUOTE_TRANSPORT")
     os.environ["LONGBRIDGE_PRINT_QUOTE_PACKAGES"] = "false"
+    if resolve_quote_transport() == "http":
+        os.environ["LONGBRIDGE_QUOTE_TRANSPORT"] = "http"
     try:
         return QuoteContext(Config.from_apikey_env())
     finally:
-        if prev is None:
+        if prev_pkg is None:
             os.environ.pop("LONGBRIDGE_PRINT_QUOTE_PACKAGES", None)
         else:
-            os.environ["LONGBRIDGE_PRINT_QUOTE_PACKAGES"] = prev
+            os.environ["LONGBRIDGE_PRINT_QUOTE_PACKAGES"] = prev_pkg
+        if prev_tr is None:
+            os.environ.pop("LONGBRIDGE_QUOTE_TRANSPORT", None)
+        else:
+            os.environ["LONGBRIDGE_QUOTE_TRANSPORT"] = prev_tr
+
+
+def _collect_daily_close_updates(
+    config: WatchConfig,
+    quotes_map: dict[str, dict[str, Any]],
+    *,
+    ctx=None,
+    closes_path: Path | None = None,
+    now_str: str = "",
+) -> dict[str, dict[str, float]]:
+    """收集用于云端轻量日线缓存的收盘价（优先当日实时价，历史天数不足时顺手补近 15 个交易日）。"""
+    updates: dict[str, dict[str, float]] = {}
+    existing = load_watch_daily_closes(closes_path, symbols=config.symbols) if closes_path is not None else {}
+
+    for plan in config.stocks:
+        q = quotes_map.get(plan.symbol) or {}
+        last_px = q.get("last_price")
+        if last_px is not None and float(last_px) > 0:
+            qt = str(q.get("quote_time") or "")
+            day_key = qt[:10] if len(qt) >= 10 else now_str[:10]
+            if len(day_key) == 10:
+                updates.setdefault(plan.symbol, {})[day_key] = round(float(last_px), 4)
+
+        if ctx is not None and len(existing.get(plan.symbol.upper()) or []) < 10:
+            try:
+                from longbridge.openapi import AdjustType, Period
+
+                mkt_tz = _MARKET_TZS.get(plan.market, SHANGHAI)
+                day_bars = ctx.candlesticks(plan.symbol, Period.Day, 15, AdjustType.NoAdjust) or []
+                for b in day_bars:
+                    if b.close is None or float(b.close) <= 0:
+                        continue
+                    ts = getattr(b, "timestamp", None)
+                    if isinstance(ts, datetime):
+                        d_str = ts.astimezone(mkt_tz).date().isoformat()
+                        updates.setdefault(plan.symbol, {})[d_str] = round(float(b.close), 4)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("日线收盘缓存回填失败 %s: %s", plan.symbol, exc)
+
+    return updates
 
 
 def scan_once(
@@ -268,6 +375,7 @@ def scan_once(
     config_path: Path = DEFAULT_WATCH_FILE,
     state_path: Path = DEFAULT_WATCH_STATE,
     journal_path: Path | None = DEFAULT_WATCH_JOURNAL,
+    closes_path: Path | None = None,
     env_file: Path = Path(".env"),
     notify: bool = False,
     skip_quotes: bool = False,
@@ -287,6 +395,12 @@ def scan_once(
     prev = _load_prev_state(state_path)
     is_first_run = not bool(prev)
     seen_news_ids: set[str] = set(prev.get("seen_news_ids") or [])
+    seen_news_norms: list[str] = [str(x) for x in (prev.get("seen_news_norms") or []) if isinstance(x, str)]
+    seen_norms_by_sym: dict[str, list[str]] = {}
+    for fp in seen_news_norms:
+        if "|" in fp:
+            s_k, n_k = fp.split("|", 1)
+            seen_norms_by_sym.setdefault(s_k, []).append(n_k)
     last_sent_map: dict[str, float] = {str(k): float(v) for k, v in (prev.get("last_alert_sent") or {}).items()}
     cooldown_s = config.settings.alert_cooldown_minutes * 60
 
@@ -298,6 +412,16 @@ def scan_once(
         if ctx is None:
             ctx = _open_quote_context()
         quotes_map, tech_map, flow_map = _fetch_longbridge_live(ctx, config)
+
+    resolved_closes = closes_path if closes_path is not None else (
+        journal_path.parent / "watch_daily_closes.json" if journal_path is not None else None
+    )
+    if resolved_closes is not None and quotes_map:
+        close_updates = _collect_daily_close_updates(
+            config, quotes_map, ctx=ctx, closes_path=resolved_closes, now_str=now_str,
+        )
+        if close_updates:
+            update_watch_daily_closes(close_updates, resolved_closes)
 
     if news_fetcher is not None:
         news_by_sym: dict[str, list[NewsItem]] = news_fetcher(config)
@@ -321,7 +445,8 @@ def scan_once(
         net_inflow = flow_map.get(plan.symbol)
         items = news_by_sym.get(plan.symbol) or []
 
-        zone_status, price_alerts = evaluate_plan_alerts(plan, q, t, now_str)
+        zone_status, raw_price_alerts = evaluate_plan_alerts(plan, q, t, now_str)
+        price_alerts = coalesce_price_alerts(raw_price_alerts)
         active_alerts.extend(price_alerts)
 
         for a in price_alerts:
@@ -332,16 +457,32 @@ def scan_once(
 
         # 检查新公告与新重要新闻（首次建库只推送最近 4 小时内的突发，避免刷屏）
         first_run_cut = (now_dt - timedelta(hours=4)).timestamp()
+        sym_key = plan.symbol.upper()
+        prior_norms = seen_norms_by_sym.setdefault(sym_key, [])
         for it in items:
             all_news_flat.append(it.to_dict())
-            if it.id in seen_news_ids:
+            is_filing = it.category == "官方公告"
+            norm_t = _norm_title(it.title)
+            fp = news_fingerprint(plan.symbol, it.title)
+            is_dup = (it.id in seen_news_ids) or (
+                not is_filing and bool(norm_t) and any(titles_similar(norm_t, prev_n) for prev_n in prior_norms)
+            )
+            if is_dup:
+                seen_news_ids.add(it.id)
                 continue
             seen_news_ids.add(it.id)
+            if norm_t and not is_filing:
+                prior_norms.append(norm_t)
+                seen_news_norms.append(fp)
             if is_first_run and it.published_ts < first_run_cut:
                 continue
-            is_filing = it.category == "官方公告"
             is_flash = it.category == "7x24快讯"
-            should_push = is_filing or is_flash or (it.sentiment in config.settings.push_news_sentiment)
+            has_event_tag = bool(set(it.tags) & _HIGH_VALUE_EVENT_TAGS)
+            should_push = (
+                is_filing
+                or (it.sentiment in config.settings.push_news_sentiment)
+                or (is_flash and has_event_tag)
+            )
             if should_push:
                 na = AlertItem(
                     symbol=plan.symbol,
@@ -391,8 +532,9 @@ def scan_once(
         res_list: list[NotifyResult] = send_fn(title, md)
         notify_results = [asdict(r) for r in res_list]
 
-    # 仅保留最近 500 条已读新闻 ID，避免状态文件无限增长
+    # 仅保留最近 500 条已读新闻 ID 与归一化指纹，避免状态文件无限增长
     seen_list = list(seen_news_ids)[-500:]
+    seen_norms_list = list(dict.fromkeys(seen_news_norms))[-500:]
     # 合并最近提醒历史（保留最新 40 条）
     prev_history = prev.get("alert_history") or []
     new_alert_dicts = [a.to_dict() for a in new_push_alerts]
@@ -417,6 +559,7 @@ def scan_once(
         "journal_recorded": journal_recorded,
         "notify_results": notify_results,
         "seen_news_ids": seen_list,
+        "seen_news_norms": seen_norms_list,
         "last_alert_sent": last_sent_map,
     }
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -434,7 +577,7 @@ def load_watch_snapshot(
         try:
             data = json.loads(state_path.read_text(encoding="utf-8"))
             # 去掉内部去重字段，减少前端响应体积
-            return {k: v for k, v in data.items() if k not in ("seen_news_ids", "last_alert_sent")}
+            return {k: v for k, v in data.items() if k not in ("seen_news_ids", "seen_news_norms", "last_alert_sent")}
         except Exception as exc:  # noqa: BLE001
             return {"configured": False, "error": f"读取盯盘状态失败：{exc}", "stocks": [], "news": []}
 
@@ -566,6 +709,8 @@ def run_doctor(
     lb_present = {k: bool(os.environ.get(k, "").strip()) for k in lb_keys}
     report["longbridge_credentials_configured"] = all(lb_present.values())
     report["longbridge_env_status"] = lb_present
+    report["quote_transport"] = resolve_quote_transport()
+    report["news_proxy"] = resolve_news_proxy_modes()
     report["notify_channels"] = configured_channels()
 
     if check_network and cfg is not None:

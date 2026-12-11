@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_WATCH_JOURNAL = Path("data/watch_events.jsonl")
+DEFAULT_WATCH_CLOSES = Path("data/watch_daily_closes.json")
 
 
 def _event_id(symbol: str, kind: str, trade_date: str, news_id: str, triggered_at: str) -> str:
@@ -150,6 +151,111 @@ def load_daily_closes_from_duckdb(
         if con is not None:
             con.close()
     return out
+
+
+def load_watch_daily_closes(
+    closes_path: Path = DEFAULT_WATCH_CLOSES,
+    symbols: list[str] | None = None,
+) -> dict[str, list[tuple[str, float]]]:
+    """读取云端零重依赖的日线收盘价缓存（JSON：{symbol: {YYYY-MM-DD: close}}）。"""
+    if not closes_path.exists():
+        return {}
+    try:
+        raw = json.loads(closes_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    allowed = {s.upper() for s in symbols} if symbols is not None else None
+    out: dict[str, list[tuple[str, float]]] = {}
+    for sym, by_date in raw.items():
+        norm_sym = str(sym).upper()
+        if allowed is not None and norm_sym not in allowed:
+            continue
+        if not isinstance(by_date, dict):
+            continue
+        pairs: list[tuple[str, float]] = []
+        for d_str, px in by_date.items():
+            try:
+                val = float(px)
+            except (TypeError, ValueError):
+                continue
+            if len(str(d_str)) >= 10 and val > 0:
+                pairs.append((str(d_str)[:10], round(val, 4)))
+        if pairs:
+            pairs.sort(key=lambda x: x[0])
+            out[norm_sym] = pairs
+    return out
+
+
+def update_watch_daily_closes(
+    updates: dict[str, dict[str, float]],
+    closes_path: Path = DEFAULT_WATCH_CLOSES,
+    *,
+    max_days_per_symbol: int = 180,
+) -> int:
+    """原子合并写入轻量日线收盘价缓存，供无 DuckDB 的云端（如 Muse）回填历史基准价并计算复盘收益。"""
+    if not updates:
+        return 0
+    existing: dict[str, dict[str, float]] = {}
+    if closes_path.exists():
+        try:
+            loaded = json.loads(closes_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for sym, by_date in loaded.items():
+                    if isinstance(by_date, dict):
+                        existing[str(sym).upper()] = {
+                            str(d)[:10]: round(float(v), 4)
+                            for d, v in by_date.items()
+                            if v is not None and float(v) > 0
+                        }
+        except Exception:  # noqa: BLE001
+            existing = {}
+
+    changed = 0
+    for sym, by_date in updates.items():
+        norm_sym = str(sym).upper()
+        bucket = existing.setdefault(norm_sym, {})
+        for d_str, px in by_date.items():
+            if px is None or float(px) <= 0 or len(str(d_str)) < 10:
+                continue
+            day_key = str(d_str)[:10]
+            val = round(float(px), 4)
+            if bucket.get(day_key) != val:
+                bucket[day_key] = val
+                changed += 1
+        if len(bucket) > max_days_per_symbol:
+            kept_days = sorted(bucket)[-max_days_per_symbol:]
+            existing[norm_sym] = {d: bucket[d] for d in kept_days}
+
+    if changed == 0 and closes_path.exists():
+        return 0
+
+    closes_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = closes_path.with_suffix(closes_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(closes_path)
+    return changed
+
+
+def load_combined_daily_closes(
+    symbols: list[str],
+    *,
+    db_path: Path = Path("data/market.duckdb"),
+    closes_path: Path = DEFAULT_WATCH_CLOSES,
+    adjust: str = "ratio",
+) -> dict[str, list[tuple[str, float]]]:
+    """合并轻量 JSON 日线缓存与本地 DuckDB 行情库（DuckDB 存在时优先覆盖同日收盘价）。"""
+    if not symbols:
+        return {}
+    merged: dict[str, dict[str, float]] = {}
+    for sym, pairs in load_watch_daily_closes(closes_path, symbols=symbols).items():
+        merged[sym] = {d: px for d, px in pairs}
+    for sym, pairs in load_daily_closes_from_duckdb(symbols, db_path, adjust=adjust).items():
+        bucket = merged.setdefault(sym.upper(), {})
+        for d, px in pairs:
+            bucket[d] = px
+    return {sym: sorted(by_d.items(), key=lambda x: x[0]) for sym, by_d in merged.items() if by_d}
 
 
 def _aggregate_bucket(rows: list[dict[str, Any]], horizons: tuple[int, ...]) -> dict[str, Any]:
