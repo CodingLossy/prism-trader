@@ -95,13 +95,19 @@ def cmd_xcheck(args: argparse.Namespace) -> int:
     errors: dict[str, str] = {}
     with BarStore(args.db) as store:
         if not args.skip_fetch:
-            from prism_trader.data.tencent_source import TencentSource
+            if args.source == "yahoo":
+                from prism_trader.data.yahoo_source import YahooSource
 
-            errors = fetch_reference(store, TencentSource(), pool.symbols, start, end,
-                                     note=f"xcheck pool={pool.name}", progress=print)
+                ref_source = YahooSource()
+            else:
+                from prism_trader.data.tencent_source import TencentSource
+
+                ref_source = TencentSource()
+            errors = fetch_reference(store, ref_source, pool.symbols, start, end,
+                                     note=f"xcheck({args.source}) pool={pool.name}", progress=print)
         report = run_xcheck(store, pool.symbols, start=start, end=end,
                             run_at=pd.Timestamp.now(tz="Asia/Shanghai").strftime("%Y-%m-%d %H:%M 北京时间"),
-                            fetch_errors=errors)
+                            fetch_errors=errors, source=args.source)
         n_flags = save_flags(store, report)
     print()
     print(report.text())
@@ -145,7 +151,7 @@ def cmd_coverage(args: argparse.Namespace) -> int:
         print(cov.to_string(index=False))
         ref = store.coverage(reference=True)
         if not ref.empty:
-            print("\n核对数据（腾讯，只用于 xcheck，不参与回测）:")
+            print("\n核对数据（只用于 xcheck，不参与回测）:")
             print(ref.to_string(index=False))
         if args.issues:
             issues = store.issues()
@@ -491,7 +497,7 @@ def cmd_paper_check_longbridge(args: argparse.Namespace) -> int:
 
 
 def cmd_daily(args: argparse.Namespace) -> int:
-    from prism_trader.ops.daily import longbridge_fetcher, run_daily, tencent_fetcher
+    from prism_trader.ops.daily import longbridge_fetcher, run_daily, tencent_fetcher, tencent_reference, yahoo_reference
 
     report = run_daily(
         db_path=args.db,
@@ -504,6 +510,7 @@ def cmd_daily(args: argparse.Namespace) -> int:
         fetcher=None if args.skip_fetch else longbridge_fetcher,
         fallback_fetcher=None if args.skip_fetch or args.no_fallback else tencent_fetcher,
         xcheck_days=0 if args.skip_fetch else args.xcheck_days,
+        reference_factory=yahoo_reference if args.xcheck_source == "yahoo" else tencent_reference,
     )
     print(report.text())
     print("\n日报已保存到 results/daily/")
@@ -561,8 +568,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="数据源：longbridge（默认）/ tencent（备用，长桥不可用时；只补不复权价格，复权按长桥因子顺延）")
     p.set_defaults(func=cmd_fetch)
 
-    p = sub.add_parser("xcheck", help="用腾讯数据交叉核对长桥数据（核对数据单独存放，不影响回测）")
+    p = sub.add_parser("xcheck", help="用第二数据源（Yahoo / 腾讯）交叉核对长桥数据（核对数据单独存放，不影响回测）")
     p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
+    p.add_argument("--source", choices=["yahoo", "tencent"], default="yahoo",
+                   help="核对数据源：yahoo（默认，单请求拿全区间并核对复权）/ tencent")
     p.add_argument("--start", type=_date, default=date(2016, 1, 1), help="开始日期，默认 2016-01-01")
     p.add_argument("--end", type=_date, help="结束日期，默认今天")
     p.add_argument("--recent", type=int, metavar="天数",
@@ -671,7 +680,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--skip-fetch", action="store_true", help="不拉数据，只用本地已有数据")
     p.add_argument("--no-fallback", action="store_true", help="长桥失败时不改用腾讯备用数据")
     p.add_argument("--xcheck-days", type=int, default=30,
-                   help="用腾讯核对最近多少天的不复权价格（0 = 不核对，默认 30）")
+                   help="核对最近多少天的日线（0 = 不核对，默认 30）")
+    p.add_argument("--xcheck-source", choices=["yahoo", "tencent"], default="yahoo",
+                   help="每日核对数据源：yahoo（默认）/ tencent")
     p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
     p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
     p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))

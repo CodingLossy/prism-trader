@@ -78,8 +78,11 @@ class DailyReport:
         if self.fetched.get("source") == "tencent":
             lines.append("  ⚠ 今天的数据来自腾讯备用源（长桥拉取失败）")
         if self.xcheck:
+            from prism_trader.data.xcheck import source_label
+
             x = self.xcheck
-            lines.append(f"核对：腾讯最近 {x['days']} 天，{x['ok']} 只一致，{x['diff']} 只有差异，{x['missing']} 只腾讯无数据")
+            label = source_label(x.get("source", "tencent"))
+            lines.append(f"核对：{label}最近 {x['days']} 天，{x['ok']} 只一致，{x['diff']} 只有差异，{x['missing']} 只{label}无数据")
         for m, info in self.data_freshness.items():
             lines.append(f"  {m} 最新收盘 {info['last_date']}（{info['days_since']} 天前）")
         for p in self.paper:
@@ -139,6 +142,12 @@ def tencent_reference():
     return TencentSource()
 
 
+def yahoo_reference():
+    from prism_trader.data.yahoo_source import YahooSource
+
+    return YahooSource()
+
+
 def _ingest_fetch(report: DailyReport, db_path: Path, symbols: list[str], source: str,
                   fetcher: Fetcher, today: date) -> None:
     # 主数据源每天重拉全部历史（前复权会整体变化）；备用源只补最近缺的交易日
@@ -176,39 +185,49 @@ def _ingest_fetch(report: DailyReport, db_path: Path, symbols: list[str], source
 
 def _daily_xcheck(report: DailyReport, db_path: Path, symbols: list[str], today: date, days: int,
                   reference_factory: Callable[[], Any], now: pd.Timestamp) -> None:
-    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_flags
+    from prism_trader.data.xcheck import fetch_reference, run_xcheck, save_flags, source_label
 
     start = today - timedelta(days=days)
+    ref = reference_factory()
+    src_name = getattr(ref, "name", "tencent")
+    label = source_label(src_name)
     try:
         with BarStore(db_path) as store:
-            errors = fetch_reference(store, reference_factory(), symbols, start, today, note="daily xcheck")
-            xr = run_xcheck(store, symbols, start=start, end=today, run_at=report.run_at, now_utc=now, fetch_errors=errors)
+            errors = fetch_reference(store, ref, symbols, start, today, note="daily xcheck")
+            xr = run_xcheck(store, symbols, start=start, end=today, run_at=report.run_at,
+                            now_utc=now, fetch_errors=errors, source=src_name)
             save_flags(store, xr)
     except Exception as exc:  # noqa: BLE001
         log.exception("交叉核对失败")
-        report.add("提示", "交叉核对", f"腾讯核对没有完成：{type(exc).__name__}: {exc}")
+        report.add("提示", "交叉核对", f"{label}核对没有完成：{type(exc).__name__}: {exc}")
         return
     status = [s.status for s in xr.symbols]
     report.xcheck = {
         "days": days,
         "ok": status.count("一致"),
         "diff": status.count("有差异"),
-        "missing": status.count("腾讯无数据") + status.count("腾讯拉取失败") + status.count("腾讯数据不全"),
+        "missing": status.count(f"{label}无数据") + status.count(f"{label}拉取失败") + status.count(f"{label}数据不全"),
     }
+    if src_name != "tencent":
+        report.xcheck["source"] = src_name
     for s in xr.symbols:
         if s.status != "有差异":
             continue
         parts = []
         if s.price_mismatch_days:
             x = s.price_samples[0]
-            parts.append(f"{s.price_mismatch_days} 天价格不一致（如 {x['date']} 收盘 长桥 {x['longbridge'][3]} / 腾讯 {x['tencent'][3]}）")
+            ref_vals = x.get(src_name, x.get("tencent"))
+            parts.append(f"{s.price_mismatch_days} 天价格不一致（如 {x['date']} 收盘 长桥 {x['longbridge'][3]} / {label} {ref_vals[3]}）")
+        if s.adj_mismatch_days:
+            x = s.adj_samples[0]
+            parts.append(f"{s.adj_mismatch_days} 天复权收益不一致（如 {x['date']} 差 {x['diff_pct']:.3f}%）")
         if s.only_reference:
             parts.append(f"长桥缺 {len(s.only_reference)} 天（如 {s.only_reference[0]['date']}）")
         if s.only_primary:
-            parts.append(f"腾讯缺 {len(s.only_primary)} 天")
+            parts.append(f"{label}缺 {len(s.only_primary)} 天")
         report.add("警告", "交叉核对", f"{s.symbol}：{'；'.join(parts)}")
     if errors:
-        report.add("提示", "交叉核对", f"腾讯拉取失败 {len(errors)} 只，例如 {next(iter(errors.items()))}")
+        report.add("提示", "交叉核对", f"{label}拉取失败 {len(errors)} 只，例如 {next(iter(errors.items()))}")
 
 
 def run_daily(

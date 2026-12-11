@@ -79,8 +79,12 @@ def _new_segment(raw: np.ndarray, fwd: np.ndarray, i: int, k: float, d: float) -
         for ck, cd in cands:
             if all(_fits(ck, cd, a, b) for a, b in zip(x, y)):
                 return ck, cd
-    # 连续几天都在除权（极少见）：退化为只按比例缩放
-    return (fwd[i] / raw[i], 0.0) if raw[i] > 0 else (k, d)
+    # 连续几天都在除权（极少见）：价格为正时按比例缩放，减法前复权为非正数时按现金分红平移
+    if raw[i] > 0 and fwd[i] > 0:
+        return (float(fwd[i] / raw[i]), 0.0)
+    if raw[i] > 0:
+        return (k, float(k * raw[i] - fwd[i]))
+    return (k, d)
 
 
 def segment_params(raw: np.ndarray, fwd: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

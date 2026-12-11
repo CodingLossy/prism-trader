@@ -32,6 +32,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 
@@ -50,6 +51,11 @@ _COUNT = 640
 # 请求要慢：一口气几百个请求会被腾讯的防火墙拦截（返回"您的访问被拦截"页面）
 _REQUEST_INTERVAL_S = 1.0
 _RETRIES = 3
+# 单次运行默认最多发这么多请求，超限后温和停手（已拉到的数据正常入库，下次从断点续拉）
+DEFAULT_MAX_REQUESTS = 200
+# 美股交易所后缀识别结果缓存，避免每次运行都重新发探针请求
+DEFAULT_CODE_CACHE = Path("data/tencent_codes.json")
+_UNSET = object()
 # 美股在腾讯的代码带交易所后缀：纳斯达克 .OQ、纽交所 .N、美交所/Arca .AM。
 # 后缀不对时接口仍可能返回最新一两天的数据，所以要逐个试、选数据最多的
 _US_SUFFIXES = (".OQ", ".N", ".AM", "")
@@ -62,7 +68,11 @@ Getter = Callable[[str], str]
 
 
 class BlockedError(ConnectionError):
-    """被腾讯防火墙拦截。不重试，也不再请求其它股票，等一段时间（通常几小时）后自动解除。"""
+    """被数据源拦截或限流。不重试，也不再请求其它股票，等一段时间后自动解除。"""
+
+
+class RequestLimitError(BlockedError):
+    """达到单次运行的请求数上限，主动暂停请求以免触发拦截；下次运行会增量续拉。"""
 
 
 def _opener() -> urllib.request.OpenerDirector:
@@ -151,10 +161,48 @@ class TencentSource:
 
     name = "tencent"
 
-    def __init__(self, get: Getter | None = None, interval_s: float = _REQUEST_INTERVAL_S) -> None:
+    def __init__(
+        self,
+        get: Getter | None = None,
+        interval_s: float = _REQUEST_INTERVAL_S,
+        *,
+        code_cache_path: Path | None | object = _UNSET,
+        max_requests: int | None | object = _UNSET,
+    ) -> None:
         self._get = get or _http_get
         self._interval = interval_s
-        self._codes: dict[str, str | None] = {}
+        self._cache_path: Path | None = (
+            (DEFAULT_CODE_CACHE if get is None else None) if code_cache_path is _UNSET else code_cache_path  # type: ignore[assignment]
+        )
+        self._max_requests: int | None = (
+            (DEFAULT_MAX_REQUESTS if get is None else None) if max_requests is _UNSET else max_requests  # type: ignore[assignment]
+        )
+        self.request_count = 0
+        self._codes: dict[str, str | None] = self._load_code_cache()
+
+    def _load_code_cache(self) -> dict[str, str | None]:
+        if self._cache_path is None or not self._cache_path.exists():
+            return {}
+        try:
+            data = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("读取腾讯代码缓存失败（%s）：%s", self._cache_path, exc)
+        return {}
+
+    def _save_code_cache(self) -> None:
+        if self._cache_path is None:
+            return
+        valid = {k: v for k, v in self._codes.items() if isinstance(v, str) and v}
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(
+                json.dumps(valid, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("写入腾讯代码缓存失败（%s）：%s", self._cache_path, exc)
 
     def lot_sizes(self, symbols: list[str]) -> dict[str, int]:
         return {}
@@ -163,6 +211,11 @@ class TencentSource:
         url = KLINE_URL.format(code=code, start=start.isoformat(), end=end.isoformat(), count=_COUNT)
         last_exc: Exception | None = None
         for attempt in range(_RETRIES):
+            if self._max_requests is not None and self.request_count >= self._max_requests:
+                raise RequestLimitError(
+                    f"已达到腾讯单次请求上限（{self._max_requests} 次），暂停剩余股票；下次运行会增量续拉"
+                )
+            self.request_count += 1
             try:
                 text = self._get(url)
                 if self._interval:
@@ -192,6 +245,8 @@ class TencentSource:
                             symbol, candidate_codes(symbol), best_rows)
                 best = None
             self._codes[symbol] = best
+            if best is not None:
+                self._save_code_cache()
         return self._codes[symbol]
 
     def daily_bars(self, symbol: str, start: date, end: date, adjust: str = "none") -> pd.DataFrame:

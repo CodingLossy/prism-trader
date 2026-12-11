@@ -115,3 +115,34 @@ def test_derive_ratio_into_store():
     np.testing.assert_allclose(got.to_numpy(), truth.to_numpy(), rtol=2e-3)
     # 再算一次：没有变化，不重复写入
     assert derive_ratio(store, ["2800.HK"]).rows_written == 0
+
+
+def test_hk_negative_subtractive_forward_ingests_and_rebuilds_ratio():
+    """高分红港股（如 1088.HK）长桥减法前复权早年为负数，入库不应被拒，且能重建正的等比前复权。"""
+    days = pd.bdate_range("2020-01-02", "2020-06-30")
+    n = len(days)
+    raw_close = np.linspace(10.0, 12.0, n)
+    # 模拟第 60 天派发 15 元巨额现金分红，前 60 天长桥减法前复权变成 -5 ~ -4 元
+    fwd_close = raw_close.copy()
+    fwd_close[:60] -= 15.0
+    assert (fwd_close[:60] < 0).all()
+
+    def make_df(c):
+        return pd.DataFrame({
+            "trade_date": [d.date() for d in days],
+            "open": c, "high": c + 0.1, "low": c - 0.1, "close": c,
+            "volume": 1e6, "turnover": 1e7,
+        })
+
+    with BarStore(":memory:") as store:
+        r_none = store.ingest({"1088.HK": make_df(raw_close)}, source="test", adjust="none")
+        r_fwd = store.ingest({"1088.HK": make_df(fwd_close)}, source="test", adjust="forward")
+        assert r_none.rows_rejected == 0 and r_fwd.rows_rejected == 0
+        r_ratio = derive_ratio(store, ["1088.HK"])
+        assert r_ratio.rows_written == n and r_ratio.rows_rejected == 0
+        ratio = store.load(["1088.HK"], adjust="ratio")["1088.HK"]["close"]
+        assert len(ratio) == n and (ratio > 0).all()
+
+        # 美股 forward 仍不允许非正价格
+        r_us = store.ingest({"AAPL.US": make_df(fwd_close)}, source="test", adjust="forward")
+        assert r_us.rows_rejected == 60
