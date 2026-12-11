@@ -83,3 +83,45 @@ symbols = ["SPY.US", "QQQ.US", "2800.HK"]
 
 [pools.index.lot_sizes]
 "2800.HK" = 500
+
+[pools.mine]
+description = "我的自选股"
+symbols = [
+    "NVDA.US",
+    "SNXX.US",
+    "SPCX.US",
+    "TSLA.US",
+    "ANT.US",
+    "QQQ.US",
+    "GOOG.US",
+    "MRNA.US",
+    "3968.HK",
+    "3690.HK",
+    "2723.HK",
+    "100.HK",
+    "9863.HK",
+    "2382.HK",
+    "1810.HK",
+    "9630.HK",   
+]
+
+[pools.broad_hk]
+description = "港股跨板块研究样本（与 broad 池的 29 只港股完全一致，用于港股单市场独立检验）"
+symbols = [
+    "2800.HK",                              # 盈富基金（恒指 ETF）
+    "700.HK", "992.HK",                     # 科技：腾讯、联想
+    "941.HK", "762.HK",                     # 电信：中国移动、中国联通
+    "5.HK", "939.HK", "1398.HK", "2388.HK", # 银行：汇丰、建行、工行、中银香港
+    "1299.HK", "2318.HK",                   # 保险：友邦、中国平安
+    "388.HK",                               # 交易所：港交所
+    "883.HK", "857.HK", "386.HK", "1088.HK",# 能源：中海油、中石油、中石化、中国神华
+    "16.HK", "12.HK", "823.HK",             # 地产：新鸿基、恒基、领展
+    "2.HK", "3.HK", "6.HK",                 # 公用事业：中电、中华煤气、电能实业
+    "1.HK", "19.HK", "66.HK",               # 综合与工业：长和、太古、港铁
+    "27.HK", "291.HK", "151.HK",            # 消费：银河娱乐、华润啤酒、中国旺旺
+    "1177.HK",                              # 医药：中国生物制药
+]
+
+[pools.us_etf_defense]
+description = "美股宽基 ETF + 短期美债防守组合（SPY / QQQ + SHV）"
+symbols = ["SPY.US", "QQQ.US", "SHV.US"]

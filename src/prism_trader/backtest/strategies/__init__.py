@@ -11,6 +11,7 @@ from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from prism_trader.backtest.strategies.etf_vol_defense import EtfVolDefense, EtfVolDefenseConfig
 from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
 from prism_trader.backtest.strategies.momentum_rotation import MomentumRotation, MomentumRotationConfig
 from prism_trader.backtest.strategies.vol_managed_momentum import VolManagedMomentum, VolManagedMomentumConfig
@@ -92,6 +93,26 @@ def _build_vol_managed_momentum(
     ))
 
 
+def _build_etf_vol_defense(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return EtfVolDefense(EtfVolDefenseConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        defensive_symbol=str(params["defensive_symbol"]),
+        vol_window=int(params["vol_window"]),
+        target_vol=float(params["target_vol"]),
+        trend_days=int(params["trend_days"]),
+        trend_floor=float(params["trend_floor"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
 STRATEGIES: dict[str, StrategySpec] = {
     "ma_cross": StrategySpec(
         name="ma_cross",
@@ -138,6 +159,25 @@ STRATEGIES: dict[str, StrategySpec] = {
             f"目标波动 {float(p['target_vol']):.0%}"
         ),
         build=_build_vol_managed_momentum,
+        scope="market",
+    ),
+    "etf_vol_defense": StrategySpec(
+        name="etf_vol_defense",
+        defaults={
+            "defensive_symbol": "SHV.US",
+            "vol_window": 20,
+            "target_vol": 0.15,
+            "trend_days": 0,
+            "trend_floor": 0.25,
+            "rebalance_band": 0.05,
+        },
+        warmup_bars=lambda p: max(int(p["vol_window"]), int(p["trend_days"])) + 10,
+        describe=lambda p: (
+            f"宽基ETF波动率管理 目标波动 {float(p['target_vol']):.0%}（窗口 {p['vol_window']}日）"
+            + (f" + {p['trend_days']}日趋势衰减" if int(p["trend_days"]) > 0 else "")
+            + f" / 防守 {p['defensive_symbol']}"
+        ),
+        build=_build_etf_vol_defense,
         scope="market",
     ),
 }

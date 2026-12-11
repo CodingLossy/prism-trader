@@ -1,0 +1,33 @@
+id = "H007"
+title = "美股宽基 ETF 波动率管理加短期美债防守在 2022-2026 跑赢静态股债配置并降低回撤"
+statement = """
+针对 H001/H004/H005 美股个股动量持续跑输基准以及防守期零息现金拖累的问题，改用美股宽基 ETF
+（SPY + QQQ）承载股票风险，并用短期美国国债 ETF（SHV）承接防守仓位。
+每月按 20 日实现波动率动态缩放股票仓位（并检验是否叠加 150 日均线 0.25 底仓衰减），未配给股票的资金
+全部配置 SHV 赚取无风险利息。以池内等权买入持有（静态 67% 股 / 33% 短债）为基准，要求在 2022-2026
+样本外检验段同时实现：夏普不低于 0.85、年化收益不低于静态股债基准、最大回撤比基准至少改善 3 个百分点。
+"""
+strategy = "etf_vol_defense"
+pool = "us_etf_defense"
+adjust = "ratio"
+
+prior_exposure = "此前在 H002/H003 中见过 SPY/QQQ 价格趋势表现；SHV.US 及 etf_vol_defense 策略在登记前从未跑过任何历史回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+vol_window = [20]
+target_vol = [0.12, 0.15, 0.18]
+trend_days = [0, 150]
+trend_floor = [0.25]
+rebalance_band = [0.05]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_sharpe = 0.85
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.03
+min_trades = 10

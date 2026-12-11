@@ -1,0 +1,33 @@
+id = "H006"
+title = "港股独立池上的波动率目标风险动量在 2019-2021 周期的稳健性压力检验"
+statement = """
+H005 在 2022-2026 样本外港股取得夏普 0.95、回撤改善 10.7 个百分点。
+参照 H003 对 H002 做前序周期体检的做法，本假设将港股独立拆池（broad_hk，29 只港股，ratio 复权），
+在 2017-2018 训练选参，在包含 2019 震荡、2020 疫情暴跌反弹与 2021 港股科技熊市的 2019-2021 周期做压力检验。
+要求港股年化收益不低于同期 29 只港股等权买入持有，且最大回撤至少改善 5 个百分点。
+"""
+strategy = "vol_managed_momentum"
+pool = "broad_hk"
+adjust = "ratio"
+
+prior_exposure = "此前在 H005 训练段看过 2017-2021 整体港股夏普与 2022-2026 检验结果，但未单独拆分检验过 2017-2018 训练 + 2019-2021 样本外表现。"
+
+selection_metric = "sharpe"
+[param_grid]
+lookback_days = [189, 252]
+skip_days = [21]
+vol_window = [60]
+top_n = [10]
+buffer_ratio = [1.5]
+target_vol = [0.12, 0.15, 0.18]
+abs_filter = [true]
+rebalance_band = [0.25]
+
+[split]
+train = ["2017-01-01", "2018-12-31"]
+test = ["2019-01-01", "2021-12-31"]
+
+[criteria]
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.05
+min_trades = 20
