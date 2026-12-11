@@ -53,6 +53,8 @@ LONGBRIDGE_LANGUAGE=zh-CN
 |---|---|
 | 环境、配置与各新闻/行情接口自检（JSON） | `PYTHONPATH=src python -m prism_trader.watch doctor --check-network --json` |
 | 查看当前 `config/watch.toml` 计划（JSON） | `PYTHONPATH=src python -m prism_trader.watch plan --json` |
+| 安全修改或新增个股短线计划（自动校验写盘） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol 100.HK --buy-zone 195,210 --breakout 228 --take-profit 250 --stop-loss 185 --json` |
+| 安全移除个股短线计划 | `PYTHONPATH=src python -m prism_trader.watch plan-rm --symbol 2723.HK --json` |
 | 执行一次完整扫描并输出 JSON | `PYTHONPATH=src python -m prism_trader.watch scan --json` |
 | 执行一次完整扫描并输出 Markdown 简报 | `PYTHONPATH=src python -m prism_trader.watch scan --brief` |
 | 零凭证纯新闻扫描测试（JSON） | `PYTHONPATH=src python -m prism_trader.watch scan --news-only --json` |

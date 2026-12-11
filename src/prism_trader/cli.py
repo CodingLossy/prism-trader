@@ -589,6 +589,108 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    """只读输出全系统一键状态总览：FRED 宏观 + 通过策略信号与独立模拟盘 + 短线盯盘与事件复盘。"""
+    from prism_trader.dashboard.analytics import _macro_overview, _passed_hypotheses, _signals
+    from prism_trader.paper.engine import load_paper_status
+    from prism_trader.research.hypothesis import Ledger
+    from prism_trader.watch.journal import (
+        evaluate_journal_events,
+        load_daily_closes_from_duckdb,
+        load_journal_events,
+    )
+    from prism_trader.watch.monitor import load_watch_snapshot
+
+    ledger = Ledger(args.ledger)
+    passed = _passed_hypotheses(ledger)
+    with BarStore(args.db, read_only=True) as store:
+        macro = _macro_overview(store)
+        sig_groups = _signals(passed, store, args.pools_file, ledger)
+
+    latest_prices: dict[str, float] = {}
+    for g in sig_groups:
+        for item in g.get("items") or []:
+            if item.get("last_close") is not None:
+                latest_prices[item["symbol"]] = float(item["last_close"])
+
+    paper = load_paper_status(paper_dir=args.paper_dir, risk_file=args.risk_file, latest_prices=latest_prices)
+    watch_snap = load_watch_snapshot(config_path=args.watch_config, state_path=args.watch_state)
+    events = load_journal_events(args.watch_journal)
+    ev_syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
+    ev_prices = load_daily_closes_from_duckdb(ev_syms, args.db) if ev_syms else {}
+    watch_rev = evaluate_journal_events(events, ev_prices)
+
+    payload = {
+        "macro": macro,
+        "signals": sig_groups,
+        "paper": {
+            "kill_switch": paper["kill_switch"],
+            "local_account": paper["local_account"],
+            "hypothesis_accounts": paper.get("hypothesis_accounts") or {},
+        },
+        "watch": {
+            "scan_at": watch_snap.get("scan_at"),
+            "stocks": [
+                {
+                    "symbol": s["symbol"], "name": s["name"], "last_price": s.get("last_price"),
+                    "chg_pct": s.get("chg_pct"), "zone_status": s.get("zone_status"),
+                    "trend": (s.get("technicals") or {}).get("trend"),
+                    "net_inflow": s.get("net_inflow"),
+                }
+                for s in (watch_snap.get("stocks") or [])
+            ],
+            "active_alerts": len(watch_snap.get("active_alerts") or []),
+            "review": {
+                "total_events": watch_rev["total_events"],
+                "evaluated_events": watch_rev["evaluated_events"],
+                "pending_events": watch_rev["pending_events"],
+                "by_kind": watch_rev["by_kind"],
+            },
+        },
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print("=== prism-trader 全局状态总览 ===")
+    print("\n[1] 美联储 FRED 官方宏观状态:")
+    if macro:
+        for m in macro:
+            unit = "%" if m["unit"] == "%" else f" {m['unit']}"
+            chg = f" ({m['chg']:+.2f})" if m.get("chg") is not None else ""
+            print(f"  {m['series_id']:<13} {m['name']}: {m['value']:.2f}{unit}{chg}  [{m['obs_date']}]")
+    else:
+        print("  尚未拉取宏观数据（运行 `prism-trader fetch-macro`）")
+
+    print(f"\n[2] 通过检验的策略信号与前瞻模拟盘（熔断：{'已激活' if paper['kill_switch']['active'] else '正常'}）:")
+    for g in sig_groups:
+        active_items = [
+            f"{i['symbol']}({i['target_weight']:.1%})" if i.get("target_weight") is not None else i["symbol"]
+            for i in g.get("items") or []
+            if i.get("state") == "持有"
+        ]
+        summary_txt = ", ".join(active_items) if active_items else "全空仓防守"
+        print(f"  {g['id']} ({g['strategy_kind']}): 持仓信号 -> {summary_txt}")
+        sub = (paper.get("hypothesis_accounts") or {}).get(g["id"])
+        if sub:
+            pend = len(sub.get("pending_orders") or [])
+            pos = len(sub.get("positions") or [])
+            print(
+                f"    独立账本: US 权益 ${sub['equity']['US']:,.0f} (回撤 {sub['drawdown']['US']:.1%}) | "
+                f"持仓 {pos} 只 | 待成交 {pend} 笔"
+            )
+
+    print(f"\n[3] 短线个股盯盘与事件复盘（最近扫描：{watch_snap.get('scan_at') or '尚未扫描'}）:")
+    for s in payload["watch"]["stocks"]:
+        px = f"{s['last_price']:.2f} ({s['chg_pct']:+.2f}%)" if (s["last_price"] is not None and s["chg_pct"] is not None) else "无行情"
+        print(f"  {s['symbol']:<8} {s['name']:<10} {px:<20} [{s['zone_status']}]  {s['trend'] or '--'}")
+    print(
+        f"  事件复盘账本: 总记录 {watch_rev['total_events']} 条 | "
+        f"已结算 {watch_rev['evaluated_events']} 条 | 待验证 {watch_rev['pending_events']} 条"
+    )
+    return 0
+
+
 def _print_watch_snapshot(snap: dict) -> None:
     print(f"=== 短线盯盘扫描 {snap['scan_at']}（分钟周期 {snap['bar_period']}）===")
     for s in snap.get("stocks", []):
@@ -859,6 +961,16 @@ def build_parser() -> argparse.ArgumentParser:
     q.set_defaults(func=cmd_paper_check_longbridge)
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
     p.set_defaults(func=cmd_mcp)
+
+    p = sub.add_parser("report", help="只读输出全系统一键总览（FRED 宏观 + H002/H010 模拟盘 + 短线盯盘与事件复盘）")
+    p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
+    p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
+    p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))
+    p.add_argument("--watch-config", type=Path, default=Path("config/watch.toml"))
+    p.add_argument("--watch-state", type=Path, default=Path("data/watch_state.json"))
+    p.add_argument("--watch-journal", type=Path, default=Path("data/watch_events.jsonl"))
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("watch", help="个股短线计划监控、实时新闻与港交所公告聚合、微信提醒推送")
     p.add_argument("--config", type=Path, default=Path("config/watch.toml"), help="短线盯盘配置文件")

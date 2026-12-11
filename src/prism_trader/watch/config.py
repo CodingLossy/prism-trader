@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 DEFAULT_WATCH_FILE = Path("config/watch.toml")
@@ -143,3 +144,152 @@ def load_watch_config(path: Path = DEFAULT_WATCH_FILE) -> WatchConfig:
     if not stocks:
         raise ValueError(f"{path} 中至少需要配置一只 [[stocks]] 标的")
     return WatchConfig(settings=settings, stocks=tuple(stocks))
+
+
+def _toml_str(val: str) -> str:
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _toml_list_str(vals: tuple[str, ...]) -> str:
+    return "[" + ", ".join(_toml_str(v) for v in vals) + "]"
+
+
+def _fmt_num(val: float) -> str:
+    return str(int(val)) if float(val).is_integer() else f"{float(val):g}"
+
+
+def dump_watch_config(config: WatchConfig) -> str:
+    """将 WatchConfig 序列化为结构规范、可读性好的 TOML 文本。"""
+    s = config.settings
+    lines = [
+        "# 个股短线交易计划与实时新闻盯盘配置（prism-trader watch）",
+        "# 可直接编辑本文件，或通过 `python -m prism_trader.watch plan-set / plan-rm` 安全修改。",
+        "",
+        "[monitor]",
+        f"bar_period = {_toml_str(s.bar_period)}",
+        f"bar_count = {s.bar_count}",
+        f"alert_cooldown_minutes = {s.alert_cooldown_minutes}",
+        f"news_lookback_hours = {s.news_lookback_hours}",
+        f"max_news_per_symbol = {s.max_news_per_symbol}",
+        f"push_news_sentiment = {_toml_list_str(s.push_news_sentiment)}",
+    ]
+    for st in config.stocks:
+        lines.extend([
+            "",
+            "[[stocks]]",
+            f"symbol = {_toml_str(st.symbol)}",
+            f"name = {_toml_str(st.name)}",
+            f"lot_size = {st.lot_size}",
+            f"search_keywords = {_toml_list_str(st.search_keywords)}",
+            f"match_keywords = {_toml_list_str(st.match_keywords)}",
+        ])
+        if st.buy_zone is not None:
+            lines.append(f"buy_zone = [{_fmt_num(st.buy_zone[0])}, {_fmt_num(st.buy_zone[1])}]")
+        if st.breakout is not None:
+            lines.append(f"breakout = {_fmt_num(st.breakout)}")
+        if st.take_profit is not None:
+            lines.append(f"take_profit = {_fmt_num(st.take_profit)}")
+        if st.stop_loss is not None:
+            lines.append(f"stop_loss = {_fmt_num(st.stop_loss)}")
+        lines.append(f"intraday_move_pct = {_fmt_num(st.intraday_move_pct)}")
+        lines.append(f"max_notional = {_fmt_num(st.max_notional)}")
+        if st.thesis:
+            lines.append(f"thesis = {_toml_str(st.thesis)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def save_watch_config(config: WatchConfig, path: Path = DEFAULT_WATCH_FILE) -> WatchConfig:
+    """先校验序列化后的 TOML 可被完整解析，再原子替换写盘，避免写坏配置文件。"""
+    text = dump_watch_config(config)
+    # 写入前先在内存中做往返校验
+    tomllib.loads(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    validated = load_watch_config(tmp)
+    tmp.replace(path)
+    return validated
+
+
+def upsert_stock_plan(
+    path: Path,
+    symbol: str,
+    *,
+    name: str | None = None,
+    lot_size: int | None = None,
+    buy_zone: tuple[float, float] | None = None,
+    clear_buy_zone: bool = False,
+    breakout: float | None = None,
+    clear_breakout: bool = False,
+    take_profit: float | None = None,
+    clear_take_profit: bool = False,
+    stop_loss: float | None = None,
+    clear_stop_loss: bool = False,
+    intraday_move_pct: float | None = None,
+    max_notional: float | None = None,
+    thesis: str | None = None,
+    search_keywords: tuple[str, ...] | None = None,
+    match_keywords: tuple[str, ...] | None = None,
+) -> tuple[WatchConfig, StockPlan, bool]:
+    """安全更新已有标的或新增一只短线计划标的，返回 ``(新配置, 目标计划, 是否新增)``。"""
+    ticker, market, _ = _parse_symbol(symbol)
+    norm_sym = f"{ticker}.{market}"
+    cfg = load_watch_config(path)
+
+    existing_idx = next((i for i, s in enumerate(cfg.stocks) if s.symbol.upper() == norm_sym), None)
+    if existing_idx is not None:
+        cur = cfg.stocks[existing_idx]
+        updated = replace(
+            cur,
+            name=name.strip() if (name is not None and name.strip()) else cur.name,
+            lot_size=max(1, int(lot_size)) if lot_size is not None else cur.lot_size,
+            buy_zone=None if clear_buy_zone else (buy_zone if buy_zone is not None else cur.buy_zone),
+            breakout=None if clear_breakout else (_opt_float(breakout) if breakout is not None else cur.breakout),
+            take_profit=None if clear_take_profit else (_opt_float(take_profit) if take_profit is not None else cur.take_profit),
+            stop_loss=None if clear_stop_loss else (_opt_float(stop_loss) if stop_loss is not None else cur.stop_loss),
+            intraday_move_pct=max(0.5, float(intraday_move_pct)) if intraday_move_pct is not None else cur.intraday_move_pct,
+            max_notional=max(1000.0, float(max_notional)) if max_notional is not None else cur.max_notional,
+            thesis=thesis.strip() if thesis is not None else cur.thesis,
+            search_keywords=search_keywords if search_keywords else cur.search_keywords,
+            match_keywords=match_keywords if match_keywords else cur.match_keywords,
+        )
+        new_stocks = list(cfg.stocks)
+        new_stocks[existing_idx] = updated
+        created = False
+    else:
+        disp_name = (name or "").strip() or ticker
+        default_lot = 100 if market == "HK" else 1
+        default_match = tuple(dict.fromkeys([disp_name, ticker.zfill(5) if market == "HK" and ticker.isdigit() else ticker]))
+        updated = StockPlan(
+            symbol=norm_sym,
+            name=disp_name,
+            lot_size=max(1, int(lot_size)) if lot_size is not None else default_lot,
+            search_keywords=search_keywords if search_keywords else (disp_name,),
+            match_keywords=match_keywords if match_keywords else default_match,
+            buy_zone=None if clear_buy_zone else buy_zone,
+            breakout=None if clear_breakout else _opt_float(breakout),
+            take_profit=None if clear_take_profit else _opt_float(take_profit),
+            stop_loss=None if clear_stop_loss else _opt_float(stop_loss),
+            intraday_move_pct=max(0.5, float(intraday_move_pct)) if intraday_move_pct is not None else 5.0,
+            max_notional=max(1000.0, float(max_notional)) if max_notional is not None else 50_000.0,
+            thesis=(thesis or "").strip(),
+        )
+        new_stocks = [*cfg.stocks, updated]
+        created = True
+
+    saved = save_watch_config(WatchConfig(settings=cfg.settings, stocks=tuple(new_stocks)), path)
+    return saved, saved.by_symbol(norm_sym), created
+
+
+def remove_stock_plan(path: Path, symbol: str) -> WatchConfig:
+    """从配置中删除一只短线标的（至少保留 1 只标的）。"""
+    ticker, market, _ = _parse_symbol(symbol)
+    norm_sym = f"{ticker}.{market}"
+    cfg = load_watch_config(path)
+    remaining = tuple(s for s in cfg.stocks if s.symbol.upper() != norm_sym)
+    if len(remaining) == len(cfg.stocks):
+        raise KeyError(f"watch.toml 中没有配置标的 {norm_sym}")
+    if not remaining:
+        raise ValueError("watch.toml 中至少需要保留一只标的，无法删除最后一只")
+    return save_watch_config(WatchConfig(settings=cfg.settings, stocks=remaining), path)

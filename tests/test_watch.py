@@ -224,13 +224,15 @@ def test_dashboard_watch_endpoint_and_manual_order_preview(tmp_path: Path):
     db = tmp_path / "m.duckdb"
     with BarStore(db) as store:
         store.ingest({"SPY.US": demo_daily_bars("SPY.US", date(2024, 1, 1), date(2024, 3, 1))}, source="demo", adjust="forward")
-    state = DashboardState(db, pools, "t", watch_config=watch_cfg, watch_state=watch_state)
+    state = DashboardState(db, pools, "t", watch_config=watch_cfg, watch_state=watch_state, watch_journal=tmp_path / "j_dash.jsonl")
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         got = json.load(urllib.request.urlopen(f"{base}/api/watch"))
         assert got["stocks"][0]["symbol"] == "100.HK" and got["stocks"][0]["last_price"] == 200.0
+        rev = json.load(urllib.request.urlopen(f"{base}/api/watch/review"))
+        assert rev["total_events"] == 1 and "BUY_ZONE" in rev["by_kind"]
     finally:
         server.shutdown()
 
@@ -401,3 +403,58 @@ def test_watch_journal_dedup_and_forward_return_review(tmp_path: Path):
     assert rev["by_kind"]["NEW_FILING"]["avg_1d"] == pytest.approx((204.0 / 210.0) - 1.0, abs=1e-4)
     md = format_review_markdown(rev)
     assert "BUY_ZONE" in md and "+5.00%" in md and "+15.00%" in md
+
+
+def test_watch_plan_cli_set_add_and_remove_zero_heavy_deps(tmp_path: Path):
+    import os
+    import subprocess
+    import sys
+
+    watch_cfg = tmp_path / "watch.toml"
+    watch_cfg.write_text(WATCH_TOML, encoding="utf-8")
+
+    blocker = (
+        "import sys\n"
+        "BLOCKED = {'pandas', 'numpy', 'duckdb', 'pyarrow', 'nautilus_trader', 'mcp'}\n"
+        "class _Block:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in BLOCKED:\n"
+        "            raise ImportError(f'blocked heavy dep: {name}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _Block())\n"
+        "from prism_trader.watch.__main__ import main\n"
+        "raise SystemExit(main(sys.argv[1:]))\n"
+    )
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env = {**os.environ, "PYTHONPATH": src_dir}
+
+    def run_cli(*args: str) -> dict:
+        proc = subprocess.run(
+            [sys.executable, "-c", blocker, *args],
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False,
+        )
+        assert proc.returncode == 0, f"{args} failed: {proc.stderr}\n{proc.stdout}"
+        return json.loads(proc.stdout)
+
+    # 1. 更新已有标的价位与交易逻辑
+    r1 = run_cli(
+        "plan-set", "--config", str(watch_cfg), "--symbol", "100.hk",
+        "--buy-zone", "195,208", "--breakout", "228", "--take-profit", "255", "--stop-loss", "182",
+        "--thesis", "更新后的计划", "--json",
+    )
+    assert r1["action"] == "updated" and r1["stock"]["buy_zone"] == [195.0, 208.0]
+    assert r1["stock"]["stop_loss"] == 182.0 and r1["stock"]["thesis"] == "更新后的计划"
+
+    # 2. 新增一只美股自选标的
+    r2 = run_cli(
+        "plan-set", "--config", str(watch_cfg), "--symbol", "NVDA.US", "--name", "英伟达",
+        "--buy-zone", "120,128", "--breakout", "145", "--max-notional", "30000", "--json",
+    )
+    assert r2["action"] == "added" and r2["total_stocks"] == 2
+    assert r2["stock"]["market"] == "US" and r2["stock"]["lot_size"] == 1
+
+    # 3. 安全移除新增标的，配置保持可读合法
+    r3 = run_cli("plan-rm", "--config", str(watch_cfg), "--symbol", "NVDA.US", "--json")
+    assert r3["action"] == "removed" and r3["remaining_symbols"] == ["100.HK"]
+    reloaded = load_watch_config(watch_cfg)
+    assert reloaded.by_symbol("100.HK").take_profit == 255.0

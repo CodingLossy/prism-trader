@@ -70,6 +70,9 @@ def build_server(root: Path | None = None) -> MCPServer:
     results = root / "results"
     paper_dir = root / "data" / "paper"
     risk_file = root / "config" / "risk.toml"
+    watch_config = root / "config" / "watch.toml"
+    watch_state = root / "data" / "watch_state.json"
+    watch_journal = root / "data" / "watch_events.jsonl"
 
     server = MCPServer("prism-trader", instructions=INSTRUCTIONS, version="0.1.0")
 
@@ -114,6 +117,9 @@ def build_server(root: Path | None = None) -> MCPServer:
         with open_store() as store:
             cov = store.coverage()
             flags = safe_flags(store)
+            from prism_trader.dashboard.analytics import _macro_overview
+
+            macro = _macro_overview(store)
         coverage = {}
         for r in cov.itertuples():
             coverage.setdefault(r.symbol, {})[r.adjust] = {"bars": int(r.bars), "first": _iso(r.first_date),
@@ -126,10 +132,12 @@ def build_server(root: Path | None = None) -> MCPServer:
         return _plain({
             "pools": pools,
             "coverage": coverage,
+            "macro": macro,
             "suspicious_data_points": int(len(flags)),
             "hypotheses": {k: summary[k] for k in ("tested", "passed", "total_trials")}
             | {"count": len(summary["hypotheses"])},
             "kill_switch": paper["kill_switch"],
+            "hypothesis_accounts": sorted((paper.get("hypothesis_accounts") or {}).keys()),
             "latest_daily": None if daily is None else {
                 "run_at": daily.get("run_at"), "has_errors": daily.get("has_errors"),
                 "alerts": daily.get("alerts", []),
@@ -261,6 +269,54 @@ def build_server(root: Path | None = None) -> MCPServer:
             raise ToolError("还没有日报。运行 prism-trader daily 生成")
         return rep
 
+    # ------------------------------------------------------------ 官方宏观指标与短线盯盘（只读）
+
+    @server.tool(annotations=READ_ONLY)
+    def macro_indicators(series_id: str | None = None, limit: int = 30) -> dict[str, Any]:
+        """读取本地库中已入库的美联储 FRED 官方日度宏观指标（HY OAS、美债利差、VIX、10Y 收益率）。
+        不指定 series_id 返回全部 5 条核心指标最新读数；指定 series_id 返回该序列最近 limit 条历史。只读。"""
+        from prism_trader.dashboard.analytics import _macro_overview
+        from prism_trader.data.fred_source import FRED_MACRO_CATALOG
+
+        limit = max(1, min(int(limit), 500))
+        with open_store() as store:
+            latest = _macro_overview(store)
+            if not series_id:
+                return _plain({"latest": latest})
+            sid = series_id.strip().upper()
+            pairs = store.load_macro([sid]).get(sid) or []
+            if not pairs:
+                raise ToolError(f"本地库里没有宏观序列 {sid}，请先运行 prism-trader fetch-macro")
+            meta = FRED_MACRO_CATALOG.get(sid)
+            return _plain({
+                "series_id": sid,
+                "name": meta.name if meta else sid,
+                "unit": meta.unit if meta else "",
+                "total_points": len(pairs),
+                "observations": [{"date": d.isoformat(), "value": round(v, 4)} for d, v in pairs[-limit:]],
+            })
+
+    @server.tool(annotations=READ_ONLY)
+    def watch_snapshot() -> dict[str, Any]:
+        """读取最新短线个股盯盘快照（实时价、计划价位、分钟线技术位、资金净流入、活跃提醒与多源新闻公告）。只读。"""
+        from prism_trader.watch.monitor import load_watch_snapshot
+
+        return _plain(load_watch_snapshot(config_path=watch_config, state_path=watch_state))
+
+    @server.tool(annotations=READ_ONLY)
+    def watch_review() -> dict[str, Any]:
+        """读取短线事件持久化账本（data/watch_events.jsonl）并按本地日线统计 +1/+3/+5 个交易日收益与胜率。只读。"""
+        from prism_trader.watch.journal import (
+            evaluate_journal_events,
+            load_daily_closes_from_duckdb,
+            load_journal_events,
+        )
+
+        events = load_journal_events(watch_journal)
+        syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
+        prices = load_daily_closes_from_duckdb(syms, db_path) if syms else {}
+        return _plain(evaluate_journal_events(events, prices))
+
     # ------------------------------------------------------------ 回测
 
     @server.tool(annotations=READ_ONLY)
@@ -317,13 +373,21 @@ def _latest_json(directory: Path) -> dict[str, Any] | None:
 
 
 def _held_symbols(paper_dir: Path) -> list[str]:
-    path = paper_dir / "local_account.json"
-    if not path.exists():
-        return []
-    try:
-        return list(json.loads(path.read_text(encoding="utf-8")).get("positions", {}))
-    except (OSError, json.JSONDecodeError):
-        return []
+    syms: list[str] = []
+    paths = [paper_dir / "local_account.json"]
+    acct_dir = paper_dir / "accounts"
+    if acct_dir.exists():
+        paths.extend(sorted(acct_dir.glob("*.json")))
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            syms.extend(data.get("positions", {}).keys())
+            syms.extend(o.get("symbol") for o in data.get("pending_orders", []) if o.get("symbol"))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return list(dict.fromkeys(syms))
 
 
 def main() -> None:

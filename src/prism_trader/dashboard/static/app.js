@@ -893,6 +893,12 @@ async function fetchWatch() {
   return res.json();
 }
 
+async function fetchWatchReview() {
+  const res = await fetch("/api/watch/review", { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 function fmtInflow(v, currency) {
   if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
   const num = Number(v);
@@ -1077,11 +1083,70 @@ function renderLiveWatch(w) {
   renderWatchNewsList(w);
 }
 
+function renderWatchReview(rev) {
+  const metaEl = document.getElementById("watch-review-meta");
+  const bodyEl = document.getElementById("watch-review-body");
+  if (!metaEl || !bodyEl) return;
+
+  if (!rev || !rev.total_events) {
+    metaEl.textContent = "总记录 0 条";
+    bodyEl.innerHTML = emptyState("暂无事件账本记录。运行短线扫描触发提醒后会自动落盘到 data/watch_events.jsonl。");
+    return;
+  }
+
+  metaEl.textContent = `总记录 ${rev.total_events} 条 · 已结算 ${rev.evaluated_events} 条 · 待验证 ${rev.pending_events} 条`;
+  const kindLabel = {
+    STOP_LOSS: "触发止损",
+    TAKE_PROFIT: "到达止盈",
+    BREAKOUT: "突破关注位",
+    BUY_ZONE: "进入低吸区",
+    INTRADAY_MOVE: "盘中大涨/大跌",
+    VOLUME_SPIKE: "分钟线放量",
+    NEW_FILING: "官方公告",
+    NEW_NEWS: "新闻/快讯",
+  };
+  const cell = (avg, wr, n) => {
+    if (avg === null || avg === undefined || !n) return `<td class="col-num">—</td>`;
+    const wrTxt = wr !== null && wr !== undefined ? `${Math.round(Number(wr) * 100)}%` : "—";
+    return `<td class="col-num ${toneClass(avg)}">${fmtPct(avg, 1)}<div class="cell-sub">胜率 ${wrTxt} (n=${n})</div></td>`;
+  };
+  const rows = Object.entries(rev.by_kind || {})
+    .map(
+      ([kind, st]) => `
+      <tr>
+        <td class="col-left">${esc(kindLabel[kind] || kind)} <span class="stock-code">${esc(kind)}</span></td>
+        <td class="col-num">${st.events}</td>
+        ${cell(st.avg_1d, st.win_rate_1d, st.n_1d)}
+        ${cell(st.avg_3d, st.win_rate_3d, st.n_3d)}
+        ${cell(st.avg_5d, st.win_rate_5d, st.n_5d)}
+      </tr>`
+    )
+    .join("");
+  bodyEl.innerHTML = `
+    <table class="data-table compact">
+      <thead>
+        <tr>
+          <th class="col-left">提醒类型</th>
+          <th class="col-num">条数</th>
+          <th class="col-num">+1 交易日</th>
+          <th class="col-num">+3 交易日</th>
+          <th class="col-num">+5 交易日</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
 async function refreshWatchPanel() {
   try {
     renderLiveWatch(await fetchWatch());
   } catch (err) {
     console.warn("读取 /api/watch 失败:", err);
+  }
+  try {
+    renderWatchReview(await fetchWatchReview());
+  } catch (err) {
+    console.warn("读取 /api/watch/review 失败:", err);
   }
 }
 

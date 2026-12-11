@@ -18,6 +18,12 @@ from urllib.parse import parse_qs, urlparse
 from prism_trader.dashboard.analytics import load_dashboard_snapshot
 from prism_trader.pools import DEFAULT_POOLS_FILE
 from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE
+from prism_trader.watch.journal import (
+    DEFAULT_WATCH_JOURNAL,
+    evaluate_journal_events,
+    load_daily_closes_from_duckdb,
+    load_journal_events,
+)
 from prism_trader.watch.monitor import load_watch_snapshot
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -32,17 +38,25 @@ class DashboardState:
         *,
         watch_config: Path = DEFAULT_WATCH_FILE,
         watch_state: Path = DEFAULT_WATCH_STATE,
+        watch_journal: Path = DEFAULT_WATCH_JOURNAL,
     ) -> None:
         self.db_path = db_path
         self.pools_file = pools_file
         self.pool_name = pool_name
         self.watch_config = watch_config
         self.watch_state = watch_state
+        self.watch_journal = watch_journal
         self._snapshot: dict[str, Any] | None = None
         self._lock = threading.Lock()
 
     def watch_snapshot(self) -> dict[str, Any]:
         return load_watch_snapshot(config_path=self.watch_config, state_path=self.watch_state)
+
+    def watch_review(self) -> dict[str, Any]:
+        events = load_journal_events(self.watch_journal)
+        syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
+        prices = load_daily_closes_from_duckdb(syms, self.db_path) if syms else {}
+        return evaluate_journal_events(events, prices)
 
     def snapshot(self, *, refresh: bool = False) -> dict[str, Any]:
         with self._lock:  # 多个请求同时刷新时只算一次
@@ -108,6 +122,13 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
             if parsed.path == "/api/watch":
                 try:
                     self._send_json(state.watch_snapshot())
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+
+            if parsed.path == "/api/watch/review":
+                try:
+                    self._send_json(state.watch_review())
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return

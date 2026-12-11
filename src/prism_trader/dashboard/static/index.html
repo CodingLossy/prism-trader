@@ -79,6 +79,13 @@
               </div>
               <div class="watch-news-list" id="watch-news-list"></div>
             </div>
+            <div class="watch-news-block" id="watch-review-block" style="margin-top: 14px;">
+              <div class="watch-news-header">
+                <span class="watch-news-title">短线事件复盘统计（+1 / +3 / +5 交易日）</span>
+                <span class="watch-scan-meta" id="watch-review-meta">等待读取事件账本...</span>
+              </div>
+              <div id="watch-review-body"></div>
+            </div>
             <div class="meta-footnote">
               <span>刷新方式：命令行运行 <code>uv run prism-trader watch --loop --interval 60 --notify</code> 持续写入，看板每 30 秒自动同步</span>
               <span>人工确认下单：<code>uv run prism-trader watch-order --symbol 100.HK --side BUY</code></span>

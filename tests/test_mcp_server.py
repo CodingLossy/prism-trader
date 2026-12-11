@@ -35,11 +35,19 @@ def project(tmp_path: Path) -> Path:
             store.ingest(bars, source="demo", adjust=adjust)
         store.replace_flags(["SPY.US"], date(2024, 1, 1), date(2024, 12, 31),
                             [("SPY.US", date(2024, 3, 1), "价格不一致", "测试标记")])
+        store.ingest_macro({
+            "BAMLH0A0HYM2": [(date(2024, 12, 30), 3.45), (date(2024, 12, 31), 3.50)],
+            "VIXCLS": [(date(2024, 12, 30), 15.2), (date(2024, 12, 31), 16.0)],
+        })
         ledger = hy.Ledger(tmp_path / "research" / "ledger.jsonl")
         h = hy.find_hypothesis("P001", hdir)
         hy.register(h, ledger, tmp_path / "config" / "pools.toml")
         hy.train(h, store, ledger, pools_file=tmp_path / "config" / "pools.toml")
         hy.test(h, store, ledger, pools_file=tmp_path / "config" / "pools.toml")
+    (tmp_path / "config" / "watch.toml").write_text(
+        '[monitor]\nbar_period = "Min_15"\n[[stocks]]\nsymbol = "100.HK"\nname = "MINIMAX-W"\nlot_size = 20\n',
+        encoding="utf-8",
+    )
     return tmp_path
 
 
@@ -63,8 +71,11 @@ def test_all_tools_are_read_only_and_none_can_trade(project):
     tools = asyncio.run(build_server(project).list_tools())
     names = {t.name for t in tools}
     # 工具清单写死：以后加任何工具都会让这里失败，逼着重新审查它是不是只读
-    assert names == {"overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
-                     "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest"}
+    assert names == {
+        "overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
+        "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest",
+        "macro_indicators", "watch_snapshot", "watch_review",
+    }
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
 
 
@@ -91,6 +102,12 @@ def test_tools_return_data_without_touching_the_database(project):
     assert _call(server, "current_signals")["passed_hypotheses"] == ["P001"]
     assert _call(server, "paper_status")["kill_switch"]["active"] is False
     assert _call(server, "recent_backtests") == []
+    macro_all = _call(server, "macro_indicators")
+    assert {m["series_id"] for m in macro_all["latest"]} == {"BAMLH0A0HYM2", "VIXCLS"}
+    vix = _call(server, "macro_indicators", {"series_id": "VIXCLS", "limit": 5})
+    assert vix["observations"][-1]["value"] == 16.0
+    assert _call(server, "watch_snapshot")["stocks"][0]["symbol"] == "100.HK"
+    assert _call(server, "watch_review")["total_events"] == 0
 
     # 出错时给出说明，而不是崩溃（在协议层变成 is_error 结果，见 stdio 测试）
     from mcp.server.mcpserver.exceptions import ToolError
@@ -139,6 +156,6 @@ def test_stdio_session_end_to_end(project):
 
     tools, res, bt, err = asyncio.run(run())
     assert err.is_error and "库里没有 NOPE.US" in err.content[0].text
-    assert len(tools.tools) == 10
+    assert len(tools.tools) == 13
     assert not res.is_error and "P001" in res.content[0].text
     assert not bt.is_error and "探索性回测" in bt.content[0].text

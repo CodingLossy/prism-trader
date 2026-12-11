@@ -21,7 +21,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE, load_watch_config
+from prism_trader.watch.config import (
+    DEFAULT_WATCH_FILE,
+    DEFAULT_WATCH_STATE,
+    load_watch_config,
+    remove_stock_plan,
+    upsert_stock_plan,
+)
 from prism_trader.watch.journal import (
     DEFAULT_WATCH_JOURNAL,
     evaluate_journal_events,
@@ -150,6 +156,78 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_buy_zone(raw: str | None) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    parts = [p.strip() for p in raw.replace("~", ",").replace("-", ",").split(",") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"--buy-zone 格式应为 下沿,上沿（例如 190,205），收到 {raw!r}")
+    lo, hi = float(parts[0]), float(parts[1])
+    if lo <= 0 or hi < lo:
+        raise ValueError(f"--buy-zone 区间无效：{lo}, {hi}")
+    return (lo, hi)
+
+
+def _parse_csv_keywords(raw: str | None) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    items = tuple(x.strip() for x in raw.replace("，", ",").split(",") if x.strip())
+    return items or None
+
+
+def _cmd_plan_set(args: argparse.Namespace) -> int:
+    clear_bz = (args.buy_zone or "").strip().lower() in ("none", "clear")
+    bz = None if clear_bz else _parse_buy_zone(args.buy_zone)
+    cfg, updated, created = upsert_stock_plan(
+        args.config,
+        args.symbol,
+        name=args.name,
+        lot_size=args.lot_size,
+        buy_zone=bz,
+        clear_buy_zone=clear_bz,
+        breakout=args.breakout,
+        take_profit=args.take_profit,
+        stop_loss=args.stop_loss,
+        intraday_move_pct=args.move_pct,
+        max_notional=args.max_notional,
+        thesis=args.thesis,
+        search_keywords=_parse_csv_keywords(args.search_keywords),
+        match_keywords=_parse_csv_keywords(args.match_keywords),
+    )
+    payload = {
+        "action": "added" if created else "updated",
+        "config_file": str(args.config).replace("\\", "/"),
+        "stock": {**asdict(updated), "market": updated.market, "currency": updated.currency},
+        "total_stocks": len(cfg.stocks),
+    }
+    if args.json:
+        _print_json(payload)
+    else:
+        verb = "已新增" if created else "已更新"
+        bz_txt = f"{updated.buy_zone[0]}-{updated.buy_zone[1]}" if updated.buy_zone else "--"
+        print(
+            f"{verb} {updated.symbol} {updated.name} | "
+            f"低吸 {bz_txt} / 突破 {updated.breakout or '--'} / "
+            f"止盈 {updated.take_profit or '--'} / 止损 {updated.stop_loss or '--'} | "
+            f"当前共 {len(cfg.stocks)} 只标的"
+        )
+    return 0
+
+
+def _cmd_plan_rm(args: argparse.Namespace) -> int:
+    cfg = remove_stock_plan(args.config, args.symbol)
+    payload = {
+        "action": "removed",
+        "symbol": args.symbol.strip().upper(),
+        "remaining_symbols": cfg.symbols,
+    }
+    if args.json:
+        _print_json(payload)
+    else:
+        print(f"已移除 {payload['symbol']}，当前剩余标的：{', '.join(cfg.symbols)}")
+    return 0
+
+
 def _cmd_review(args: argparse.Namespace) -> int:
     events = load_journal_events(args.journal)
     syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
@@ -208,6 +286,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", type=Path, default=DEFAULT_WATCH_FILE)
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.set_defaults(func=_cmd_plan)
+
+    p = sub.add_parser("plan-set", help="安全更新或新增 config/watch.toml 中的个股短线计划（自动校验后原子写盘）")
+    p.add_argument("--config", type=Path, default=DEFAULT_WATCH_FILE)
+    p.add_argument("--symbol", required=True, help="股票代码，例如 100.HK 或 NVDA.US")
+    p.add_argument("--name", help="中文或简称名称")
+    p.add_argument("--lot-size", type=int, help="每手股数（港股按真实每手，美股为 1）")
+    p.add_argument("--buy-zone", help="计划低吸区间，格式 下沿,上沿（例如 190,205；传 clear 清空）")
+    p.add_argument("--breakout", type=float, help="放量突破关注位")
+    p.add_argument("--take-profit", type=float, help="目标止盈位")
+    p.add_argument("--stop-loss", type=float, help="硬止损位")
+    p.add_argument("--move-pct", type=float, help="盘中涨跌幅异动提醒阈值（百分比）")
+    p.add_argument("--max-notional", type=float, help="单只计划最大仓位金额")
+    p.add_argument("--thesis", help="交易逻辑说明")
+    p.add_argument("--search-keywords", help="逗号分隔的新闻搜索关键词")
+    p.add_argument("--match-keywords", help="逗号分隔的新闻标题匹配关键词")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p.set_defaults(func=_cmd_plan_set)
+
+    p = sub.add_parser("plan-rm", help="安全移除 config/watch.toml 中的某只标的（至少保留 1 只）")
+    p.add_argument("--config", type=Path, default=DEFAULT_WATCH_FILE)
+    p.add_argument("--symbol", required=True, help="要移除的股票代码")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p.set_defaults(func=_cmd_plan_rm)
 
     p = sub.add_parser("review", help="复盘事件账本中各类提醒与新闻触发后 +1/+3/+5 个交易日的收益与胜率")
     p.add_argument("--journal", type=Path, default=DEFAULT_WATCH_JOURNAL, help="事件账本文件路径")
