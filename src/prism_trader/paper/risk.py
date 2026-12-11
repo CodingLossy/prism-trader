@@ -44,6 +44,8 @@ class RiskConfig:
     fee_rate: dict[str, float] = field(default_factory=lambda: {"US": 0.0005, "HK": 0.0013})
     # 长桥模拟盘限价单相对参考价的缓冲（买入加价、卖出减价）
     longbridge_limit_buffer: float = 0.03
+    # 长桥模拟盘单市场参与跟单的资金预算上限（0 表示按实际账户净资产计算）
+    longbridge_capital_cap: dict[str, float] = field(default_factory=lambda: {"US": 0.0, "HK": 0.0})
 
 
 def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
@@ -55,6 +57,7 @@ def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
     auto_mode = g.get("auto_halt_mode", "close_only")
     if auto_mode not in ("halt", "close_only"):
         raise ValueError(f"auto_halt_mode 只能是 'halt' 或 'close_only'，收到 {auto_mode!r}")
+    lb = raw.get("longbridge_broker", {})
     return RiskConfig(
         require_passed_hypothesis=bool(g.get("require_passed_hypothesis", True)),
         max_data_age_days=int(g.get("max_data_age_days", 4)),
@@ -72,7 +75,11 @@ def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
             "US": float(local.get("fee_rate_us", 0.0005)),
             "HK": float(local.get("fee_rate_hk", 0.0013)),
         },
-        longbridge_limit_buffer=float(raw.get("longbridge_broker", {}).get("limit_buffer", 0.03)),
+        longbridge_limit_buffer=float(lb.get("limit_buffer", 0.03)),
+        longbridge_capital_cap={
+            "US": max(0.0, float(lb.get("capital_cap_us", 0.0))),
+            "HK": max(0.0, float(lb.get("capital_cap_hk", 0.0))),
+        },
     )
 
 
@@ -256,6 +263,7 @@ class RiskGuard:
         market_cash: float,
         pending_daily_orders: int = 0,
         pending_daily_notional: float = 0.0,
+        broker: str = "local",
     ) -> RiskDecision:
         checks: list[dict[str, Any]] = []
 
@@ -336,11 +344,13 @@ class RiskGuard:
                 f"卖出 {intent.quantity} 股，当前持仓 {intent.current_quantity} 股",
             )
 
-        # 8. 单日订单笔数、单日金额与同日幂等去重
+        # 8. 单日订单笔数、单日金额与同日幂等去重（按 broker 通道隔离，支持本地与长桥模拟盘并行对照）
         today_submitted = [
             e
             for e in self.audit.entries()
-            if e.get("event") == "order_submitted" and e.get("trade_date") == intent.trade_date
+            if e.get("event") == "order_submitted"
+            and e.get("trade_date") == intent.trade_date
+            and (e.get("broker") or "local") == broker
         ]
         daily_orders = len(today_submitted) + pending_daily_orders + 1
         orders_ok = daily_orders <= self.config.max_daily_orders

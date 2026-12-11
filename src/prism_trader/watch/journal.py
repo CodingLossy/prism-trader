@@ -126,18 +126,24 @@ def load_daily_closes_from_duckdb(
     con = None
     try:
         con = duckdb.connect(str(db_path), read_only=True)
-        rows = con.execute(
-            """
-            SELECT symbol, CAST(trade_date AS VARCHAR) AS d, close
-            FROM daily_bars
-            WHERE adjust = ? AND symbol IN (SELECT unnest(?::VARCHAR[]))
-            ORDER BY symbol, trade_date
-            """,
-            [adjust, sorted(set(symbols))],
-        ).fetchall()
-        for sym, d_str, close_px in rows:
-            if close_px is not None and float(close_px) > 0:
-                out.setdefault(str(sym), []).append((str(d_str)[:10], float(close_px)))
+        pending = sorted(set(symbols))
+        # 优先使用指定复权口径（默认 ratio），缺失该口径的标的再依次回退 forward / none
+        for adj in dict.fromkeys((adjust, "forward", "none")):
+            if not pending:
+                break
+            rows = con.execute(
+                """
+                SELECT symbol, CAST(trade_date AS VARCHAR) AS d, close
+                FROM daily_bars
+                WHERE adjust = ? AND symbol IN (SELECT unnest(?::VARCHAR[]))
+                ORDER BY symbol, trade_date
+                """,
+                [adj, pending],
+            ).fetchall()
+            for sym, d_str, close_px in rows:
+                if close_px is not None and float(close_px) > 0:
+                    out.setdefault(str(sym), []).append((str(d_str)[:10], float(close_px)))
+            pending = [s for s in pending if s not in out]
     except Exception:  # noqa: BLE001
         return {}
     finally:

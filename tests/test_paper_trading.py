@@ -780,3 +780,87 @@ def test_reconcile_handles_hk_ahead_of_us_timezone_gap(paper_env):
     assert rep.start_date == "2024-12-31"
     assert not rep.message
     assert set(rep.equity) == {"US", "HK"}
+
+
+def test_daily_evaluates_watch_journal_and_includes_in_report(paper_env, tmp_path):
+    from prism_trader.ops.daily import run_daily
+
+    _, pools, db, ledger, paper_dir, *_ = paper_env
+    risk = tmp_path / "risk.toml"
+    risk.write_text("", encoding="utf-8")
+    journal = tmp_path / "watch_events.jsonl"
+    journal.write_text(
+        json.dumps(
+            {
+                "event_id": "ev-001",
+                "symbol": "SPY.US",
+                "kind": "BUY_ZONE",
+                "trade_date": "2024-12-10",
+                "price_at_event": 100.0,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    rep = run_daily(
+        db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+        extra_pools=(), fetcher=None, macro_fetcher=None,
+        watch_journal=journal,
+        today=date(2025, 1, 1), now_utc=pd.Timestamp("2025-01-01 22:30", tz="UTC"),
+        report_dir=tmp_path / "daily",
+    )
+    assert not rep.has_errors
+    assert rep.watch_review["total_events"] == 1
+    assert rep.watch_review["evaluated_events"] == 1
+    assert "短线复盘：事件账本总计 1 条，已结算 1 条" in rep.text()
+
+
+def test_longbridge_paper_broker_isolation_and_capital_cap(paper_env):
+    from prism_trader.paper.broker import AccountSnapshot
+
+    _, pools, db, ledger, paper_dir, cfg, audit, ks, _, local_broker, now = paper_env
+    capped_cfg = RiskConfig(
+        max_order_notional={"US": 100_000.0, "HK": 800_000.0},
+        max_daily_notional={"US": 200_000.0, "HK": 1_600_000.0},
+        longbridge_capital_cap={"US": 100_000.0, "HK": 800_000.0},
+    )
+    guard = RiskGuard(capped_cfg, ks, audit, ledger)
+
+    class _HugeLongbridgeStub:
+        mode_label = "longbridge-paper"
+
+        def snapshot(self, latest_prices, *, persist_peaks=False):
+            return AccountSnapshot(
+                broker=self.mode_label,
+                cash={"US": 5_000_000.0, "HK": 14_000_000.0},
+                equity={"US": 5_000_000.0, "HK": 14_000_000.0},
+                peak_equity={"US": 5_000_000.0, "HK": 14_000_000.0},
+                drawdown={"US": 0.0, "HK": 0.0},
+                positions={},
+            )
+
+        def submit_order(self, intent):
+            raise AssertionError("dry-run should not submit")
+
+        def settle(self, next_open):
+            return []
+
+    # 先在 local 模拟盘提交当日订单，再验证同一天切到 longbridge-paper 不会触发跨通道幂等拦截且受资金上限约束
+    with BarStore(db) as store:
+        local_plan = execute_plan(
+            "P001", store=store, ledger=ledger, broker=local_broker, risk_guard=guard,
+            pools_file=pools, execute=True, now_utc=now,
+        )
+        assert len(local_plan.receipts) >= 1
+        lb_plan = plan_orders(
+            "P001", store=store, ledger=ledger, broker=_HugeLongbridgeStub(), risk_guard=guard,
+            pools_file=pools, now_utc=now,
+        )
+    assert lb_plan.orders
+    assert all(o.decision.approved for o in lb_plan.orders), [o.decision.failed_reasons for o in lb_plan.orders]
+    for o in lb_plan.orders:
+        cap = capped_cfg.longbridge_capital_cap[o.intent.market]
+        assert o.intent.notional <= cap
+

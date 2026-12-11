@@ -553,6 +553,8 @@ def cmd_daily(args: argparse.Namespace) -> int:
         fallback_fetcher=None if args.skip_fetch or args.no_fallback else tencent_fetcher,
         xcheck_days=0 if args.skip_fetch else args.xcheck_days,
         reference_factory=yahoo_reference if args.xcheck_source == "yahoo" else tencent_reference,
+        watch_config=args.watch_config,
+        watch_journal=args.watch_journal,
     )
     print(report.text())
     print("\n日报已保存到 results/daily/")
@@ -632,10 +634,12 @@ def cmd_report(args: argparse.Namespace) -> int:
             "scan_at": watch_snap.get("scan_at"),
             "stocks": [
                 {
-                    "symbol": s["symbol"], "name": s["name"], "last_price": s.get("last_price"),
+                    "symbol": s["symbol"], "name": s["name"], "currency": s.get("currency"),
+                    "last_price": s.get("last_price"),
                     "chg_pct": s.get("chg_pct"), "zone_status": s.get("zone_status"),
                     "trend": (s.get("technicals") or {}).get("trend"),
                     "net_inflow": s.get("net_inflow"),
+                    "holding": s.get("holding"),
                 }
                 for s in (watch_snap.get("stocks") or [])
             ],
@@ -675,15 +679,28 @@ def cmd_report(args: argparse.Namespace) -> int:
         if sub:
             pend = len(sub.get("pending_orders") or [])
             pos = len(sub.get("positions") or [])
-            print(
-                f"    独立账本: US 权益 ${sub['equity']['US']:,.0f} (回撤 {sub['drawdown']['US']:.1%}) | "
-                f"持仓 {pos} 只 | 待成交 {pend} 笔"
-            )
+            mkts = sorted({i.get("market") for i in (g.get("items") or []) if i.get("market")}) or ["US", "HK"]
+            eq_parts = []
+            for m_code in mkts:
+                prefix = "HK$" if m_code == "HK" else "$"
+                eq_parts.append(f"{m_code} 权益 {prefix}{sub['equity'][m_code]:,.0f} (回撤 {sub['drawdown'][m_code]:.1%})")
+            print(f"    独立账本: {' / '.join(eq_parts)} | 持仓 {pos} 只 | 待成交 {pend} 笔")
 
     print(f"\n[3] 短线个股盯盘与事件复盘（最近扫描：{watch_snap.get('scan_at') or '尚未扫描'}）:")
     for s in payload["watch"]["stocks"]:
         px = f"{s['last_price']:.2f} ({s['chg_pct']:+.2f}%)" if (s["last_price"] is not None and s["chg_pct"] is not None) else "无行情"
-        print(f"  {s['symbol']:<8} {s['name']:<10} {px:<20} [{s['zone_status']}]  {s['trend'] or '--'}")
+        hold = s.get("holding")
+        hold_txt = ""
+        if hold and hold.get("shares"):
+            ccy = s.get("currency") or ""
+            cost_s = f"成本 {hold['avg_cost']:g}" if hold.get("avg_cost") is not None else "成本 --"
+            pnl_s = (
+                f" 浮盈亏 {hold['unrealized_pnl']:+,.2f} {ccy} ({hold['unrealized_pnl_pct']:+.1%})"
+                if (hold.get("unrealized_pnl") is not None and hold.get("unrealized_pnl_pct") is not None)
+                else ""
+            )
+            hold_txt = f"  | 持仓 {hold['shares']} 股 {cost_s}{pnl_s}"
+        print(f"  {s['symbol']:<8} {s['name']:<10} {px:<20} [{s['zone_status']}]  {s['trend'] or '--'}{hold_txt}")
     print(
         f"  事件复盘账本: 总记录 {watch_rev['total_events']} 条 | "
         f"已结算 {watch_rev['evaluated_events']} 条 | 待验证 {watch_rev['pending_events']} 条"
@@ -707,6 +724,16 @@ def _print_watch_snapshot(snap: dict) -> None:
             f"  {s['symbol']:<8} {s['name']:<10} {px_txt:<14} {chg_txt:<8} "
             f"[{s['zone_status']}]  {tech.get('trend', '--')}  {rsi}  {vr}  {flow_txt}"
         )
+        hold = s.get("holding")
+        if hold and hold.get("shares"):
+            cost_s = f"{hold['avg_cost']:g}" if hold.get("avg_cost") is not None else "--"
+            mv_s = f"{hold['market_value']:,.2f}" if hold.get("market_value") is not None else "--"
+            pnl_s = (
+                f"{hold['unrealized_pnl']:+,.2f} {s['currency']} ({hold['unrealized_pnl_pct']:+.2%})"
+                if (hold.get("unrealized_pnl") is not None and hold.get("unrealized_pnl_pct") is not None)
+                else "--"
+            )
+            print(f"    真实持仓: {hold['shares']} 股 | 成本 {cost_s} | 市值 {mv_s} {s['currency']} | 浮盈亏 {pnl_s}")
         for a in s.get("alerts") or []:
             print(f"    ! [{a['level']}] {a['message']}")
     new_alerts = snap.get("new_alerts") or []
@@ -1011,6 +1038,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
     p.add_argument("--paper-dir", type=Path, default=Path("data/paper"))
     p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))
+    p.add_argument("--watch-config", type=Path, default=Path("config/watch.toml"))
+    p.add_argument("--watch-journal", type=Path, default=Path("data/watch_events.jsonl"))
     p.set_defaults(func=cmd_daily)
     return parser
 

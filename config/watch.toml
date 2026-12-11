@@ -1,20 +1,13 @@
 # 个股短线交易计划与实时新闻盯盘配置（prism-trader watch）
-#
-# 用法：
-#   uv run prism-trader watch --once                  # 立即抓一次实时行情 + 多源新闻并刷新看板
-#   uv run prism-trader watch --loop --interval 60 --notify   # 盘中每 60 秒盯盘并推送微信提醒
-#   uv run prism-trader watch --test-notify           # 发送一条测试消息检查微信推送
-#
-# 下面的价位（buy_zone / breakout / take_profit / stop_loss）按 2026-12-10 盘中价给出示例占位，
-# 主人可以随时按自己的真实交易计划修改，修改后下一次扫描自动生效。
+# 可直接编辑本文件，或通过 `python -m prism_trader.watch plan-set / plan-rm` 安全修改。
 
 [monitor]
-bar_period = "Min_15"           # 盘中技术指标使用的分钟周期（Min_5 / Min_15 / Min_30 / Min_60）
-bar_count = 40                  # 每次拉取最近多少根分钟 K 线计算 EMA 与 RSI14
-alert_cooldown_minutes = 30     # 同一只股票同一类触价提醒的冷却时间（分钟），避免刷屏
-news_lookback_hours = 72        # 看板保留最近多少小时内的新闻与公告
-max_news_per_symbol = 15        # 每只股票最多保留的新闻条数
-push_news_sentiment = ["利好", "利空"]  # 哪些情绪标签的新闻会主动推送微信（官方公告始终推送）
+bar_period = "Min_15"
+bar_count = 40
+alert_cooldown_minutes = 30
+news_lookback_hours = 72
+max_news_per_symbol = 15
+push_news_sentiment = ["利好", "利空"]
 
 [[stocks]]
 symbol = "100.HK"
@@ -22,12 +15,12 @@ name = "MINIMAX-W"
 lot_size = 20
 search_keywords = ["MINIMAX 港股", "MINIMAX-W"]
 match_keywords = ["MINIMAX", "MiniMax", "稀宇", "00100"]
-buy_zone = [188.0, 202.0]       # 计划回踩低吸区间（HKD）
-breakout = 226.0                # 放量突破关注位（HKD）
-take_profit = 245.0             # 第一目标止盈位（HKD）
-stop_loss = 175.0               # 硬止损位（HKD）
-intraday_move_pct = 6.0         # 盘中涨跌幅绝对值达到该百分比时提醒
-max_notional = 50000            # 单只计划最大仓位金额（HKD）
+buy_zone = [188, 202]
+breakout = 226
+take_profit = 245
+stop_loss = 175
+intraday_move_pct = 6
+max_notional = 50000
 thesis = "港股大模型核心标的，高弹性高波动；只做回踩支撑或放量突破，严格控仓并盯紧盘中资金流与大模型产业新闻。"
 
 [[stocks]]
@@ -38,11 +31,13 @@ search_keywords = ["零跑汽车"]
 match_keywords = ["零跑", "LEAPMOTOR", "09863"]
 buy_zone = [25.5, 26.8]
 breakout = 28.5
-take_profit = 31.5
+take_profit = 34
 stop_loss = 24.2
-intraday_move_pct = 5.0
+intraday_move_pct = 5
 max_notional = 50000
-thesis = "新势力销量与出海进展驱动，重点跟踪月度交付数据、新车型定价与合作公告。"
+holding_shares = 600
+avg_cost = 32.25
+thesis = "真实持仓 600 股（成本 32.25 HKD）；新势力销量与出海进展驱动，重点跟踪月度交付数据、新车型定价与合作公告（低吸/突破/止盈/止损为参考占位，可按实际计划调整）。"
 
 [[stocks]]
 symbol = "2723.HK"
@@ -54,6 +49,22 @@ buy_zone = [18.3, 19.3]
 breakout = 21.2
 take_profit = 23.5
 stop_loss = 17.5
-intraday_move_pct = 5.0
+intraday_move_pct = 5
 max_notional = 30000
 thesis = "AI 智能体应用与营销科技小盘标的，流动性偏小、波动快，严控单笔金额并关注产品发布与港交所公告。"
+
+[[stocks]]
+symbol = "QQQ.US"
+name = "纳指100 ETF"
+lot_size = 1
+search_keywords = ["QQQ Nasdaq 100", "纳斯达克100 ETF"]
+match_keywords = ["QQQ", "Nasdaq 100", "纳斯达克", "纳指"]
+buy_zone = [610, 625]
+breakout = 662
+take_profit = 700
+stop_loss = 590
+intraday_move_pct = 2.5
+max_notional = 5000
+holding_shares = 1
+avg_cost = 662
+thesis = "真实持仓 1 股（成本 662.00 USD）；美股科技宽基核心配置，关注美联储利率动向与大型科技财报（突破位暂设回本价 662，其余价位为参考占位）。"

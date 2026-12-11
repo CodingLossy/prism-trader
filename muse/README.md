@@ -53,7 +53,7 @@ LONGBRIDGE_LANGUAGE=zh-CN
 |---|---|
 | 环境、配置与各新闻/行情接口自检（JSON） | `PYTHONPATH=src python -m prism_trader.watch doctor --check-network --json` |
 | 查看当前 `config/watch.toml` 计划（JSON） | `PYTHONPATH=src python -m prism_trader.watch plan --json` |
-| 安全修改或新增个股短线计划（自动校验写盘） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol 100.HK --buy-zone 195,210 --breakout 228 --take-profit 250 --stop-loss 185 --json` |
+| 安全修改或新增个股短线计划（支持同步真实持仓股数与成本价） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol 9863.HK --holding-shares 600 --avg-cost 32.25 --buy-zone 25,26.5 --take-profit 33 --stop-loss 24 --json` |
 | 安全移除个股短线计划 | `PYTHONPATH=src python -m prism_trader.watch plan-rm --symbol 2723.HK --json` |
 | 执行一次完整扫描并输出 JSON | `PYTHONPATH=src python -m prism_trader.watch scan --json` |
 | 执行一次完整扫描并输出 Markdown 简报 | `PYTHONPATH=src python -m prism_trader.watch scan --brief` |
@@ -71,7 +71,8 @@ LONGBRIDGE_LANGUAGE=zh-CN
 - `stocks[]`：每只标的的卡片对象：
   - 基本信息：`symbol`、`name`、`market`、`currency`、`lot_size`、`thesis`
   - 实时行情：`last_price`、`prev_close`、`open`、`high`、`low`、`chg_pct`、`volume`、`turnover`、`net_inflow`
-  - 计划区间：`plan.buy_zone`、`plan.breakout`、`plan.take_profit`、`plan.stop_loss`、`plan.intraday_move_pct`、`plan.max_notional`
+  - 计划区间：`plan.buy_zone`、`plan.breakout`、`plan.take_profit`、`plan.stop_loss`、`plan.intraday_move_pct`、`plan.max_notional`、`plan.holding_shares`、`plan.avg_cost`
+  - 真实持仓估值（有持仓时非空）：`holding.shares`、`holding.avg_cost`、`holding.cost_basis`、`holding.market_value`、`holding.unrealized_pnl`、`holding.unrealized_pnl_pct`
   - 判定结果：`zone_status`（`触发止损` / `到达止盈` / `突破关注位` / `进入低吸区` / `观察区间` / `无行情`）、`alerts[]`
   - 短线技术位：`technicals.trend`、`technicals.ema5`、`technicals.ema20`、`technicals.rsi14`、`technicals.vol_ratio`、`technicals.volume_spike`、`technicals.sparkline`
 - `new_alerts[]`：本轮**首次触发或冷却到期后新产生**的提醒（已自动按 `alert_cooldown_minutes` 和已读新闻 ID 去重）。当该数组非空时才需要主动推送给用户。

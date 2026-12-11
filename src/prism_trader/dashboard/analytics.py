@@ -27,7 +27,11 @@ from prism_trader.backtest.runner import BacktestParams, run_backtest
 from prism_trader.backtest.strategies import get_strategy
 from prism_trader.data.store import BarStore
 from prism_trader.markets import MARKETS, split_symbol
-from prism_trader.paper.engine import compute_global_tsmom_signals, load_paper_status
+from prism_trader.paper.engine import (
+    compute_global_tsmom_signals,
+    compute_low_vol_defense_signals,
+    load_paper_status,
+)
 from prism_trader.paper.risk import DEFAULT_RISK_FILE
 from prism_trader.pools import DEFAULT_POOLS_FILE, Pool, load_pool
 from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, PoolChangedError, check_pool, locked_pool_symbols
@@ -239,7 +243,7 @@ def _signals(
             "items": [],
             "unsupported": None,
         }
-        if reg["strategy"] not in ("ma_cross", "global_tsmom"):
+        if reg["strategy"] not in ("ma_cross", "global_tsmom", "low_vol_defense"):
             group["unsupported"] = f"策略 {reg['strategy']} 暂不支持在看板上计算信号"
             groups.append(group)
             continue
@@ -268,7 +272,7 @@ def _signals(
                     "last_date": df.index[-1].tz_convert(market.tz).date().isoformat(),
                     **sig,
                 })
-        else:
+        elif reg["strategy"] == "global_tsmom":
             raw_sigs = compute_global_tsmom_signals(data, pool.symbols, params)
             raw_sigs.sort(key=lambda x: (-x["target_weight"], x["symbol"]))
             for s in raw_sigs:
@@ -280,6 +284,19 @@ def _signals(
                     "prev_weight": _f(s["prev_weight"]),
                     "excess_ret": _f(s["excess_ret"]),
                     "vol_60d": _f(s["vol_60d"]),
+                })
+        else:
+            raw_sigs = compute_low_vol_defense_signals(data, pool.symbols, params)
+            for s in raw_sigs:
+                group["items"].append({
+                    **s,
+                    **_meta(s["symbol"]),
+                    "last_close": _f(s["last_close"]),
+                    "target_weight": _f(s["target_weight"]),
+                    "prev_weight": _f(s["prev_weight"]),
+                    "realized_vol": _f(s["realized_vol"]),
+                    "trend_ma": _f(s["trend_ma"]),
+                    "gap_to_trend": _f(s["gap_to_trend"]),
                 })
         groups.append(group)
     return groups

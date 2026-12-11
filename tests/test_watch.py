@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -436,25 +436,68 @@ def test_watch_plan_cli_set_add_and_remove_zero_heavy_deps(tmp_path: Path):
         assert proc.returncode == 0, f"{args} failed: {proc.stderr}\n{proc.stdout}"
         return json.loads(proc.stdout)
 
-    # 1. 更新已有标的价位与交易逻辑
+    # 1. 更新已有标的价位、真实持仓与交易逻辑
     r1 = run_cli(
         "plan-set", "--config", str(watch_cfg), "--symbol", "100.hk",
         "--buy-zone", "195,208", "--breakout", "228", "--take-profit", "255", "--stop-loss", "182",
+        "--holding-shares", "200", "--avg-cost", "210.5",
         "--thesis", "更新后的计划", "--json",
     )
     assert r1["action"] == "updated" and r1["stock"]["buy_zone"] == [195.0, 208.0]
     assert r1["stock"]["stop_loss"] == 182.0 and r1["stock"]["thesis"] == "更新后的计划"
+    assert r1["stock"]["holding_shares"] == 200 and r1["stock"]["avg_cost"] == 210.5
 
-    # 2. 新增一只美股自选标的
+    # 2. 新增一只美股自选标的（带真实持仓）
     r2 = run_cli(
         "plan-set", "--config", str(watch_cfg), "--symbol", "NVDA.US", "--name", "英伟达",
-        "--buy-zone", "120,128", "--breakout", "145", "--max-notional", "30000", "--json",
+        "--buy-zone", "120,128", "--breakout", "145", "--max-notional", "30000",
+        "--holding-shares", "10", "--avg-cost", "130.0", "--json",
     )
     assert r2["action"] == "added" and r2["total_stocks"] == 2
     assert r2["stock"]["market"] == "US" and r2["stock"]["lot_size"] == 1
+    assert r2["stock"]["holding_shares"] == 10 and r2["stock"]["avg_cost"] == 130.0
+
+    # 2b. 验证清空持仓
+    r2_clr = run_cli("plan-set", "--config", str(watch_cfg), "--symbol", "100.HK", "--clear-holding", "--json")
+    assert r2_clr["stock"]["holding_shares"] == 0 and r2_clr["stock"]["avg_cost"] is None
 
     # 3. 安全移除新增标的，配置保持可读合法
     r3 = run_cli("plan-rm", "--config", str(watch_cfg), "--symbol", "NVDA.US", "--json")
     assert r3["action"] == "removed" and r3["remaining_symbols"] == ["100.HK"]
     reloaded = load_watch_config(watch_cfg)
     assert reloaded.by_symbol("100.HK").take_profit == 255.0
+    assert reloaded.by_symbol("100.HK").holding_shares == 0
+
+
+def test_watch_scan_computes_real_holding_pnl_and_brief(tmp_path: Path):
+    watch_cfg = tmp_path / "watch.toml"
+    watch_cfg.write_text(
+        WATCH_TOML + "\nholding_shares = 600\navg_cost = 200.0\n",
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "state.json"
+
+    def fake_live(cfg):
+        return (
+            {"100.HK": {"last_price": 180.0, "prev_close": 190.0, "chg_pct": -5.26, "quote_time": "2026-12-11 10:00:00"}},
+            {"100.HK": {"trend": "短线空头", "rsi14": 35.0, "vol_ratio": 1.2, "volume_spike": False, "bar_period": "Min_15"}},
+            {"100.HK": -500000.0},
+        )
+
+    snap = scan_once(
+        config_path=watch_cfg,
+        state_path=state_path,
+        journal_path=None,
+        live_fetcher=fake_live,
+        news_fetcher=lambda cfg: {"100.HK": []},
+        now=datetime(2026, 12, 11, 10, 0, tzinfo=timezone(timedelta(hours=8))),
+    )
+    holding = snap["stocks"][0]["holding"]
+    assert holding["shares"] == 600
+    assert holding["avg_cost"] == 200.0
+    assert holding["cost_basis"] == 120000.0
+    assert holding["market_value"] == 108000.0
+    assert holding["unrealized_pnl"] == -12000.0
+    assert holding["unrealized_pnl_pct"] == pytest.approx(-0.1, abs=1e-4)
+    md = format_brief_markdown(snap)
+    assert "持仓 600 股" in md and "成本 200.00" in md and "-12,000.00 HKD" in md

@@ -50,6 +50,8 @@ class StockPlan:
     intraday_move_pct: float = 5.0
     max_notional: float = 50_000.0
     thesis: str = ""
+    holding_shares: int = 0
+    avg_cost: float | None = None
 
     @property
     def market(self) -> str:
@@ -126,6 +128,12 @@ def load_watch_config(path: Path = DEFAULT_WATCH_FILE) -> WatchConfig:
         search_kw = tuple(str(k).strip() for k in item.get("search_keywords", [name]) if str(k).strip())
         match_kw = tuple(str(k).strip() for k in item.get("match_keywords", [name, sym.split(".")[0]]) if str(k).strip())
 
+        raw_shares = item.get("holding_shares", 0)
+        holding_shares = int(raw_shares) if raw_shares not in (None, "") else 0
+        if holding_shares < 0:
+            raise ValueError(f"{sym}: holding_shares 不能为负数，收到 {raw_shares!r}")
+        avg_cost = _opt_float(item.get("avg_cost"))
+
         stocks.append(StockPlan(
             symbol=sym,
             name=name,
@@ -139,6 +147,8 @@ def load_watch_config(path: Path = DEFAULT_WATCH_FILE) -> WatchConfig:
             intraday_move_pct=max(0.5, float(item.get("intraday_move_pct", 5.0))),
             max_notional=max(1000.0, float(item.get("max_notional", 50_000.0))),
             thesis=str(item.get("thesis", "")).strip(),
+            holding_shares=holding_shares,
+            avg_cost=avg_cost,
         ))
 
     if not stocks:
@@ -193,6 +203,10 @@ def dump_watch_config(config: WatchConfig) -> str:
             lines.append(f"stop_loss = {_fmt_num(st.stop_loss)}")
         lines.append(f"intraday_move_pct = {_fmt_num(st.intraday_move_pct)}")
         lines.append(f"max_notional = {_fmt_num(st.max_notional)}")
+        if st.holding_shares > 0:
+            lines.append(f"holding_shares = {st.holding_shares}")
+        if st.avg_cost is not None:
+            lines.append(f"avg_cost = {_fmt_num(st.avg_cost)}")
         if st.thesis:
             lines.append(f"thesis = {_toml_str(st.thesis)}")
     lines.append("")
@@ -231,15 +245,29 @@ def upsert_stock_plan(
     thesis: str | None = None,
     search_keywords: tuple[str, ...] | None = None,
     match_keywords: tuple[str, ...] | None = None,
+    holding_shares: int | None = None,
+    avg_cost: float | None = None,
+    clear_holding: bool = False,
 ) -> tuple[WatchConfig, StockPlan, bool]:
     """安全更新已有标的或新增一只短线计划标的，返回 ``(新配置, 目标计划, 是否新增)``。"""
     ticker, market, _ = _parse_symbol(symbol)
     norm_sym = f"{ticker}.{market}"
+    if holding_shares is not None and int(holding_shares) < 0:
+        raise ValueError(f"holding_shares 不能为负数，收到 {holding_shares!r}")
+    norm_avg_cost = _opt_float(avg_cost) if avg_cost is not None else None
     cfg = load_watch_config(path)
 
     existing_idx = next((i for i, s in enumerate(cfg.stocks) if s.symbol.upper() == norm_sym), None)
     if existing_idx is not None:
         cur = cfg.stocks[existing_idx]
+        if clear_holding:
+            new_shares, new_cost = 0, None
+        else:
+            new_shares = int(holding_shares) if holding_shares is not None else cur.holding_shares
+            if holding_shares is not None and int(holding_shares) == 0 and avg_cost is None:
+                new_cost = None
+            else:
+                new_cost = norm_avg_cost if avg_cost is not None else cur.avg_cost
         updated = replace(
             cur,
             name=name.strip() if (name is not None and name.strip()) else cur.name,
@@ -253,6 +281,8 @@ def upsert_stock_plan(
             thesis=thesis.strip() if thesis is not None else cur.thesis,
             search_keywords=search_keywords if search_keywords else cur.search_keywords,
             match_keywords=match_keywords if match_keywords else cur.match_keywords,
+            holding_shares=new_shares,
+            avg_cost=new_cost,
         )
         new_stocks = list(cfg.stocks)
         new_stocks[existing_idx] = updated
@@ -261,6 +291,8 @@ def upsert_stock_plan(
         disp_name = (name or "").strip() or ticker
         default_lot = 100 if market == "HK" else 1
         default_match = tuple(dict.fromkeys([disp_name, ticker.zfill(5) if market == "HK" and ticker.isdigit() else ticker]))
+        new_shares = 0 if clear_holding else (int(holding_shares) if holding_shares is not None else 0)
+        new_cost = None if (clear_holding or (new_shares == 0 and avg_cost is None)) else norm_avg_cost
         updated = StockPlan(
             symbol=norm_sym,
             name=disp_name,
@@ -274,6 +306,8 @@ def upsert_stock_plan(
             intraday_move_pct=max(0.5, float(intraday_move_pct)) if intraday_move_pct is not None else 5.0,
             max_notional=max(1000.0, float(max_notional)) if max_notional is not None else 50_000.0,
             thesis=(thesis or "").strip(),
+            holding_shares=new_shares,
+            avg_cost=new_cost,
         )
         new_stocks = [*cfg.stocks, updated]
         created = True

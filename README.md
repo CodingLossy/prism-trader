@@ -3,7 +3,7 @@
 美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
 数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
 
-> 当前完成到第三阶段：**数据层、示例回测、假设登记与样本外检验、只读本地看板、模拟盘与硬风控/全局熔断开关**。还没有实盘功能。
+> 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（13 个工具）、个股短线盯盘与真实持仓/事件复盘，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
 
 ## 设计原则
 
@@ -223,8 +223,12 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `hypo list` | 假设台账总览 |
 | `dashboard [--open --port N]` | 启动本地网页看板（只读） |
 | `mcp` | 启动只读 MCP 服务器，供 AI 客户端查询 |
-| `paper status/plan/run/halt/resume` | 模拟盘调仓预演/执行、硬风控与全局熔断开关 |
+| `paper status/plan/run/halt/resume` | 模拟盘调仓预演/执行、硬风控与全局熔断开关（多假设自动隔离到 `data/paper/accounts/<ID>.json`） |
 | `paper check-longbridge` | 只读检测长桥模拟盘凭证 |
+| `fetch-macro [--start 日期]` | 从美联储 FRED 官方 API 拉取 5 条宏观序列入库（需在 `.env` 配置 `FRED_API_KEY`） |
+| `report [--json]` | 只读一键总览：FRED 宏观、通过策略信号与独立模拟账本、短线真实持仓与事件复盘 |
+| `watch [--once / --loop --notify]` | 个股短线盘中盯盘：长桥实时报价与资金流、多源新闻/公告、触价提醒与事件账本落盘 |
+| `python -m prism_trader.watch plan-set / plan-rm / review` | 零重依赖短线 CLI（供本地或 `muse/` 空间安全修改计划、同步真实持仓成本与复盘事件胜率） |
 
 股票池在 `config/pools.toml` 里定义，可以自己加。
 
@@ -302,6 +306,8 @@ uv run prism-trader mcp
 | `paper_status` | 模拟盘现金、持仓、挂单、熔断、风控阈值、审计日志 |
 | `daily_report` | 每日任务报告 |
 | `recent_backtests` / `run_backtest` | 命令行回测记录；探索性双均线回测（未经检验，不能当结论） |
+| `macro_indicators` | 美联储 FRED 官方宏观序列最新观测值与历史序列（只读） |
+| `watch_snapshot` / `watch_review` | 个股短线盯盘最新快照（含真实持仓估值与多源新闻）及事件账本事后收益复盘（只读） |
 
 **接入 AI 客户端**：先在 PowerShell 里运行 `where.exe uv` 找到 uv 的完整路径，然后在客户端的 MCP 配置文件里加入
 （路径换成你自己的，反斜杠要写两个）：
@@ -378,8 +384,10 @@ results/                               回测输出和运行记录（不提交�
 - [x] 第一阶段：数据层 + 示例回测
 - [x] 第二阶段：假设登记、训练段选参、检验段一次性判定、台账
 - [x] 本地网页看板：信号、检验表现、台账、行情、数据质量
-- [x] 第三阶段：接长桥模拟盘，风控和全局熔断开关（本地模拟盘闭环 + 长桥模拟盘硬锁适配器）
-- [x] 第四阶段：只读 MCP 服务器，让 AI 查数据、看回测，但不能下单
+- [x] 第三阶段：接长桥模拟盘，风控和全局熔断开关（本地多假设隔离模拟盘闭环 + 长桥模拟盘硬锁适配器）
+- [x] 第四阶段：只读 MCP 服务器（13 个只读工具），让 AI 查数据、宏观、盯盘和回测，但不能下单
+- [x] 宏观与多资产扩展：接入美联储 FRED 官方宏观通道（强制 T+1 滞后），完成美股跨资产（`H010`）与港股低波防守（`H013`）样本外检验并接入独立模拟账本
+- [x] 短线盯盘与轻量部署：`config/watch.toml` 个股计划与真实持仓浮盈亏跟踪、多源新闻与港交所/美股公告汇总、事件账本事后复盘（接入 `daily` 与看板）及 `muse/` 零重依赖套件
 
 ## 免责声明
 

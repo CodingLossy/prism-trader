@@ -70,7 +70,9 @@ class ReconcileReport:
 def _paper_fills(audit: AuditLog, hypothesis_id: str) -> list[dict[str, Any]]:
     return [
         e for e in audit.entries()
-        if e.get("event") == "order_filled" and e.get("hypothesis_id") == hypothesis_id
+        if e.get("event") == "order_filled"
+        and e.get("hypothesis_id") == hypothesis_id
+        and (e.get("broker") or "local") == "local"
     ]
 
 
@@ -102,7 +104,10 @@ def reconcile(
 ) -> ReconcileReport:
     audit = AuditLog(paper_dir / "audit.jsonl")
     runs = [e for e in audit.entries()
-            if e.get("event") == "paper_run" and e.get("hypothesis_id") == hypothesis_id and e.get("signal_date")]
+            if e.get("event") == "paper_run"
+            and e.get("hypothesis_id") == hypothesis_id
+            and (e.get("broker") or "local") == "local"
+            and e.get("signal_date")]
     if not runs:
         return ReconcileReport(hypothesis_id, None, None, message="模拟盘还没有正式运行过（paper run --execute），无法对账")
 

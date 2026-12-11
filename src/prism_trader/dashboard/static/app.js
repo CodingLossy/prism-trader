@@ -167,8 +167,39 @@ function renderSignals(groups) {
         </div>`;
       if (g.unsupported) return `<div class="edition-block">${head}${emptyState(g.unsupported)}</div>`;
       const isGlobalTsmom = g.strategy_kind === "global_tsmom";
-      const cards = g.items
+      const isLowVol = g.strategy_kind === "low_vol_defense";
+      const displayItems = isLowVol
+        ? g.items.filter((s) => (s.target_weight || 0) > 0 || s.in_basket)
+        : g.items;
+      const cards = displayItems
         .map((s) => {
+          if (isLowVol) {
+            const wPct = s.target_weight ? `${(s.target_weight * 100).toFixed(1)}%` : "0.0%";
+            const pillTxt = s.target_weight > 0 ? `配置 ${wPct}` : "现金防守";
+            const pillCls = s.target_weight > 0 ? "action-buy" : "action-watch";
+            const volVal = s.realized_vol !== null && s.realized_vol !== undefined ? `${(s.realized_vol * 100).toFixed(1)}%` : "—";
+            const gapVal = s.gap_to_trend !== null && s.gap_to_trend !== undefined ? fmtPct(s.gap_to_trend, 1) : "—";
+            return `
+            <article class="rec-card ${s.changed ? "is-pinned" : ""}">
+              <div class="rec-card-top">
+                <div class="rec-stock-info">
+                  <span class="stock-title">${esc(s.name)}</span>
+                  <span class="stock-code">${esc(s.symbol)}</span>
+                  ${s.vol_rank ? `<span class="pin-tag">低波 #${s.vol_rank}</span>` : ""}
+                </div>
+                <span class="action-pill ${pillCls}">${esc(pillTxt)}</span>
+              </div>
+              <div class="rec-levels">
+                <div class="level-cell"><span class="level-k">最新收盘</span><span class="level-v">${fmtPrice(s.last_close, s.currency)}</span></div>
+                <div class="level-cell"><span class="level-k">目标权重</span><span class="level-v">${esc(wPct)}</span></div>
+                <div class="level-cell"><span class="level-k">${esc(g.params.vol_window)}日波动</span><span class="level-v">${esc(volVal)}</span></div>
+                <div class="level-cell"><span class="level-k">距${esc(g.params.trend_days)}日线</span><span class="level-v ${toneClass(s.gap_to_trend)}">${esc(gapVal)}</span></div>
+              </div>
+              <p class="rec-note">${
+                s.next_action ? `<strong>${esc(s.next_action)}</strong> · ` : ""
+              }基于 ${esc(s.last_date)} 收盘</p>
+            </article>`;
+          }
           if (isGlobalTsmom) {
             const wPct = s.target_weight === null || s.target_weight === undefined ? "0.0%" : `${(s.target_weight * 100).toFixed(1)}%`;
             const pillTxt = s.target_weight > 0 ? (s.is_defensive ? `防守 ${wPct}` : `配置 ${wPct}`) : "空仓";
@@ -1010,6 +1041,25 @@ function renderWatchNewsList(w) {
     .join("");
 }
 
+function renderWatchHolding(s) {
+  const h = s.holding;
+  if (!h || !h.shares) return "";
+  const prefix = s.currency === "HKD" ? "HK$" : "$";
+  const fmtAmt = (val) => `${prefix}${Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const costTxt = h.avg_cost !== null && h.avg_cost !== undefined ? fmtPrice(h.avg_cost, s.currency) : "—";
+  const mvTxt = h.market_value !== null && h.market_value !== undefined ? fmtAmt(h.market_value) : "—";
+  const hasPnl = h.unrealized_pnl !== null && h.unrealized_pnl !== undefined && h.unrealized_pnl_pct !== null && h.unrealized_pnl_pct !== undefined;
+  const pnlSign = hasPnl && Number(h.unrealized_pnl) > 0 ? "+" : (hasPnl && Number(h.unrealized_pnl) < 0 ? "-" : "");
+  const pnlTxt = hasPnl ? `${pnlSign}${fmtAmt(Math.abs(Number(h.unrealized_pnl)))} (${fmtPct(h.unrealized_pnl_pct, 1)})` : "—";
+  return `
+    <div class="watch-holding-strip">
+      <span>真实持仓 <b>${Number(h.shares).toLocaleString()} 股</b></span>
+      <span>成本 <b>${costTxt}</b></span>
+      <span>市值 <b>${mvTxt}</b></span>
+      <span>浮盈亏 <b class="${hasPnl ? toneClass(h.unrealized_pnl) : ""}">${pnlTxt}</b></span>
+    </div>`;
+}
+
 function renderLiveWatch(w) {
   watchData = w;
   const metaEl = document.getElementById("watch-scan-meta");
@@ -1068,6 +1118,7 @@ function renderLiveWatch(w) {
             <span class="watch-chg ${toneClass(chgVal)}">${chgVal !== null ? fmtPct(chgVal) : "—"}</span>
             <div class="watch-spark">${spark}</div>
           </div>
+          ${renderWatchHolding(s)}
           <div class="watch-metrics-grid">
             <div><span>${esc(tech.bar_period || "15m")}趋势</span><b>${esc(tech.trend || "—")}</b></div>
             <div><span>RSI14</span><b>${tech.rsi14 ?? "—"}</b></div>

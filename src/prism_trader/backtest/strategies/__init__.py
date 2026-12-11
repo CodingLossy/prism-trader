@@ -15,6 +15,7 @@ from prism_trader.backtest.strategies.all_weather_momentum import AllWeatherMome
 from prism_trader.backtest.strategies.credit_regime_defense import CreditRegimeDefense, CreditRegimeDefenseConfig
 from prism_trader.backtest.strategies.etf_vol_defense import EtfVolDefense, EtfVolDefenseConfig
 from prism_trader.backtest.strategies.global_tsmom import GlobalTsmom, GlobalTsmomConfig
+from prism_trader.backtest.strategies.low_vol_defense import LowVolDefense, LowVolDefenseConfig
 from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
 from prism_trader.backtest.strategies.macro_oas_defense import MacroOasDefense, MacroOasDefenseConfig
 from prism_trader.backtest.strategies.momentum_rotation import MomentumRotation, MomentumRotationConfig
@@ -210,6 +211,25 @@ def _build_macro_oas_defense(
     ))
 
 
+def _build_low_vol_defense(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return LowVolDefense(LowVolDefenseConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        vol_window=int(params["vol_window"]),
+        top_n=int(params["top_n"]),
+        buffer_ratio=float(params["buffer_ratio"]),
+        trend_days=int(params["trend_days"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
 STRATEGIES: dict[str, StrategySpec] = {
     "ma_cross": StrategySpec(
         name="ma_cross",
@@ -352,6 +372,23 @@ STRATEGIES: dict[str, StrategySpec] = {
         build=_build_macro_oas_defense,
         scope="market",
         macro_series=lambda p: (str(p["oas_series_id"]).strip().upper(),),
+    ),
+    "low_vol_defense": StrategySpec(
+        name="low_vol_defense",
+        defaults={
+            "vol_window": 252,
+            "top_n": 10,
+            "buffer_ratio": 1.5,
+            "trend_days": 150,
+            "rebalance_band": 0.20,
+        },
+        warmup_bars=lambda p: max(int(p["vol_window"]), int(p["trend_days"])) + 10,
+        describe=lambda p: (
+            f"低波动防守 {p['vol_window']}日低波 Top{p['top_n']}"
+            + (f" + {p['trend_days']}日独立桶趋势过滤" if int(p["trend_days"]) > 0 else "（纯低波）")
+        ),
+        build=_build_low_vol_defense,
+        scope="market",
     ),
 }
 

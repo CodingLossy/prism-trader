@@ -98,6 +98,34 @@ def compute_intraday_technicals(closes: list[float], volumes: list[float]) -> di
     }
 
 
+def _holding_metrics(plan: StockPlan, last_price: float | None) -> dict[str, Any] | None:
+    """根据配置的真实持仓股数与成本价计算实时市值和浮盈亏（未持仓返回 None）。"""
+    if plan.holding_shares <= 0:
+        return None
+    shares = int(plan.holding_shares)
+    avg_cost = float(plan.avg_cost) if plan.avg_cost is not None else None
+    cost_basis = round(shares * avg_cost, 2) if avg_cost is not None else None
+    market_value = round(shares * float(last_price), 2) if (last_price is not None and last_price > 0) else None
+    unrealized_pnl = (
+        round(market_value - cost_basis, 2)
+        if (market_value is not None and cost_basis is not None)
+        else None
+    )
+    unrealized_pnl_pct = (
+        round(float(last_price) / avg_cost - 1.0, 4)
+        if (last_price is not None and last_price > 0 and avg_cost is not None and avg_cost > 0)
+        else None
+    )
+    return {
+        "shares": shares,
+        "avg_cost": avg_cost,
+        "cost_basis": cost_basis,
+        "market_value": market_value,
+        "unrealized_pnl": unrealized_pnl,
+        "unrealized_pnl_pct": unrealized_pnl_pct,
+    }
+
+
 def evaluate_plan_alerts(
     plan: StockPlan,
     quote: dict[str, Any],
@@ -335,6 +363,7 @@ def scan_once(
             "lot_size": plan.lot_size,
             "zone_status": zone_status,
             "thesis": plan.thesis,
+            "holding": _holding_metrics(plan, q.get("last_price")),
             "plan": {
                 "buy_zone": list(plan.buy_zone) if plan.buy_zone else None,
                 "breakout": plan.breakout,
@@ -342,6 +371,8 @@ def scan_once(
                 "stop_loss": plan.stop_loss,
                 "intraday_move_pct": plan.intraday_move_pct,
                 "max_notional": plan.max_notional,
+                "holding_shares": plan.holding_shares,
+                "avg_cost": plan.avg_cost,
             },
             **q,
             "net_inflow": net_inflow,
@@ -420,10 +451,12 @@ def load_watch_snapshot(
             {
                 "symbol": s.symbol, "name": s.name, "market": s.market, "currency": s.currency,
                 "lot_size": s.lot_size, "zone_status": "尚未扫描", "thesis": s.thesis,
+                "holding": _holding_metrics(s, None),
                 "plan": {
                     "buy_zone": list(s.buy_zone) if s.buy_zone else None,
                     "breakout": s.breakout, "take_profit": s.take_profit, "stop_loss": s.stop_loss,
                     "intraday_move_pct": s.intraday_move_pct, "max_notional": s.max_notional,
+                    "holding_shares": s.holding_shares, "avg_cost": s.avg_cost,
                 },
                 "last_price": None, "chg_pct": None, "net_inflow": None,
                 "technicals": {}, "news_count": 0, "filing_count": 0, "alerts": [],
@@ -463,8 +496,17 @@ def format_brief_markdown(snapshot: dict[str, Any], *, max_news: int = 10) -> st
         plan = s.get("plan") or {}
         bz = plan.get("buy_zone")
         bz_txt = f"{bz[0]}-{bz[1]}" if bz else "--"
+        hold = s.get("holding")
+        hold_part = ""
+        if hold and hold.get("shares"):
+            cost_txt = f"成本 {hold['avg_cost']:.2f}" if hold.get("avg_cost") is not None else "成本 --"
+            if hold.get("unrealized_pnl") is not None and hold.get("unrealized_pnl_pct") is not None:
+                pnl_txt = f" 浮盈亏 {hold['unrealized_pnl']:+,.2f} {s['currency']}（{hold['unrealized_pnl_pct']:+.2%}）"
+            else:
+                pnl_txt = ""
+            hold_part = f" | 持仓 {hold['shares']} 股（{cost_txt}{pnl_txt}）"
         lines.append(
-            f"- {s['symbol']} {s['name']} | {px_txt} | 状态：{s.get('zone_status', '--')} | "
+            f"- {s['symbol']} {s['name']} | {px_txt} | 状态：{s.get('zone_status', '--')}{hold_part} | "
             f"{tech.get('trend', '--')} {rsi} {vr} {flow_txt} | "
             f"低吸 {bz_txt} / 突破 {plan.get('breakout') or '--'} / 止盈 {plan.get('take_profit') or '--'} / 止损 {plan.get('stop_loss') or '--'}"
         )

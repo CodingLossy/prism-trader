@@ -146,10 +146,14 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         print(f"配置文件: {payload['config_file']}（周期 {cfg.settings.bar_period}，冷却 {cfg.settings.alert_cooldown_minutes} 分钟）")
         for s in cfg.stocks:
             bz = f"{s.buy_zone[0]}-{s.buy_zone[1]}" if s.buy_zone else "--"
+            hold_txt = ""
+            if s.holding_shares > 0:
+                c_txt = f" @ {s.avg_cost:g}" if s.avg_cost is not None else ""
+                hold_txt = f" | 真实持仓 {s.holding_shares} 股{c_txt} {s.currency}"
             print(
                 f"  {s.symbol:<8} {s.name:<10} 每手 {s.lot_size:<4} | "
                 f"低吸 {bz} / 突破 {s.breakout or '--'} / 止盈 {s.take_profit or '--'} / 止损 {s.stop_loss or '--'} | "
-                f"上限 {s.max_notional:,.0f} {s.currency}"
+                f"上限 {s.max_notional:,.0f} {s.currency}{hold_txt}"
             )
             if s.thesis:
                 print(f"    逻辑: {s.thesis}")
@@ -193,6 +197,9 @@ def _cmd_plan_set(args: argparse.Namespace) -> int:
         thesis=args.thesis,
         search_keywords=_parse_csv_keywords(args.search_keywords),
         match_keywords=_parse_csv_keywords(args.match_keywords),
+        holding_shares=args.holding_shares,
+        avg_cost=args.avg_cost,
+        clear_holding=args.clear_holding,
     )
     payload = {
         "action": "added" if created else "updated",
@@ -205,10 +212,14 @@ def _cmd_plan_set(args: argparse.Namespace) -> int:
     else:
         verb = "已新增" if created else "已更新"
         bz_txt = f"{updated.buy_zone[0]}-{updated.buy_zone[1]}" if updated.buy_zone else "--"
+        hold_txt = ""
+        if updated.holding_shares > 0:
+            c_txt = f" @ {updated.avg_cost:g}" if updated.avg_cost is not None else ""
+            hold_txt = f" | 持仓 {updated.holding_shares} 股{c_txt}"
         print(
             f"{verb} {updated.symbol} {updated.name} | "
             f"低吸 {bz_txt} / 突破 {updated.breakout or '--'} / "
-            f"止盈 {updated.take_profit or '--'} / 止损 {updated.stop_loss or '--'} | "
+            f"止盈 {updated.take_profit or '--'} / 止损 {updated.stop_loss or '--'}{hold_txt} | "
             f"当前共 {len(cfg.stocks)} 只标的"
         )
     return 0
@@ -301,6 +312,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--thesis", help="交易逻辑说明")
     p.add_argument("--search-keywords", help="逗号分隔的新闻搜索关键词")
     p.add_argument("--match-keywords", help="逗号分隔的新闻标题匹配关键词")
+    p.add_argument("--holding-shares", type=int, help="当前真实持仓股数（0 表示清空）")
+    p.add_argument("--avg-cost", type=float, help="当前真实持仓平均成本价")
+    p.add_argument("--clear-holding", action="store_true", help="清空真实持仓股数与成本价")
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.set_defaults(func=_cmd_plan_set)
 

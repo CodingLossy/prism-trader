@@ -58,6 +58,7 @@ class DailyReport:
     reconcile: list[dict[str, Any]] = field(default_factory=list)
     xcheck: dict[str, Any] = field(default_factory=dict)
     macro: dict[str, Any] = field(default_factory=dict)
+    watch_review: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
 
     @property
@@ -105,6 +106,22 @@ class DailyReport:
                 lines.append(f"\n对账 {r['hypothesis_id']}（{r['start_date']} 起）：一致 {r['matched']} 笔，不一致 {r['mismatched']} 笔")
                 for m, e in r["equity"].items():
                     lines.append(f"  {m} 权益 模拟盘 {e['paper']:,.0f} / 回测 {e['backtest']:,.0f}（差 {e['diff_pct']:+.2%}）")
+        if self.watch_review and self.watch_review.get("total_events"):
+            wr = self.watch_review
+            lines.append(
+                f"\n短线复盘：事件账本总计 {wr['total_events']} 条，"
+                f"已结算 {wr['evaluated_events']} 条，待验证 {wr['pending_events']} 条"
+            )
+            for kind, st in (wr.get("by_kind") or {}).items():
+                parts = []
+                for h in (1, 3, 5):
+                    avg = st.get(f"avg_{h}d")
+                    wrate = st.get(f"win_rate_{h}d")
+                    n = st.get(f"n_{h}d", 0)
+                    if avg is not None and n:
+                        parts.append(f"+{h}日 {avg:+.2%} (胜率 {wrate:.0%}, n={n})")
+                if parts:
+                    lines.append(f"  {kind}（{st['events']} 条）：" + " | ".join(parts))
         if self.alerts:
             lines.append("\n提醒：")
             lines += [f"  [{a.level}] {a.step}：{a.message}" for a in self.alerts]
@@ -267,6 +284,33 @@ def _daily_macro(
         report.add("提示", "宏观数据", f"FRED 最近 30 天刷新未完成（不影响模拟盘）：{type(exc).__name__}: {exc}")
 
 
+def _daily_watch_review(report: DailyReport, db_path: Path, watch_journal: Path) -> None:
+    if not watch_journal.exists():
+        return
+    try:
+        from prism_trader.watch.journal import (
+            evaluate_journal_events,
+            load_daily_closes_from_duckdb,
+            load_journal_events,
+        )
+
+        events = load_journal_events(watch_journal)
+        if not events:
+            return
+        syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
+        prices = load_daily_closes_from_duckdb(syms, db_path) if syms else {}
+        rev = evaluate_journal_events(events, prices)
+        report.watch_review = {
+            "total_events": rev["total_events"],
+            "evaluated_events": rev["evaluated_events"],
+            "pending_events": rev["pending_events"],
+            "by_kind": rev["by_kind"],
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.warning("短线事件账本每日复盘失败: %s", exc)
+        report.add("提示", "短线复盘", f"短线事件账本复盘未完成（不影响模拟盘）：{type(exc).__name__}: {exc}")
+
+
 def run_daily(
     *,
     db_path: Path,
@@ -281,6 +325,8 @@ def run_daily(
     xcheck_days: int = 0,
     reference_factory: Callable[[], Any] = tencent_reference,
     macro_fetcher: Callable[[tuple[str, ...], date, date], dict[str, list[tuple[date, float]]]] | None = fred_macro_fetcher,
+    watch_config: Path | None = None,
+    watch_journal: Path | None = None,
     today: date | None = None,
     now_utc: pd.Timestamp | None = None,
     report_dir: Path = Path("results/daily"),
@@ -304,6 +350,13 @@ def run_daily(
         regs = [e for e in ledger.entries(hid) if e["event"] == "register"]
         if regs:
             symbols += load_pool(regs[-1]["pool"], pools_file).symbols
+    if watch_config is not None and watch_config.exists():
+        try:
+            from prism_trader.watch.config import load_watch_config
+
+            symbols += load_watch_config(watch_config).symbols
+        except Exception as exc:  # noqa: BLE001
+            report.add("提示", "短线复盘", f"读取 {watch_config} 失败，跳过短线标的日线同步：{exc}")
     symbols = list(dict.fromkeys(symbols))
 
     # 2. 拉数据（前复权要重拉全部历史；没变化的行不会重复写入）。长桥失败时改用腾讯备用数据
@@ -394,6 +447,10 @@ def run_daily(
         except Exception as exc:  # noqa: BLE001
             log.exception("对账失败")
             report.add("警告", "对账", f"{hid}: {type(exc).__name__}: {exc}")
+
+    # 5b. 短线事件账本每日收盘自动复盘（只读，不干涉策略模拟盘）
+    if watch_journal is not None:
+        _daily_watch_review(report, db_path, watch_journal)
 
     # 6. 写日报
     report_dir.mkdir(parents=True, exist_ok=True)
