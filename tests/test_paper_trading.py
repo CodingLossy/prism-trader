@@ -632,3 +632,100 @@ def test_daily_xcheck_flags_price_difference(paper_env, tmp_path):
     with BarStore(db) as s:  # 每日核对的结果记成可疑数据标记
         flags = s.flags()
     assert list(flags["symbol"]) == ["SPY.US"] and list(flags["kind"]) == ["价格不一致"]
+
+
+def test_global_tsmom_paper_rebalance_and_multi_hypothesis_isolation(tmp_path: Path):
+    from prism_trader.ops.daily import run_daily
+
+    pools = tmp_path / "pools.toml"
+    pools.write_text(
+        '[pools.idx]\nsymbols = ["SPY.US", "2800.HK"]\n[pools.idx.lot_sizes]\n"2800.HK" = 500\n\n'
+        '[pools.gma]\nsymbols = ["SPY.US", "DBC.US", "SHV.US"]\n',
+        encoding="utf-8",
+    )
+    db = tmp_path / "m.duckdb"
+    start, end = date(2023, 6, 1), date(2024, 12, 31)
+    with BarStore(db) as store:
+        # SPY 上涨跑赢 SHV，DBC 下跌跑输 SHV -> global_tsmom 应只配 SPY + 防守 SHV
+        spy = _rising_bars(start, end, 400.0, 0.35)
+        hk = _rising_bars(start, end, 16.0, 0.02)
+        dbc = _rising_bars(start, end, 30.0, -0.02)
+        shv = _rising_bars(start, end, 110.0, 0.01)
+        # 给 SPY/DBC 加一点可控日波动，使 60 日波动率有限且稳定
+        spy["close"] = spy["close"] * [1.004 if i % 2 == 0 else 0.996 for i in range(len(spy))]
+        spy["open"] = spy["close"]
+        spy["high"] = spy["close"] * 1.01
+        spy["low"] = spy["close"] * 0.99
+        store.save_lot_sizes({"2800.HK": 500})
+        store.ingest({"SPY.US": spy, "2800.HK": hk, "DBC.US": dbc, "SHV.US": shv}, source="demo", adjust="ratio")
+        store.ingest({"SPY.US": spy, "2800.HK": hk, "DBC.US": dbc, "SHV.US": shv}, source="demo", adjust="forward")
+
+    hdir = tmp_path / "h"
+    hdir.mkdir()
+    (hdir / "P001.toml").write_text(HYPO_PASS, encoding="utf-8")
+    (hdir / "G001.toml").write_text(
+        'id = "G001"\ntitle = "全球动量测试"\nstatement = "测试"\nstrategy = "global_tsmom"\npool = "gma"\nadjust = "ratio"\n'
+        '[param_grid]\ndefensive_symbol = ["SHV.US"]\nlookback_days = [60]\nvol_window = [30]\ntarget_vol = [0.14]\nmax_asset_weight = [0.25]\nrebalance_band = [0.03]\n'
+        '[split]\ntrain = ["2024-01-01", "2024-06-30"]\ntest = ["2024-07-01", "2024-12-31"]\n[criteria]\nmin_trades = 0\n',
+        encoding="utf-8",
+    )
+    ledger = hy.Ledger(tmp_path / "ledger.jsonl")
+    with BarStore(db) as store:
+        for hid in ("P001", "G001"):
+            h = hy.find_hypothesis(hid, hdir)
+            hy.register(h, ledger, pools)
+            hy.train(h, store, ledger, pools_file=pools)
+            assert hy.test(h, store, ledger, pools_file=pools)["passed"]
+
+    paper_dir = tmp_path / "paper"
+    risk = tmp_path / "risk.toml"
+    risk.write_text("[max_order_notional]\nUS = 100000\nHK = 800000\n[max_daily_notional]\nUS = 200000\nHK = 1600000\n", encoding="utf-8")
+
+    # 1. 多假设每日运行：P001 和 G001 自动隔离到各自账本，互不冲突
+    r1 = run_daily(
+        db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+        extra_pools=(), fetcher=None, today=date(2025, 1, 1),
+        now_utc=pd.Timestamp("2025-01-01 22:30", tz="UTC"), report_dir=tmp_path / "daily",
+    )
+    assert not r1.has_errors
+    assert [p["hypothesis_id"] for p in r1.paper] == ["G001", "P001"]
+    g_rep = next(p for p in r1.paper if p["hypothesis_id"] == "G001")
+    assert g_rep["submitted"] == 2  # SPY.US + SHV.US，DBC.US 为 0% 不买入
+    assert (paper_dir / "accounts" / "G001.json").exists()
+    assert (paper_dir / "accounts" / "P001.json").exists()
+
+    # 2. 月中普通交易日追加新 K 线结算后不再重复调仓
+    with BarStore(db) as store:
+        for sym in ("SPY.US", "2800.HK", "DBC.US", "SHV.US"):
+            last = float(store.load([sym], adjust="ratio")[sym]["close"].iloc[-1])
+            bar = pd.DataFrame({
+                "trade_date": [date(2025, 1, 2)], "open": [last], "high": [last * 1.01],
+                "low": [last * 0.99], "close": [last], "volume": [1e6], "turnover": [1e6 * last],
+            })
+            store.ingest({sym: bar}, source="demo", adjust="ratio")
+            store.ingest({sym: bar}, source="demo", adjust="forward")
+        bar2 = pd.DataFrame({
+            "trade_date": [date(2025, 1, 3)], "open": [450.0], "high": [455.0],
+            "low": [445.0], "close": [450.0], "volume": [1e6], "turnover": [4.5e8],
+        })
+        store.ingest({"SPY.US": bar2}, source="demo", adjust="ratio")
+        for sym in ("DBC.US", "SHV.US", "2800.HK"):
+            last = float(store.load([sym], adjust="ratio")[sym]["close"].iloc[-1])
+            b = pd.DataFrame({
+                "trade_date": [date(2025, 1, 3)], "open": [last], "high": [last * 1.01],
+                "low": [last * 0.99], "close": [last], "volume": [1e6], "turnover": [1e6 * last],
+            })
+            store.ingest({sym: b}, source="demo", adjust="ratio")
+            store.ingest({sym: b}, source="demo", adjust="forward")
+
+    r2 = run_daily(
+        db_path=db, ledger_path=ledger.path, paper_dir=paper_dir, risk_file=risk, pools_file=pools,
+        extra_pools=(), fetcher=None, today=date(2025, 1, 4),
+        now_utc=pd.Timestamp("2025-01-04 12:00", tz="UTC"), report_dir=tmp_path / "daily",
+    )
+    assert not r2.has_errors
+    g_rep2 = next(p for p in r2.paper if p["hypothesis_id"] == "G001")
+    assert len(g_rep2["fills"]) == 2 and g_rep2["submitted"] == 0
+    st = load_paper_status(paper_dir=paper_dir, risk_file=risk)
+    assert set(st["hypothesis_accounts"]) == {"G001", "P001"}
+    assert {p["symbol"] for p in st["hypothesis_accounts"]["G001"]["positions"]} == {"SPY.US", "SHV.US"}

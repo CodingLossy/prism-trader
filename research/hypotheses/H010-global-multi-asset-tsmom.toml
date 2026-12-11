@@ -1,0 +1,34 @@
+id = "H010"
+title = "全球跨资产独立风险桶时间序列动量在 2022-2026 显著降低回撤并跑赢静态全球配置"
+statement = """
+针对 H008 股票资产高度同质、空头期仓位被迫集中到少数剩余资产的问题，本假设扩展到 8 类低相关全球资产
+（SPY 美股、EFA 发达除美、EEM 新兴市场、VNQ 地产、DBC 综合大宗商品、GLD 黄金、TLT 长期美债、SHV 短期美债）。
+每月第一个交易日收盘后，对 7 类风险资产各自独立计算过去 N 日相对 SHV 的超额动量：
+超额为正按 60 日波动率倒数分配独立 1/7 风险桶权重（单资产上限 25%），超额为负则该风险桶直接清零并转入 SHV，
+绝不向其余资产转移风险预算。以池内 8 只资产等权买入持有为基准，要求在 2022-2026 样本外检验段同时达到：
+夏普不低于 0.85、年化收益不低于静态全球配置基准、最大回撤比基准至少改善 5 个百分点。
+"""
+strategy = "global_tsmom"
+pool = "global_multi_asset"
+adjust = "ratio"
+
+prior_exposure = "此前在 H002/H007/H008 中见过 SPY.US、GLD.US、SHV.US 表现；发达市场 EFA.US、新兴市场 EEM.US、地产 VNQ.US、综合商品 DBC.US、长期美债 TLT.US 这 5 类全球资产以及 global_tsmom 独立风险桶策略在登记前从未跑过任何历史回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+lookback_days = [126, 210, 252]
+vol_window = [60]
+target_vol = [0.10, 0.14]
+max_asset_weight = [0.25]
+rebalance_band = [0.03]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_sharpe = 0.85
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.05
+min_trades = 20

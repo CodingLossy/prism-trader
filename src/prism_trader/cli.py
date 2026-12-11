@@ -84,6 +84,29 @@ def _fetch_tencent_fallback(args: argparse.Namespace, pool, end: date) -> int:
     return 0
 
 
+def cmd_fetch_macro(args: argparse.Namespace) -> int:
+    from prism_trader.data.fred_source import DEFAULT_FRED_SERIES, FRED_MACRO_CATALOG, FredSource
+
+    series_ids = [s.strip().upper() for s in (args.series or DEFAULT_FRED_SERIES)]
+    end = args.end or date.today()
+    src = FredSource()
+    fetched: dict[str, list[tuple[date, float]]] = {}
+    for i, sid in enumerate(series_ids, 1):
+        meta = FRED_MACRO_CATALOG.get(sid)
+        label = f"{sid} ({meta.name})" if meta else sid
+        print(f"[{i}/{len(series_ids)}] 拉取 FRED {label} {args.start} ~ {end} ...")
+        pairs = src.fetch_series(sid, args.start, end)
+        fetched[sid] = pairs
+        if pairs:
+            print(f"  收到 {len(pairs)} 条（{pairs[0][0]} ~ {pairs[-1][0]}，最新 {pairs[-1][1]}）")
+        else:
+            print("  警告：未返回任何有效观测值")
+    with BarStore(args.db) as store:
+        written, skipped = store.ingest_macro(fetched, source="fred")
+    print(f"\n[FRED 宏观序列] 写入 {written} 行，未变化跳过 {skipped} 行")
+    return 0
+
+
 def cmd_xcheck(args: argparse.Namespace) -> int:
     from datetime import timedelta
 
@@ -336,11 +359,12 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
-def _build_paper_broker(broker_name: str, paper_dir: Path, risk_config):
+def _build_paper_broker(broker_name: str, paper_dir: Path, risk_config, *, hypothesis_id: str | None = None, isolated: bool = False):
     from prism_trader.paper.broker import LocalPaperBroker, LongbridgePaperBroker
+    from prism_trader.paper.engine import resolve_local_account_path
 
     if broker_name == "local":
-        return LocalPaperBroker(paper_dir / "local_account.json", risk_config)
+        return LocalPaperBroker(resolve_local_account_path(paper_dir, hypothesis_id, isolated=isolated), risk_config)
     if broker_name == "longbridge":
         return LongbridgePaperBroker(paper_dir / "longbridge_peaks.json", limit_buffer=risk_config.longbridge_limit_buffer)
     raise ValueError(f"不支持的模拟盘通道: {broker_name}")
@@ -370,7 +394,15 @@ def _print_plan(plan) -> None:
             print(f"  {o['side']:<4} {o['symbol']:<8} {o['quantity']} 股（信号日 {o['trade_date']}）")
     print(f"\n最新信号 ({len(plan.signals)} 只):")
     for s in plan.signals:
-        print(f"  {s['symbol']:<8} {s['state']}  收盘 {s['last_close']:.2f} ({s['last_date']})  慢线 {s['slow_ma']:.2f}")
+        if "slow_ma" in s:
+            detail = f"慢线 {s['slow_ma']:.2f}"
+        elif "target_weight" in s:
+            ex = f"  超额动量 {s['excess_ret']:+.1%}" if s.get("excess_ret") is not None else ("  防守短债" if s.get("is_defensive") else "")
+            vol = f"  60日波动 {s['vol_60d']:.1%}" if s.get("vol_60d") is not None else ""
+            detail = f"目标权重 {s['target_weight']:.1%}{ex}{vol}"
+        else:
+            detail = ""
+        print(f"  {s['symbol']:<8} {s['state']}  收盘 {s['last_close']:.2f} ({s['last_date']})  {detail}".rstrip())
     if not plan.orders:
         print("\n当前持仓与信号一致（或订单仍在等待成交），无需下单。")
         return
@@ -431,11 +463,20 @@ def cmd_paper_status(args: argparse.Namespace) -> int:
             print(f"  {p['symbol']:<8} {p['quantity']} 股  均价 {p['avg_cost']:.2f} {p['currency']}")
     else:
         print("当前持仓: 空仓")
+    for hid, sub in (status.get("hypothesis_accounts") or {}).items():
+        print(f"\n独立模拟账本 [{hid}]:")
+        for m in ("US", "HK"):
+            cur = "USD" if m == "US" else "HKD"
+            print(f"  [{m}] 现金 {sub['cash'][m]:,.2f} {cur} | 权益 {sub['equity'][m]:,.2f} {cur} | 回撤 {sub['drawdown'][m]:.1%}")
+        if sub.get("positions"):
+            for p in sub["positions"]:
+                print(f"    {p['symbol']:<8} {p['quantity']} 股  均价 {p['avg_cost']:.2f} {p['currency']}")
     print(f"审计日志记录数（最近）: {len(status['recent_audit'])}")
     return 0
 
 
 def cmd_paper_run(args: argparse.Namespace) -> int:
+    from prism_trader.ops.daily import _passed_hypotheses
     from prism_trader.paper.broker import LongbridgePaperBroker
     from prism_trader.paper.engine import execute_plan
     from prism_trader.paper.risk import AuditLog, KillSwitch, RiskGuard, load_risk_config
@@ -446,8 +487,9 @@ def cmd_paper_run(args: argparse.Namespace) -> int:
     ks = KillSwitch(args.paper_dir / "kill_switch.json", audit=audit)
     ledger = Ledger(args.ledger)
     guard = RiskGuard(cfg, ks, audit, ledger)
+    isolate = len(_passed_hypotheses(ledger)) > 1
     try:
-        broker = _build_paper_broker(args.broker, args.paper_dir, cfg)
+        broker = _build_paper_broker(args.broker, args.paper_dir, cfg, hypothesis_id=args.hypo, isolated=isolate)
         with BarStore(args.db) as store:
             plan = execute_plan(
                 args.hypo,
@@ -706,6 +748,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", choices=["longbridge", "tencent"], default="longbridge",
                    help="数据源：longbridge（默认）/ tencent（备用，长桥不可用时；只补不复权价格，复权按长桥因子顺延）")
     p.set_defaults(func=cmd_fetch)
+
+    p = sub.add_parser("fetch-macro", help="从美联储 FRED 官方 API 拉取日度宏观指标并存入本地库（需 .env 配置 FRED_API_KEY）")
+    p.add_argument("--series", action="append", help="指定 FRED 序列代码（可重复，默认拉取 5 条核心日度宏观序列）")
+    p.add_argument("--start", type=_date, default=date(2015, 1, 1), help="开始日期 YYYY-MM-DD（默认 2015-01-01）")
+    p.add_argument("--end", type=_date, help="结束日期，默认今天")
+    p.set_defaults(func=cmd_fetch_macro)
 
     p = sub.add_parser("xcheck", help="用第二数据源（Yahoo / 腾讯）交叉核对长桥数据（核对数据单独存放，不影响回测）")
     p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")

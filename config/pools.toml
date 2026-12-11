@@ -129,3 +129,11 @@ symbols = ["SPY.US", "QQQ.US", "SHV.US"]
 [pools.us_all_weather]
 description = "美股跨资产全天候组合：股票（SPY/QQQ）+ 黄金（GLD）+ 中期美债（IEF）+ 短期美债防守（SHV）"
 symbols = ["SPY.US", "QQQ.US", "GLD.US", "IEF.US", "SHV.US"]
+
+[pools.us_credit_signals]
+description = "美股信用利差宏观信号序列：高收益债（HYG）相对中期美债（IEF），仅供只读宏观状态判断"
+symbols = ["HYG.US", "IEF.US"]
+
+[pools.global_multi_asset]
+description = "全球跨资产多类别研究池：美股(SPY)、发达除美(EFA)、新兴市场(EEM)、地产(VNQ)、商品(DBC)、黄金(GLD)、长债(TLT)、短债防守(SHV)"
+symbols = ["SPY.US", "EFA.US", "EEM.US", "VNQ.US", "DBC.US", "GLD.US", "TLT.US", "SHV.US"]

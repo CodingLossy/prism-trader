@@ -1,0 +1,33 @@
+id = "H011"
+title = "全球跨资产独立风险桶时间序列动量在 2019-2021 牛市与疫情暴跌周期的稳健性压力检验"
+statement = """
+H010（global_tsmom）在 2022-2026 样本外通过了全部标准（夏普 0.89、年化超额 +0.18%、回撤改善 +8.7 个百分点）。
+参照 H003 与 H006 的前序周期压力检验纪律，本假设用完全相同的全球 8 资产池（global_multi_asset，ratio 复权）
+与参数网格，仅在 2017-2018 训练选参，在包含 2019 上涨、2020 疫情急跌 V 型反弹与 2021 再通胀的 2019-2021
+周期执行稳健性压力检验。要求：夏普不低于 0.80、总收益至少保留同期静态 8 资产配置买入持有的 60%、
+最大回撤比基准至少改善 5 个百分点，且成交笔数不少于 15 笔。
+"""
+strategy = "global_tsmom"
+pool = "global_multi_asset"
+adjust = "ratio"
+
+prior_exposure = "此前在 H010 训练段看过 2017-2021 五年合并夏普（0.67~0.94），但未单独拆分检验过 2017-2018 训练 + 2019-2021 样本外表现与回撤保护能力。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+lookback_days = [126, 210, 252]
+vol_window = [60]
+target_vol = [0.10, 0.14]
+max_asset_weight = [0.25]
+rebalance_band = [0.03]
+
+[split]
+train = ["2017-01-01", "2018-12-31"]
+test = ["2019-01-01", "2021-12-31"]
+
+[criteria]
+min_sharpe = 0.80
+min_return_ratio = 0.60
+min_drawdown_improvement = 0.05
+min_trades = 15

@@ -27,7 +27,7 @@ from prism_trader.backtest.runner import BacktestParams, run_backtest
 from prism_trader.backtest.strategies import get_strategy
 from prism_trader.data.store import BarStore
 from prism_trader.markets import MARKETS, split_symbol
-from prism_trader.paper.engine import load_paper_status
+from prism_trader.paper.engine import compute_global_tsmom_signals, load_paper_status
 from prism_trader.paper.risk import DEFAULT_RISK_FILE
 from prism_trader.pools import DEFAULT_POOLS_FILE, Pool, load_pool
 from prism_trader.research.hypothesis import LEDGER_FILE, Ledger, PoolChangedError, check_pool, locked_pool_symbols
@@ -55,6 +55,15 @@ SYMBOL_META: dict[str, dict[str, str]] = {
     "941.HK": {"name": "中国移动", "sector": "电讯业", "short": "00941"},
     "1299.HK": {"name": "友邦保险", "sector": "金融业", "short": "01299"},
     "388.HK": {"name": "香港交易所", "sector": "金融业", "short": "00388"},
+    "EFA.US": {"name": "发达市场除美 ETF", "sector": "全球股票", "short": "EFA"},
+    "EEM.US": {"name": "新兴市场 ETF", "sector": "全球股票", "short": "EEM"},
+    "VNQ.US": {"name": "美国地产 REITs", "sector": "房地产", "short": "VNQ"},
+    "DBC.US": {"name": "综合大宗商品 ETF", "sector": "大宗商品", "short": "DBC"},
+    "GLD.US": {"name": "黄金 ETF", "sector": "贵金属", "short": "GLD"},
+    "TLT.US": {"name": "20年+美债 ETF", "sector": "长期国债", "short": "TLT"},
+    "SHV.US": {"name": "短期美债 ETF", "sector": "现金防守", "short": "SHV"},
+    "IEF.US": {"name": "7-10年美债 ETF", "sector": "中期国债", "short": "IEF"},
+    "HYG.US": {"name": "高收益公司债 ETF", "sector": "信用债", "short": "HYG"},
 }
 
 
@@ -110,7 +119,31 @@ def _quote_row(symbol: str, df: pd.DataFrame, today: pd.Timestamp) -> dict[str, 
     }
 
 
-def _overview(quotes: list[dict[str, Any]], data_sources: list[str]) -> dict[str, Any]:
+def _macro_overview(store: BarStore) -> list[dict[str, Any]]:
+    """读取本地 DuckDB 中最新的官方 FRED 宏观指标，无数据时返回空列表。"""
+    from prism_trader.data.fred_source import DEFAULT_FRED_SERIES, FRED_MACRO_CATALOG
+
+    loaded = store.load_macro(DEFAULT_FRED_SERIES)
+    out: list[dict[str, Any]] = []
+    for sid in DEFAULT_FRED_SERIES:
+        pairs = loaded.get(sid) or []
+        if not pairs:
+            continue
+        meta = FRED_MACRO_CATALOG[sid]
+        d_last, v_last = pairs[-1]
+        chg = round(v_last - pairs[-2][1], 4) if len(pairs) >= 2 else None
+        out.append({
+            "series_id": sid,
+            "name": meta.name,
+            "unit": meta.unit,
+            "value": _f(v_last, 2),
+            "chg": _f(chg, 2),
+            "obs_date": d_last.isoformat(),
+        })
+    return out
+
+
+def _overview(quotes: list[dict[str, Any]], data_sources: list[str], macro: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     by_symbol = {q["symbol"]: q for q in quotes}
     markets = []
     for code in ("US", "HK"):
@@ -140,6 +173,7 @@ def _overview(quotes: list[dict[str, Any]], data_sources: list[str]) -> dict[str
         "index_moves": index_moves,
         "demo_data": "demo" in data_sources,
         "data_sources": data_sources,
+        "macro": macro or [],
     }
 
 
@@ -197,6 +231,7 @@ def _signals(
         group = {
             "id": reg["id"],
             "title": reg["title"],
+            "strategy_kind": reg["strategy"],
             "strategy": spec.describe(params),
             "params": params,
             "tested_range": test["data_range"],
@@ -204,7 +239,7 @@ def _signals(
             "items": [],
             "unsupported": None,
         }
-        if reg["strategy"] != "ma_cross":
+        if reg["strategy"] not in ("ma_cross", "global_tsmom"):
             group["unsupported"] = f"策略 {reg['strategy']} 暂不支持在看板上计算信号"
             groups.append(group)
             continue
@@ -215,23 +250,37 @@ def _signals(
             groups.append(group)
             continue
         data = store.load(pool.symbols, adjust=reg.get("adjust", "forward"))
-        for symbol in pool.symbols:
-            df = data.get(symbol)
-            if df is None or df.empty:
-                continue
-            _, market = split_symbol(symbol)
-            sig = _ma_cross_signal(df["close"], int(params["fast_period"]), int(params["slow_period"]))
-            if sig is None:
-                continue
-            group["items"].append({
-                "symbol": symbol,
-                **_meta(symbol),
-                "market": market.code,
-                "currency": market.currency,
-                "last_close": _f(df["close"].iloc[-1]),
-                "last_date": df.index[-1].tz_convert(market.tz).date().isoformat(),
-                **sig,
-            })
+        if reg["strategy"] == "ma_cross":
+            for symbol in pool.symbols:
+                df = data.get(symbol)
+                if df is None or df.empty:
+                    continue
+                _, market = split_symbol(symbol)
+                sig = _ma_cross_signal(df["close"], int(params["fast_period"]), int(params["slow_period"]))
+                if sig is None:
+                    continue
+                group["items"].append({
+                    "symbol": symbol,
+                    **_meta(symbol),
+                    "market": market.code,
+                    "currency": market.currency,
+                    "last_close": _f(df["close"].iloc[-1]),
+                    "last_date": df.index[-1].tz_convert(market.tz).date().isoformat(),
+                    **sig,
+                })
+        else:
+            raw_sigs = compute_global_tsmom_signals(data, pool.symbols, params)
+            raw_sigs.sort(key=lambda x: (-x["target_weight"], x["symbol"]))
+            for s in raw_sigs:
+                group["items"].append({
+                    **s,
+                    **_meta(s["symbol"]),
+                    "last_close": _f(s["last_close"]),
+                    "target_weight": _f(s["target_weight"]),
+                    "prev_weight": _f(s["prev_weight"]),
+                    "excess_ret": _f(s["excess_ret"]),
+                    "vol_60d": _f(s["vol_60d"]),
+                })
         groups.append(group)
     return groups
 
@@ -466,6 +515,7 @@ def load_dashboard_snapshot(
         signals = _signals(passed, store, pools_file, ledger)
         performance = _performance(passed, store, pools_file, ledger)
         quality = _data_quality(store, pool)
+        macro = _macro_overview(store)
 
     latest_prices = {q["symbol"]: q["last_close"] for q in quotes if q["last_close"] is not None}
     paper = load_paper_status(paper_dir=resolved_paper_dir, risk_file=risk_file, latest_prices=latest_prices)
@@ -480,7 +530,7 @@ def load_dashboard_snapshot(
             "latest_close": max((q["last_date"] for q in quotes), default=None),
             "markets": {c: MARKETS[c].currency for c in ("US", "HK")},
         },
-        "overview": _overview(quotes, sources),
+        "overview": _overview(quotes, sources, macro=macro),
         "signals": signals,
         "performance": performance,
         "ledger": _ledger_view(ledger),

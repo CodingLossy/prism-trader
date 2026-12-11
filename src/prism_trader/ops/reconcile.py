@@ -22,6 +22,7 @@ from prism_trader.backtest.runner import BacktestParams, run_backtest
 from prism_trader.data.store import BarStore
 from prism_trader.markets import split_symbol
 from prism_trader.paper.broker import LocalPaperBroker
+from prism_trader.paper.engine import resolve_local_account_path
 from prism_trader.paper.risk import AuditLog, RiskConfig
 from prism_trader.pools import DEFAULT_POOLS_FILE
 from prism_trader.research.hypothesis import Ledger, check_pool
@@ -147,7 +148,8 @@ def reconcile(
         ))
 
     closes = {s: float(df["close"].iloc[-1]) for s, df in data.items() if not df.empty}
-    paper_snap = LocalPaperBroker(paper_dir / "local_account.json", config).snapshot(closes)
+    acct_path = resolve_local_account_path(paper_dir, hypothesis_id)
+    paper_snap = LocalPaperBroker(acct_path, config).snapshot(closes)
     equity = {}
     for m in result.markets:
         bt_eq = float(result.equity_curves[m.market].iloc[-1])

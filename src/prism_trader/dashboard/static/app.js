@@ -122,6 +122,24 @@ function renderOverview(data) {
     )
     .join("");
 
+  const macroEl = document.getElementById("macro-moves");
+  if (macroEl) {
+    const macroList = ov.macro || [];
+    macroEl.hidden = !macroList.length;
+    macroEl.innerHTML = macroList
+      .map((m) => {
+        const valTxt = m.value === null ? "—" : `${Number(m.value).toFixed(2)}${m.unit === "%" ? "%" : ""}`;
+        const chgTxt = m.chg === null ? "" : `${m.chg >= 0 ? "+" : ""}${Number(m.chg).toFixed(2)}`;
+        return `
+        <div class="index-chip" title="FRED ${esc(m.series_id)} · ${esc(m.obs_date)}">
+          <span class="stock-title">${esc(m.name)}</span>
+          <span class="price-num">${esc(valTxt)}</span>
+          <span class="stock-code">${esc(chgTxt)} · ${esc(m.obs_date)}</span>
+        </div>`;
+      })
+      .join("");
+  }
+
   document.getElementById("overview-footnote").innerHTML = `
     <span>来源：data/market.duckdb（${esc(ov.data_sources.join(", ") || "无")}）· 股票池 ${esc(data.meta.pool)}</span>`;
 }
@@ -148,9 +166,37 @@ function renderSignals(groups) {
           <span class="edition-focus">${esc(g.title)}</span>
         </div>`;
       if (g.unsupported) return `<div class="edition-block">${head}${emptyState(g.unsupported)}</div>`;
+      const isGlobalTsmom = g.strategy_kind === "global_tsmom";
       const cards = g.items
-        .map(
-          (s) => `
+        .map((s) => {
+          if (isGlobalTsmom) {
+            const wPct = s.target_weight === null || s.target_weight === undefined ? "0.0%" : `${(s.target_weight * 100).toFixed(1)}%`;
+            const pillTxt = s.target_weight > 0 ? (s.is_defensive ? `防守 ${wPct}` : `配置 ${wPct}`) : "空仓";
+            const pillCls = s.target_weight > 0 ? (s.is_defensive ? "action-watch" : "action-buy") : "action-watch";
+            const exVal = s.is_defensive ? "无风险底仓" : fmtPct(s.excess_ret, 1);
+            const volVal = s.is_defensive ? "月频调仓" : (s.vol_60d !== null && s.vol_60d !== undefined ? `${(s.vol_60d * 100).toFixed(1)}%` : "—");
+            return `
+            <article class="rec-card ${s.changed ? "is-pinned" : ""}">
+              <div class="rec-card-top">
+                <div class="rec-stock-info">
+                  <span class="stock-title">${esc(s.name)}</span>
+                  <span class="stock-code">${esc(s.symbol)}</span>
+                  ${s.rebalance_day ? `<span class="pin-tag">月初调仓日</span>` : (s.changed ? `<span class="pin-tag">权重变动</span>` : "")}
+                </div>
+                <span class="action-pill ${pillCls}">${esc(pillTxt)}</span>
+              </div>
+              <div class="rec-levels">
+                <div class="level-cell"><span class="level-k">最新收盘</span><span class="level-v">${fmtPrice(s.last_close, s.currency)}</span></div>
+                <div class="level-cell"><span class="level-k">目标权重</span><span class="level-v">${esc(wPct)}</span></div>
+                <div class="level-cell"><span class="level-k">${esc(g.params.lookback_days)}日超额</span><span class="level-v ${s.is_defensive ? "" : toneClass(s.excess_ret)}">${esc(exVal)}</span></div>
+                <div class="level-cell"><span class="level-k">${esc(g.params.vol_window)}日波动</span><span class="level-v">${esc(volVal)}</span></div>
+              </div>
+              <p class="rec-note">${
+                s.next_action ? `<strong>${esc(s.next_action)}</strong> · ` : ""
+              }基于 ${esc(s.last_date)} 收盘</p>
+            </article>`;
+          }
+          return `
           <article class="rec-card ${s.changed ? "is-pinned" : ""}">
             <div class="rec-card-top">
               <div class="rec-stock-info">
@@ -171,8 +217,8 @@ function renderSignals(groups) {
                 ? `<strong class="${s.state === "持有" ? "tone-up" : "tone-down"}">${esc(s.next_action)}</strong> · `
                 : ""
             }基于 ${esc(s.last_date)} 收盘</p>
-          </article>`
-        )
+          </article>`;
+        })
         .join("");
       return `<div class="edition-block">${head}<div class="rec-cards-grid">${cards}</div></div>`;
     })

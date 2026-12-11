@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS data_issues (
     trade_date DATE,
     issue      VARCHAR NOT NULL
 );
+CREATE TABLE IF NOT EXISTS macro_series (
+    series_id      VARCHAR NOT NULL,
+    obs_date       DATE    NOT NULL,
+    value          DOUBLE  NOT NULL,
+    source         VARCHAR NOT NULL,
+    ingested_at_ns BIGINT  NOT NULL
+);
 """
 
 ADJUST_TYPES = ("none", "forward", "ratio")
@@ -473,3 +480,89 @@ class BarStore:
             "SELECT * FROM data_issues WHERE ?::VARCHAR IS NULL OR batch_id = ? ORDER BY symbol, trade_date",
             [batch_id, batch_id],
         ).df()
+
+    def ingest_macro(
+        self,
+        series_map: dict[str, list[tuple[date, float]]],
+        *,
+        source: str = "fred",
+    ) -> tuple[int, int]:
+        """只追加写入宏观日度序列（未变化的观测值跳过），返回 ``(写入行数, 跳过行数)``。"""
+        now_ns = pd.Timestamp.now(tz="UTC").value
+        ids = sorted(series_map)
+        if not ids:
+            return 0, 0
+        existing_rows = self.con.execute(
+            """
+            SELECT series_id, obs_date, value FROM (
+                SELECT series_id, obs_date, value,
+                       row_number() OVER (PARTITION BY series_id, obs_date ORDER BY ingested_at_ns DESC) AS rn
+                FROM macro_series
+                WHERE series_id IN (SELECT unnest(?::VARCHAR[]))
+            ) WHERE rn = 1
+            """,
+            [ids],
+        ).fetchall()
+        latest: dict[tuple[str, date], float] = {
+            (str(sid), d): float(v) for sid, d, v in existing_rows
+        }
+
+        to_insert: list[tuple[str, date, float, str, int]] = []
+        skipped = 0
+        for sid, pairs in series_map.items():
+            for d, val in pairs:
+                prev = latest.get((sid, d))
+                if prev is not None and abs(prev - float(val)) <= 1e-9:
+                    skipped += 1
+                    continue
+                to_insert.append((sid, d, float(val), source, now_ns))
+
+        if to_insert:
+            frame = pd.DataFrame(
+                to_insert,
+                columns=["series_id", "obs_date", "value", "source", "ingested_at_ns"],
+            )
+            self.con.register("_macro_in", frame)
+            try:
+                self.con.execute(
+                    "INSERT INTO macro_series SELECT series_id, obs_date::DATE, value::DOUBLE, source, ingested_at_ns::BIGINT FROM _macro_in"
+                )
+            finally:
+                self.con.unregister("_macro_in")
+        return len(to_insert), skipped
+
+    def load_macro(
+        self,
+        series_ids: list[str] | tuple[str, ...],
+        *,
+        start: date | None = None,
+        end: date | None = None,
+        as_of: pd.Timestamp | None = None,
+    ) -> dict[str, list[tuple[date, float]]]:
+        """读取指定宏观序列的最新版本（支持 ``as_of`` 时间截断；旧库无表时安全返回空字典）。"""
+        ids = [str(s).strip().upper() for s in series_ids if str(s).strip()]
+        if not ids:
+            return {}
+        as_of_ns = int(pd.Timestamp(as_of, tz="UTC").value) if as_of is not None else None
+        try:
+            rows = self.con.execute(
+                """
+                SELECT series_id, obs_date, value FROM (
+                    SELECT series_id, obs_date, value,
+                           row_number() OVER (PARTITION BY series_id, obs_date ORDER BY ingested_at_ns DESC) AS rn
+                    FROM macro_series
+                    WHERE series_id IN (SELECT unnest(?::VARCHAR[]))
+                      AND (?::DATE IS NULL OR obs_date >= ?::DATE)
+                      AND (?::DATE IS NULL OR obs_date <= ?::DATE)
+                      AND (?::BIGINT IS NULL OR ingested_at_ns <= ?::BIGINT)
+                ) WHERE rn = 1
+                ORDER BY series_id, obs_date
+                """,
+                [ids, start, start, end, end, as_of_ns, as_of_ns],
+            ).fetchall()
+        except duckdb.CatalogException:
+            return {}
+        out: dict[str, list[tuple[date, float]]] = {sid: [] for sid in ids}
+        for sid, d, val in rows:
+            out.setdefault(str(sid), []).append((d, float(val)))
+        return out

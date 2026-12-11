@@ -12,8 +12,11 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from prism_trader.backtest.strategies.all_weather_momentum import AllWeatherMomentum, AllWeatherMomentumConfig
+from prism_trader.backtest.strategies.credit_regime_defense import CreditRegimeDefense, CreditRegimeDefenseConfig
 from prism_trader.backtest.strategies.etf_vol_defense import EtfVolDefense, EtfVolDefenseConfig
+from prism_trader.backtest.strategies.global_tsmom import GlobalTsmom, GlobalTsmomConfig
 from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
+from prism_trader.backtest.strategies.macro_oas_defense import MacroOasDefense, MacroOasDefenseConfig
 from prism_trader.backtest.strategies.momentum_rotation import MomentumRotation, MomentumRotationConfig
 from prism_trader.backtest.strategies.vol_managed_momentum import VolManagedMomentum, VolManagedMomentumConfig
 
@@ -28,6 +31,10 @@ class StrategySpec:
     build: Callable[..., Strategy]
     # "symbol" = 每只股票一个策略实例；"market" = 每个市场（US / HK）一个组合策略实例
     scope: str = "symbol"
+    # 可选外生宏观信号标的（只读日线，不纳入池基准也不允许下单）
+    signal_symbols: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
+    # 可选 FRED 等官方宏观序列代码（从 DuckDB macro_series 表只读加载，强制 T+1 滞后）
+    macro_series: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
 
     def resolve(self, params: dict[str, Any] | None) -> dict[str, Any]:
         merged = {**self.defaults, **(params or {})}
@@ -134,6 +141,75 @@ def _build_all_weather_momentum(
     ))
 
 
+def _build_credit_regime_defense(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+    signal_instrument_ids: tuple[InstrumentId, ...] = (), signal_bar_types: tuple[BarType, ...] = (),
+) -> Strategy:
+    _ = enter_on_start
+    return CreditRegimeDefense(CreditRegimeDefenseConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        signal_instrument_ids=signal_instrument_ids,
+        signal_bar_types=signal_bar_types,
+        market_tz=market_tz,
+        defensive_symbol=str(params["defensive_symbol"]),
+        credit_risk_symbol=str(params["credit_risk_symbol"]),
+        credit_safe_symbol=str(params["credit_safe_symbol"]),
+        credit_ma_days=int(params["credit_ma_days"]),
+        trend_days=int(params["trend_days"]),
+        caution_scale=float(params["caution_scale"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
+def _build_global_tsmom(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return GlobalTsmom(GlobalTsmomConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        defensive_symbol=str(params["defensive_symbol"]),
+        lookback_days=int(params["lookback_days"]),
+        vol_window=int(params["vol_window"]),
+        target_vol=float(params["target_vol"]),
+        max_asset_weight=float(params["max_asset_weight"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
+def _build_macro_oas_defense(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+    macro_data: dict[str, list] | None = None,
+) -> Strategy:
+    _ = enter_on_start
+    sid = str(params["oas_series_id"]).strip().upper()
+    pairs = (macro_data or {}).get(sid) or []
+    return MacroOasDefense(MacroOasDefenseConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        defensive_symbol=str(params["defensive_symbol"]),
+        oas_series_id=sid,
+        oas_dates=tuple(d.isoformat() for d, _ in pairs),
+        oas_values=tuple(float(v) for _, v in pairs),
+        oas_ma_days=int(params["oas_ma_days"]),
+        trend_days=int(params["trend_days"]),
+        caution_scale=float(params["caution_scale"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
 STRATEGIES: dict[str, StrategySpec] = {
     "ma_cross": StrategySpec(
         name="ma_cross",
@@ -218,6 +294,64 @@ STRATEGIES: dict[str, StrategySpec] = {
         ),
         build=_build_all_weather_momentum,
         scope="market",
+    ),
+    "credit_regime_defense": StrategySpec(
+        name="credit_regime_defense",
+        defaults={
+            "defensive_symbol": "SHV.US",
+            "credit_risk_symbol": "HYG.US",
+            "credit_safe_symbol": "IEF.US",
+            "credit_ma_days": 50,
+            "trend_days": 150,
+            "caution_scale": 0.50,
+            "rebalance_band": 0.05,
+        },
+        warmup_bars=lambda p: max(int(p["credit_ma_days"]), int(p["trend_days"])) + 15,
+        describe=lambda p: (
+            f"信用利差周频防守 {p['credit_risk_symbol']}/{p['credit_safe_symbol']} "
+            f"{p['credit_ma_days']}日均线 + {p['trend_days']}日趋势（谨慎系数 {float(p['caution_scale']):.0%}）"
+            f" / 防守 {p['defensive_symbol']}"
+        ),
+        build=_build_credit_regime_defense,
+        scope="market",
+        signal_symbols=lambda p: (str(p["credit_risk_symbol"]), str(p["credit_safe_symbol"])),
+    ),
+    "global_tsmom": StrategySpec(
+        name="global_tsmom",
+        defaults={
+            "defensive_symbol": "SHV.US",
+            "lookback_days": 210,
+            "vol_window": 60,
+            "target_vol": 0.12,
+            "max_asset_weight": 0.25,
+            "rebalance_band": 0.03,
+        },
+        warmup_bars=lambda p: max(int(p["lookback_days"]), int(p["vol_window"])) + 10,
+        describe=lambda p: (
+            f"全球多资产独立桶时间序列动量 {p['lookback_days']}日超额动量 "
+            f"目标波动 {float(p['target_vol']):.0%} / 防守 {p['defensive_symbol']}"
+        ),
+        build=_build_global_tsmom,
+        scope="market",
+    ),
+    "macro_oas_defense": StrategySpec(
+        name="macro_oas_defense",
+        defaults={
+            "defensive_symbol": "SHV.US",
+            "oas_series_id": "BAMLH0A0HYM2",
+            "oas_ma_days": 50,
+            "trend_days": 150,
+            "caution_scale": 0.50,
+            "rebalance_band": 0.05,
+        },
+        warmup_bars=lambda p: max(int(p["oas_ma_days"]), int(p["trend_days"])) + 15,
+        describe=lambda p: (
+            f"官方信用利差周频防守 FRED:{p['oas_series_id']} {p['oas_ma_days']}日均线 "
+            f"+ {p['trend_days']}日趋势（谨慎系数 {float(p['caution_scale']):.0%}） / 防守 {p['defensive_symbol']}"
+        ),
+        build=_build_macro_oas_defense,
+        scope="market",
+        macro_series=lambda p: (str(p["oas_series_id"]).strip().upper(),),
     ),
 }
 

@@ -1,0 +1,35 @@
+id = "H012"
+title = "美联储官方 VIX 隐含波动率状态加周频趋势双确认防守在 2022-2026 跑赢静态股债并降低回撤"
+statement = """
+针对 H009 中 HYG/IEF 因久期错配在 2022 年加息周期失灵的问题，本假设引入美联储 FRED 官方提供的
+CBOE 标普500 期权隐含波动率指数（VIXCLS，具备 2015-2026 完整 12 年日度历史，定价期权市场前瞻尾部风险、
+无债券久期错配），并在回测引擎层硬性强制 T+1 发布滞后（交易日 d 仅允许读取 obs_date < d 的官方观测值）。
+每周第一个交易日收盘后，结合 VIXCLS 低于均线（期权恐慌回落）与宽基股票 ETF（SPY.US、QQQ.US）趋势做双确认：
+双向上满仓股票、单项走弱降至半仓、双走弱全面转入短期美债 ETF（SHV.US）生息。
+与 H007/H009 采用完全相同的池基准（us_etf_defense 静态 67% 股 / 33% 短债）与同样严格的通过标准：
+在 2022-2026 样本外同时达到夏普 ≥ 0.85、年化超额 ≥ 0%、最大回撤比基准至少改善 3 个百分点。
+"""
+strategy = "macro_oas_defense"
+pool = "us_etf_defense"
+adjust = "ratio"
+
+prior_exposure = "此前在 H007/H009 中见过 us_etf_defense（SPY/QQQ/SHV）2022-2026 基准表现；美联储官方 VIXCLS 历史序列及 macro_oas_defense（强制 T+1 发布滞后）在登记前从未跑过任何历史回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+oas_series_id = ["VIXCLS"]
+oas_ma_days = [50, 100]
+trend_days = [100, 150, 200]
+caution_scale = [0.5]
+rebalance_band = [0.05]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_sharpe = 0.85
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.03
+min_trades = 10

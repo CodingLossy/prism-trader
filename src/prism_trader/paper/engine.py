@@ -12,9 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
+from nautilus_trader.model.identifiers import InstrumentId
 
 from prism_trader.backtest.strategies import get_strategy
+from prism_trader.backtest.strategies.global_tsmom import compute_global_tsmom_weights
 from prism_trader.data.store import BarStore
 from prism_trader.markets import split_symbol, trade_date_of
 from prism_trader.paper.broker import AccountSnapshot, LocalPaperBroker, NextOpenLookup, OrderReceipt, PaperBroker
@@ -71,6 +74,138 @@ def _ma_cross_state(close: pd.Series, fast: int, slow: int) -> dict[str, Any] | 
     }
 
 
+def compute_global_tsmom_signals(
+    bars: dict[str, pd.DataFrame],
+    pool_symbols: tuple[str, ...] | list[str],
+    params: dict[str, Any],
+    *,
+    now_utc: pd.Timestamp | None = None,
+) -> list[dict[str, Any]]:
+    """计算 global_tsmom 策略在最新收盘数据上的各资产目标权重与明细信号（模拟盘与看板共用）。"""
+    now = now_utc or pd.Timestamp.now(tz="UTC")
+    lookback_days = int(params["lookback_days"])
+    vol_window = int(params["vol_window"])
+    target_vol = float(params["target_vol"])
+    max_asset_weight = float(params["max_asset_weight"])
+    rebalance_band = float(params["rebalance_band"])
+    defensive_symbol = str(params["defensive_symbol"])
+    invest_ratio = 0.98
+
+    closes_now: dict[InstrumentId, list[float]] = {}
+    closes_prev: dict[InstrumentId, list[float]] = {}
+    dates_by_sym: dict[str, list] = {}
+    id_by_sym: dict[str, InstrumentId] = {}
+
+    for sym in pool_symbols:
+        df = bars.get(sym)
+        if df is None or df.empty:
+            continue
+        _, mkt = split_symbol(sym)
+        iid = InstrumentId.from_str(sym)
+        id_by_sym[sym] = iid
+        vals = [float(x) for x in df["close"].tolist()]
+        closes_now[iid] = vals
+        closes_prev[iid] = vals[:-1] if len(vals) > 1 else []
+        dates_by_sym[sym] = [ts.tz_convert(mkt.tz).date() for ts in df.index]
+
+    def_id = id_by_sym.get(defensive_symbol)
+    weights_now = compute_global_tsmom_weights(
+        closes_now, def_id,
+        lookback_days=lookback_days, vol_window=vol_window,
+        target_vol=target_vol, max_asset_weight=max_asset_weight, invest_ratio=invest_ratio,
+    )
+    weights_prev = compute_global_tsmom_weights(
+        closes_prev, def_id,
+        lookback_days=lookback_days, vol_window=vol_window,
+        target_vol=target_vol, max_asset_weight=max_asset_weight, invest_ratio=invest_ratio,
+    )
+
+    def_ret: float | None = None
+    if def_id is not None and len(closes_now.get(def_id, [])) >= lookback_days + 1:
+        dc = closes_now[def_id]
+        if dc[-(lookback_days + 1)] > 0:
+            def_ret = dc[-1] / dc[-(lookback_days + 1)] - 1.0
+
+    # 是否为新月份第一个交易日（与 GlobalTsmom.on_bar 的月度调仓触发条件一致）
+    rebalance_day = False
+    for ds in dates_by_sym.values():
+        if len(ds) >= 2 and (ds[-1].year, ds[-1].month) != (ds[-2].year, ds[-2].month):
+            rebalance_day = True
+            break
+
+    signals: list[dict[str, Any]] = []
+    for sym in pool_symbols:
+        df = bars.get(sym)
+        if df is None or df.empty:
+            continue
+        _, mkt = split_symbol(sym)
+        iid = id_by_sym[sym]
+        last_px = round(float(df["close"].iloc[-1]), 4)
+        last_date = dates_by_sym[sym][-1]
+        age = max(0, int((now.tz_convert(mkt.tz).date() - last_date).days))
+        w_now = round(float(weights_now.get(iid, 0.0)), 4)
+        w_prev = round(float(weights_prev.get(iid, 0.0)), 4)
+        is_def = sym == defensive_symbol
+
+        excess_ret: float | None = None
+        vol_60d: float | None = None
+        vals = closes_now[iid]
+        if not is_def and len(vals) >= lookback_days + 1 and def_ret is not None and vals[-(lookback_days + 1)] > 0:
+            excess_ret = round((vals[-1] / vals[-(lookback_days + 1)] - 1.0) - def_ret, 4)
+        if not is_def and len(vals) >= vol_window + 1:
+            tail = np.asarray(vals[-(vol_window + 1):], dtype=float)
+            if np.all(tail > 0):
+                vol_val = float(np.std(np.diff(tail) / tail[:-1], ddof=1) * np.sqrt(252.0))
+                if np.isfinite(vol_val):
+                    vol_60d = round(vol_val, 4)
+
+        w_delta = w_now - w_prev
+        changed = abs(w_delta) > rebalance_band or ((w_now > 1e-6) != (w_prev > 1e-6))
+        next_action: str | None = None
+        if rebalance_day and abs(w_delta) > rebalance_band:
+            next_action = "月初调仓 · 下一交易日开盘增配" if w_delta > 0 else "月初调仓 · 下一交易日开盘减配"
+        elif changed:
+            next_action = "目标权重变动（待下月初调仓）"
+
+        signals.append({
+            "symbol": sym,
+            "market": mkt.code,
+            "currency": mkt.currency,
+            "last_close": last_px,
+            "last_date": last_date.isoformat(),
+            "days_since": age,
+            "hold": w_now > 1e-6,
+            "state": "持有" if w_now > 1e-6 else "空仓",
+            "changed": changed,
+            "target_weight": w_now,
+            "prev_weight": w_prev,
+            "excess_ret": excess_ret,
+            "vol_60d": vol_60d,
+            "is_defensive": is_def,
+            "rebalance_day": rebalance_day,
+            "next_action": next_action,
+        })
+    return signals
+
+
+def resolve_local_account_path(
+    paper_dir: Path,
+    hypothesis_id: str | None = None,
+    *,
+    isolated: bool = False,
+) -> Path:
+    """解析本地模拟盘账户状态文件路径。
+
+    单假设场景沿用 ``local_account.json``；多假设并行或已建独立账本时使用
+    ``accounts/<hypothesis_id>.json``，避免不同假设在同一只标的上互相覆盖仓位。
+    """
+    if hypothesis_id:
+        per_hypo = paper_dir / "accounts" / f"{hypothesis_id}.json"
+        if isolated or per_hypo.exists():
+            return per_hypo
+    return paper_dir / "local_account.json"
+
+
 def next_open_lookup(store: BarStore, adjust: str = "forward") -> NextOpenLookup:
     """返回一个函数：给定股票和订单所在交易日，找该日之后第一个交易日的开盘价。"""
     cache: dict[str, pd.DataFrame] = {}
@@ -110,10 +245,11 @@ def plan_orders(
 ) -> ExecutionPlan:
     """根据假设在最新收盘数据上的信号计算调仓清单并逐笔过风控（不下单）。"""
     reg, last_test = _load_hypothesis_spec(ledger, hypothesis_id)
-    if reg["strategy"] != "ma_cross":
-        raise ValueError(f"暂不支持将策略 {reg['strategy']} 接入模拟盘调仓")
+    strategy_name = reg["strategy"]
+    if strategy_name not in ("ma_cross", "global_tsmom"):
+        raise ValueError(f"暂不支持将策略 {strategy_name} 接入模拟盘调仓")
 
-    spec = get_strategy(reg["strategy"])
+    spec = get_strategy(strategy_name)
     raw_params = last_test["params"] if last_test else None
     params = spec.resolve(raw_params)
     # 股票池必须和登记时一致，否则这不是检验过的策略，拒绝下单
@@ -124,34 +260,38 @@ def plan_orders(
     now = now_utc or pd.Timestamp.now(tz="UTC")
 
     latest_prices: dict[str, float] = {}
-    latest_dates: dict[str, str] = {}
     data_ages: dict[str, int] = {}
     signals: list[dict[str, Any]] = []
 
-    for sym in pool.symbols:
-        df = bars.get(sym)
-        if df is None or df.empty:
-            continue
-        _, mkt = split_symbol(sym)
-        last_px = round(float(df["close"].iloc[-1]), 4)
-        last_date = df.index[-1].tz_convert(mkt.tz).date()
-        age = int((now.tz_convert(mkt.tz).date() - last_date).days)
-        latest_prices[sym] = last_px
-        latest_dates[sym] = last_date.isoformat()
-        data_ages[sym] = max(0, age)
+    if strategy_name == "ma_cross":
+        for sym in pool.symbols:
+            df = bars.get(sym)
+            if df is None or df.empty:
+                continue
+            _, mkt = split_symbol(sym)
+            last_px = round(float(df["close"].iloc[-1]), 4)
+            last_date = df.index[-1].tz_convert(mkt.tz).date()
+            age = max(0, int((now.tz_convert(mkt.tz).date() - last_date).days))
+            latest_prices[sym] = last_px
+            data_ages[sym] = age
 
-        st = _ma_cross_state(df["close"], int(params["fast_period"]), int(params["slow_period"]))
-        if st is None:
-            continue
-        signals.append({
-            "symbol": sym,
-            "market": mkt.code,
-            "currency": mkt.currency,
-            "last_close": last_px,
-            "last_date": last_date.isoformat(),
-            "days_since": max(0, age),
-            **st,
-        })
+            st = _ma_cross_state(df["close"], int(params["fast_period"]), int(params["slow_period"]))
+            if st is None:
+                continue
+            signals.append({
+                "symbol": sym,
+                "market": mkt.code,
+                "currency": mkt.currency,
+                "last_close": last_px,
+                "last_date": last_date.isoformat(),
+                "days_since": age,
+                **st,
+            })
+    else:
+        signals = compute_global_tsmom_signals(bars, pool.symbols, params, now_utc=now)
+        for sig in signals:
+            latest_prices[sig["symbol"]] = sig["last_close"]
+            data_ages[sig["symbol"]] = sig["days_since"]
 
     # persist_peaks=True：每次运行都记录最高权益，回撤才是相对真实峰值计算的
     account = broker.snapshot(latest_prices, persist_peaks=True)
@@ -160,45 +300,119 @@ def plan_orders(
     auto_tripped = risk_guard.check_drawdown_halt(account.drawdown)
     ks_state = risk_guard.kill_switch.status()
 
-    # 每个市场里每只股票的开仓金额（与回测 runner 的默认规则相同）
-    n_by_market: dict[str, int] = {"US": 0, "HK": 0}
-    for sym in pool.symbols:
-        n_by_market[split_symbol(sym)[1].code] += 1
-    per_symbol_notional = {
-        m: risk_guard.config.starting_cash[m] * 0.98 / n for m, n in n_by_market.items() if n > 0
-    }
-    projected_buy_cash = dict(account.cash)
-
     intents: list[OrderIntent] = []
-    for sig in signals:
-        sym = sig["symbol"]
-        if sym in pending_symbols:
-            continue  # 上一次的订单还在等开盘成交，不重复下单
-        mkt_code = sig["market"]
-        px = sig["last_close"]
-        lot = int(db_lots.get(sym, pool.lot_size(sym)))
-        cur_pos = account.positions.get(sym)
-        cur_qty = cur_pos.quantity if cur_pos else 0
-        common = dict(
-            hypothesis_id=hypothesis_id, symbol=sym, market=mkt_code, currency=sig["currency"],
-            ref_price=px, lot_size=lot, trade_date=sig["last_date"], current_quantity=cur_qty,
-        )
+    if strategy_name == "ma_cross":
+        # 每个市场里每只股票的开仓金额（与回测 runner 的默认规则相同）
+        n_by_market: dict[str, int] = {"US": 0, "HK": 0}
+        for sym in pool.symbols:
+            n_by_market[split_symbol(sym)[1].code] += 1
+        per_symbol_notional = {
+            m: risk_guard.config.starting_cash[m] * 0.98 / n for m, n in n_by_market.items() if n > 0
+        }
+        projected_buy_cash = dict(account.cash)
 
-        if not sig["hold"] and cur_qty > 0:
-            intents.append(OrderIntent(
-                **common, side="SELL", quantity=cur_qty, target_quantity=0,
-                reason=f"{hypothesis_id} 信号为空仓（收盘 {px:.2f} <= {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
-            ))
-        elif sig["hold"] and cur_qty == 0:
-            fee_buf = 1.0 + risk_guard.config.fee_rate.get(mkt_code, 0.0015)
-            budget = min(per_symbol_notional[mkt_code], projected_buy_cash[mkt_code] / fee_buf * 0.995)
-            qty = int(budget // (px * lot)) * lot if px > 0 else 0
-            if qty > 0:
-                projected_buy_cash[mkt_code] -= qty * px * fee_buf
+        for sig in signals:
+            sym = sig["symbol"]
+            if sym in pending_symbols:
+                continue  # 上一次的订单还在等开盘成交，不重复下单
+            mkt_code = sig["market"]
+            px = sig["last_close"]
+            lot = int(db_lots.get(sym, pool.lot_size(sym)))
+            cur_pos = account.positions.get(sym)
+            cur_qty = cur_pos.quantity if cur_pos else 0
+            common = dict(
+                hypothesis_id=hypothesis_id, symbol=sym, market=mkt_code, currency=sig["currency"],
+                ref_price=px, lot_size=lot, trade_date=sig["last_date"], current_quantity=cur_qty,
+            )
+
+            if not sig["hold"] and cur_qty > 0:
                 intents.append(OrderIntent(
-                    **common, side="BUY", quantity=qty, target_quantity=qty,
-                    reason=f"{hypothesis_id} 信号为持有（收盘 {px:.2f} > {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
+                    **common, side="SELL", quantity=cur_qty, target_quantity=0,
+                    reason=f"{hypothesis_id} 信号为空仓（收盘 {px:.2f} <= {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
                 ))
+            elif sig["hold"] and cur_qty == 0:
+                fee_buf = 1.0 + risk_guard.config.fee_rate.get(mkt_code, 0.0015)
+                budget = min(per_symbol_notional[mkt_code], projected_buy_cash[mkt_code] / fee_buf * 0.995)
+                qty = int(budget // (px * lot)) * lot if px > 0 else 0
+                if qty > 0:
+                    projected_buy_cash[mkt_code] -= qty * px * fee_buf
+                    intents.append(OrderIntent(
+                        **common, side="BUY", quantity=qty, target_quantity=qty,
+                        reason=f"{hypothesis_id} 信号为持有（收盘 {px:.2f} > {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
+                    ))
+    else:
+        # global_tsmom：首次建仓或每月初第一个交易日按目标权重先卖后买调仓
+        band = float(params["rebalance_band"])
+        pool_set = set(pool.symbols)
+        has_positions = any(
+            pos.quantity > 0 for sym, pos in account.positions.items() if sym in pool_set
+        )
+        has_pending = any(o["symbol"] in pool_set for o in account.pending_orders)
+        rebalance_due = (not has_positions and not has_pending) or any(s.get("rebalance_day") for s in signals)
+
+        if rebalance_due:
+            projected_buy_cash = dict(account.cash)
+            buy_candidates: list[tuple[dict[str, Any], int, int, float]] = []
+
+            # 第一遍：生成卖出单并估算释放后的可用现金
+            for sig in signals:
+                sym = sig["symbol"]
+                if sym in pending_symbols:
+                    continue
+                mkt_code = sig["market"]
+                px = sig["last_close"]
+                equity = account.equity.get(mkt_code, 0.0)
+                if px <= 0 or equity <= 0:
+                    continue
+                lot = int(db_lots.get(sym, pool.lot_size(sym)))
+                cur_pos = account.positions.get(sym)
+                cur_qty = cur_pos.quantity if cur_pos else 0
+                cur_w = (cur_qty * px) / equity
+                target_w = float(sig["target_weight"])
+                fee_rate = risk_guard.config.fee_rate.get(mkt_code, 0.0015)
+
+                common = dict(
+                    hypothesis_id=hypothesis_id, symbol=sym, market=mkt_code, currency=sig["currency"],
+                    ref_price=px, lot_size=lot, trade_date=sig["last_date"], current_quantity=cur_qty,
+                )
+                if target_w <= 1e-6 and cur_qty > 0:
+                    intents.append(OrderIntent(
+                        **common, side="SELL", quantity=cur_qty, target_quantity=0,
+                        reason=f"{hypothesis_id} 月度调仓清仓（目标权重 0.0%，当前 {cur_w:.1%}）",
+                    ))
+                    projected_buy_cash[mkt_code] += cur_qty * px * (1.0 - fee_rate)
+                elif cur_w - target_w > band and cur_qty > 0:
+                    sell_val = (cur_w - target_w) * equity
+                    sell_qty = min(cur_qty, int(sell_val // (px * lot)) * lot)
+                    if sell_qty > 0:
+                        intents.append(OrderIntent(
+                            **common, side="SELL", quantity=sell_qty, target_quantity=cur_qty - sell_qty,
+                            reason=f"{hypothesis_id} 月度调仓减配（目标权重 {target_w:.1%}，当前 {cur_w:.1%}）",
+                        ))
+                        projected_buy_cash[mkt_code] += sell_qty * px * (1.0 - fee_rate)
+                elif target_w - cur_w > band:
+                    buy_candidates.append((sig, lot, cur_qty, target_w))
+
+            # 第二遍：按目标权重从高到低生成买入单
+            buy_candidates.sort(key=lambda x: x[3], reverse=True)
+            for sig, lot, cur_qty, target_w in buy_candidates:
+                sym = sig["symbol"]
+                mkt_code = sig["market"]
+                px = sig["last_close"]
+                equity = account.equity.get(mkt_code, 0.0)
+                cur_w = (cur_qty * px) / equity if equity > 0 else 0.0
+                deficit = target_w * equity - cur_qty * px
+                fee_buf = 1.0 + risk_guard.config.fee_rate.get(mkt_code, 0.0015)
+                budget = min(deficit, projected_buy_cash[mkt_code] / fee_buf * 0.995)
+                qty = int(budget // (px * lot)) * lot if budget > 0 and px > 0 else 0
+                if qty > 0:
+                    projected_buy_cash[mkt_code] -= qty * px * fee_buf
+                    intents.append(OrderIntent(
+                        hypothesis_id=hypothesis_id, symbol=sym, market=mkt_code, currency=sig["currency"],
+                        side="BUY", quantity=qty, target_quantity=cur_qty + qty, current_quantity=cur_qty,
+                        ref_price=px, lot_size=lot, trade_date=sig["last_date"],
+                        reason=f"{hypothesis_id} 组合配置买入（目标权重 {target_w:.1%}，当前 {cur_w:.1%}）",
+                    ))
 
     # 先卖后买（释放现金），并逐笔过风控闸门
     intents.sort(key=lambda o: (0 if o.side == "SELL" else 1, o.symbol))
@@ -334,6 +548,28 @@ def load_paper_status(
     snap = broker.snapshot(latest_prices or {}, persist_peaks=False)
     recent_audit = list(reversed(audit.entries(limit=20)))
 
+    accounts: dict[str, Any] = {}
+    acct_dir = paper_dir / "accounts"
+    if acct_dir.exists():
+        for path in sorted(acct_dir.glob("*.json")):
+            sub = LocalPaperBroker(path, config).snapshot(latest_prices or {}, persist_peaks=False)
+            accounts[path.stem] = {
+                "cash": sub.cash,
+                "equity": sub.equity,
+                "drawdown": sub.drawdown,
+                "pending_orders": sub.pending_orders,
+                "updated_at": sub.updated_at,
+                "positions": [
+                    {
+                        "symbol": p.symbol, "market": p.market, "currency": p.currency,
+                        "quantity": p.quantity, "avg_cost": p.avg_cost,
+                        "market_price": p.market_price, "market_value": p.market_value,
+                    }
+                    for p in sub.positions.values()
+                ],
+            }
+        initialized = initialized or bool(accounts)
+
     return {
         "initialized": initialized,
         "kill_switch": ks.status(),
@@ -367,6 +603,7 @@ def load_paper_status(
                 for p in snap.positions.values()
             ],
         },
+        "hypothesis_accounts": accounts,
         "recent_audit": recent_audit,
         "sources": {
             "risk_config": str(risk_file).replace("\\", "/"),

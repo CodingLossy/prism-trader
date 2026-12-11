@@ -159,3 +159,49 @@ def test_dashboard_withholds_signals_when_pool_changed(env):
     (group,) = snap["signals"]
     assert group["items"] == [] and "被修改" in group["unsupported"]
     assert "被修改" in snap["performance"][0]["error"]
+
+
+def test_dashboard_renders_global_tsmom_signals(tmp_path: Path):
+    pools = tmp_path / "pools.toml"
+    pools.write_text('[pools.gma]\nsymbols = ["SPY.US", "DBC.US", "SHV.US"]\n', encoding="utf-8")
+    db = tmp_path / "m.duckdb"
+    start, end = date(2021, 1, 1), date(2023, 12, 31)
+    with BarStore(db) as store:
+        bars = {s: demo_daily_bars(s, start, end) for s in ("SPY.US", "DBC.US", "SHV.US")}
+        shv = bars["SHV.US"].copy()
+        vals = [100.0 * (1.0 + 0.03 * i / 252.0) for i in range(len(shv))]
+        shv["open"] = vals
+        shv["high"] = [v * 1.001 for v in vals]
+        shv["low"] = [v * 0.999 for v in vals]
+        shv["close"] = vals
+        bars["SHV.US"] = shv
+        store.ingest(bars, source="demo", adjust="ratio")
+
+    hdir = tmp_path / "h"
+    hdir.mkdir()
+    (hdir / "G001.toml").write_text(
+        'id = "G001"\ntitle = "全球动量看板测试"\nstatement = "测试"\nstrategy = "global_tsmom"\npool = "gma"\nadjust = "ratio"\n'
+        '[param_grid]\ndefensive_symbol = ["SHV.US"]\nlookback_days = [60]\nvol_window = [30]\ntarget_vol = [0.14]\nmax_asset_weight = [0.25]\nrebalance_band = [0.03]\n'
+        '[split]\ntrain = ["2021-06-01", "2022-06-30"]\ntest = ["2022-07-01", "2023-12-31"]\n[criteria]\nmin_trades = 0\n',
+        encoding="utf-8",
+    )
+    ledger = hy.Ledger(tmp_path / "ledger.jsonl")
+    with BarStore(db) as store:
+        h = hy.find_hypothesis("G001", hdir)
+        hy.register(h, ledger, pools)
+        hy.train(h, store, ledger, pools_file=pools)
+        assert hy.test(h, store, ledger, pools_file=pools)["passed"]
+
+    snap = load_dashboard_snapshot(
+        db_path=db, pools_file=pools, pool_name="gma",
+        ledger_path=ledger.path, runs_path=tmp_path / "runs.jsonl",
+    )
+    (group,) = snap["signals"]
+    assert group["strategy_kind"] == "global_tsmom" and group["unsupported"] is None
+    assert len(group["items"]) == 3
+    # 权重总和应接近 0.98 且按权重降序排列
+    weights = [i["target_weight"] for i in group["items"]]
+    assert weights == sorted(weights, reverse=True)
+    assert sum(weights) == pytest.approx(0.98, abs=0.01)
+    assert any(i["symbol"] == "SHV.US" and i["is_defensive"] for i in group["items"])
+    json.dumps(snap)

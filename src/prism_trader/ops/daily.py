@@ -24,7 +24,7 @@ from prism_trader.data.store import BarStore
 from prism_trader.markets import split_symbol
 from prism_trader.ops.reconcile import reconcile
 from prism_trader.paper.broker import LocalPaperBroker
-from prism_trader.paper.engine import execute_plan
+from prism_trader.paper.engine import execute_plan, resolve_local_account_path
 from prism_trader.paper.risk import AuditLog, KillSwitch, RiskGuard, load_risk_config
 from prism_trader.pools import DEFAULT_POOLS_FILE, load_pool
 from prism_trader.research.hypothesis import Ledger
@@ -304,13 +304,15 @@ def run_daily(
         if days > STALE_DAYS:
             report.add("警告", "数据新鲜度", f"{code} 最新收盘是 {last}，已经 {days} 天没更新，模拟盘风控会拒绝下单")
 
-    # 4. 模拟盘：结算昨天的订单，按今天的信号生成新订单
+    # 4. 模拟盘：结算昨天的订单，按今天的信号生成新订单（多假设并行时各用独立本地账本，避免仓位互相覆盖）
     config = load_risk_config(risk_file)
     audit = AuditLog(paper_dir / "audit.jsonl")
     ks = KillSwitch(paper_dir / "kill_switch.json", audit=audit)
     guard = RiskGuard(config, ks, audit, ledger)
-    broker = LocalPaperBroker(paper_dir / "local_account.json", config)
+    isolate_accounts = len(hypo_ids) > 1
     for hid in hypo_ids:
+        acct_path = resolve_local_account_path(paper_dir, hid, isolated=isolate_accounts)
+        broker = LocalPaperBroker(acct_path, config)
         try:
             with BarStore(db_path) as store:
                 plan = execute_plan(hid, store=store, ledger=ledger, broker=broker, risk_guard=guard,

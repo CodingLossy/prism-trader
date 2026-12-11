@@ -1,0 +1,37 @@
+id = "H009"
+title = "美股信用利差宏观状态加周频趋势双确认防守在 2022-2026 跑赢静态股债配置并降低回撤"
+statement = """
+针对 H007/H008 月频调仓反应偏慢、以及 H002/H003 日频单一均线在震荡上涨市易洗盘的问题，
+本假设首次引入独立于股票自身价格的机构信用市场信号：以高收益公司债 ETF（HYG.US）相对
+中期美国国债 ETF（IEF.US）的比值衡量信用利差收窄或走阔。
+每周第一个交易日收盘后，结合信用利差均线状态与宽基股票 ETF（SPY.US、QQQ.US）趋势做双确认：
+双向上满仓股票、单项走弱降至半仓、双走弱全面转入短期美债 ETF（SHV.US）赚取无风险利息。
+HYG.US 与 IEF.US 仅作只读宏观信号不参与交易，基准严格保持可交易池 us_etf_defense 的等权买入持有
+（静态 67% 股 / 33% 短债）。要求在 2022-2026 样本外检验段同时达到：
+夏普不低于 0.85、年化收益不低于静态股债基准、最大回撤比基准至少改善 3 个百分点。
+"""
+strategy = "credit_regime_defense"
+pool = "us_etf_defense"
+adjust = "ratio"
+
+prior_exposure = "此前在 H007 中见过 us_etf_defense（SPY/QQQ/SHV）2022-2026 基准表现，在 H008 中见过 IEF.US；高收益公司债 HYG.US 及 credit_regime_defense 策略在登记前从未跑过任何历史回测。"
+
+selection_metric = "sharpe"
+[param_grid]
+defensive_symbol = ["SHV.US"]
+credit_risk_symbol = ["HYG.US"]
+credit_safe_symbol = ["IEF.US"]
+credit_ma_days = [50, 100]
+trend_days = [100, 150, 200]
+caution_scale = [0.5]
+rebalance_band = [0.05]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_sharpe = 0.85
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.03
+min_trades = 10

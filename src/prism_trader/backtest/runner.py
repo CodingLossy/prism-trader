@@ -112,10 +112,28 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     strat_params = spec.resolve(params.strategy_params)
     warmup = spec.warmup_bars(strat_params)
 
+    extra_signals = tuple(
+        dict.fromkeys(
+            s for s in (spec.signal_symbols(strat_params) if spec.signal_symbols else ())
+            if s not in pool.symbols
+        )
+    )
+    all_symbols = [*pool.symbols, *extra_signals]
+
     as_of = pd.Timestamp(params.as_of, tz="UTC") if params.as_of else None
+    macro_data: dict[str, list] = {}
+    if spec.macro_series is not None:
+        macro_ids = tuple(dict.fromkeys(spec.macro_series(strat_params)))
+        macro_data = store.load_macro(list(macro_ids), end=params.end, as_of=as_of)
+        missing_macro = [sid for sid in macro_ids if not macro_data.get(sid)]
+        if missing_macro:
+            raise RuntimeError(
+                f"本地库缺少官方宏观序列 {', '.join(missing_macro)}，请先运行 `prism-trader fetch-macro`"
+            )
+
     # 不按 start 过滤：start 之前的K线用来预热指标（只算不交易），这样检验段一开始就能交易
-    data = store.load(pool.symbols, adjust=params.adjust, end=params.end, as_of=as_of)
-    trade_start = _trade_start(data, params.start)
+    data = store.load(all_symbols, adjust=params.adjust, end=params.end, as_of=as_of)
+    trade_start = _trade_start({s: data[s] for s in pool.symbols}, params.start)
     for symbol, df in data.items():
         before = df.index < trade_start
         data[symbol] = df.iloc[max(int(before.sum()) - warmup, 0):]
@@ -123,10 +141,10 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     if missing:
         raise RuntimeError(f"本地库里没有这些股票的数据，请先拉取: {', '.join(missing)}")
 
-    stored_lots = store.lot_sizes(pool.symbols)
+    stored_lots = store.lot_sizes(all_symbols)
     sources = store.con.execute(
         "SELECT DISTINCT source FROM daily_bars WHERE symbol IN (SELECT unnest(?::VARCHAR[]))",
-        [pool.symbols],
+        [all_symbols],
     ).fetchall()
 
     engine = BacktestEngine(BacktestEngineConfig(
@@ -135,7 +153,8 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     ))
 
     markets_used = sorted({split_symbol(s)[1].code for s in pool.symbols})
-    for code in markets_used:
+    venue_codes = sorted({split_symbol(s)[1].code for s in all_symbols})
+    for code in venue_codes:
         market = MARKETS[code]
         engine.add_venue(
             venue=venue_for(f"X.{code}"),
@@ -151,14 +170,14 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
     }
 
     instruments = {}
-    for symbol in pool.symbols:
+    for symbol in all_symbols:
         _, market = split_symbol(symbol)
         lot = stored_lots.get(symbol, pool.lot_size(symbol))
         inst = make_equity(symbol, lot, Decimal(params.fee_rate[market.code]))
         instruments[symbol] = inst
         engine.add_instrument(inst)
         engine.add_data(to_market_data(symbol, inst, data[symbol]))
-        if spec.scope == "symbol":
+        if spec.scope == "symbol" and symbol in pool.symbols:
             engine.add_strategy(spec.build(
                 strat_params,
                 tag=str(len(instruments)),
@@ -170,8 +189,15 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
             ))
 
     if spec.scope == "market":
+        signal_insts = [instruments[s] for s in extra_signals]
         for code in markets_used:
             mkt_insts = [instruments[s] for s in pool.symbols if split_symbol(s)[1].code == code]
+            extra_kwargs: dict = {}
+            if spec.signal_symbols is not None:
+                extra_kwargs["signal_instrument_ids"] = tuple(inst.id for inst in signal_insts)
+                extra_kwargs["signal_bar_types"] = tuple(daily_bar_type(inst) for inst in signal_insts)
+            if spec.macro_series is not None:
+                extra_kwargs["macro_data"] = macro_data
             engine.add_strategy(spec.build(
                 strat_params,
                 tag=code,
@@ -180,10 +206,16 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
                 market_tz=str(MARKETS[code].tz),
                 trade_start_ns=trade_start.value,
                 enter_on_start=params.enter_on_start,
+                **extra_kwargs,
             ))
 
     engine.run()
     fills = engine.trader.generate_order_fills_report()
+    if extra_signals and not fills.empty:
+        signal_id_strs = {str(instruments[s].id) for s in extra_signals}
+        traded_signals = {str(x) for x in fills["instrument_id"] if str(x) in signal_id_strs}
+        if traded_signals:
+            raise RuntimeError(f"策略违规交易了只读宏观信号标的: {', '.join(sorted(traded_signals))}")
     final_cash = {}
     for code in markets_used:
         account = engine.portfolio.account(venue_for(f"X.{code}"))
