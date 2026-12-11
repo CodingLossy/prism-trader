@@ -158,15 +158,29 @@ def run_backtest(store: BarStore, pool: Pool, params: BacktestParams, log_level:
         instruments[symbol] = inst
         engine.add_instrument(inst)
         engine.add_data(to_market_data(symbol, inst, data[symbol]))
-        engine.add_strategy(spec.build(
-            strat_params,
-            tag=str(len(instruments)),
-            instrument_id=inst.id,
-            bar_type=daily_bar_type(inst),
-            trade_notional=Decimal(notional[market.code]),
-            trade_start_ns=trade_start.value,
-            enter_on_start=params.enter_on_start,
-        ))
+        if spec.scope == "symbol":
+            engine.add_strategy(spec.build(
+                strat_params,
+                tag=str(len(instruments)),
+                instrument_id=inst.id,
+                bar_type=daily_bar_type(inst),
+                trade_notional=Decimal(notional[market.code]),
+                trade_start_ns=trade_start.value,
+                enter_on_start=params.enter_on_start,
+            ))
+
+    if spec.scope == "market":
+        for code in markets_used:
+            mkt_insts = [instruments[s] for s in pool.symbols if split_symbol(s)[1].code == code]
+            engine.add_strategy(spec.build(
+                strat_params,
+                tag=code,
+                instrument_ids=tuple(inst.id for inst in mkt_insts),
+                bar_types=tuple(daily_bar_type(inst) for inst in mkt_insts),
+                market_tz=str(MARKETS[code].tz),
+                trade_start_ns=trade_start.value,
+                enter_on_start=params.enter_on_start,
+            ))
 
     engine.run()
     fills = engine.trader.generate_order_fills_report()

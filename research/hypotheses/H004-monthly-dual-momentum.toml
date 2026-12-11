@@ -1,0 +1,30 @@
+id = "H004"
+title = "跨板块大盘股月度双动量轮动在控制回撤的同时跑赢等权买入持有"
+statement = """
+在 66 只跨板块大盘股池（broad：美股 37 只、港股 29 只）上，每月第一个交易日收盘后按剔除近 21 个交易日的
+过去 N 日动量收益排序，选取排名前 K 只且自身动量为正的标的等权持有，未达标名额保留现金。
+检验该月度双动量轮动策略扣除交易成本后，在 2022-2026 样本外检验段能否在美股和港股同时实现：
+年化收益不低于同期等权买入持有，且最大回撤比买入持有至少改善 3 个百分点。
+"""
+strategy = "momentum_rotation"
+pool = "broad"
+adjust = "ratio"
+
+prior_exposure = "登记前从未在 broad 股票池或 momentum_rotation 策略上跑过任何回测；仅完成 66 只股票的 Yahoo 交叉核对与港股高分红负前复权修复。"
+
+selection_metric = "sharpe"
+[param_grid]
+lookback_days = [126, 189, 252]
+skip_days = [21]
+top_n = [5, 8]
+abs_filter = [true]
+rebalance_band = [0.25]
+
+[split]
+train = ["2017-01-01", "2021-12-31"]   # 预留 2016 全年作为 252 日动量预热，保证全部参数在相同 5 年窗口上比较
+test = ["2022-01-01", "2026-11-30"]
+
+[criteria]
+min_excess_cagr = 0.0
+min_drawdown_improvement = 0.03
+min_trades = 20

@@ -12,6 +12,8 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from prism_trader.backtest.strategies.ma_cross import MaCross, MaCrossConfig
+from prism_trader.backtest.strategies.momentum_rotation import MomentumRotation, MomentumRotationConfig
+from prism_trader.backtest.strategies.vol_managed_momentum import VolManagedMomentum, VolManagedMomentumConfig
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,8 @@ class StrategySpec:
     warmup_bars: Callable[[dict[str, Any]], int]
     describe: Callable[[dict[str, Any]], str]
     build: Callable[..., Strategy]
+    # "symbol" = 每只股票一个策略实例；"market" = 每个市场（US / HK）一个组合策略实例
+    scope: str = "symbol"
 
     def resolve(self, params: dict[str, Any] | None) -> dict[str, Any]:
         merged = {**self.defaults, **(params or {})}
@@ -47,6 +51,47 @@ def _build_ma_cross(
     ))
 
 
+def _build_momentum_rotation(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return MomentumRotation(MomentumRotationConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        lookback_days=int(params["lookback_days"]),
+        skip_days=int(params["skip_days"]),
+        top_n=int(params["top_n"]),
+        abs_filter=bool(params["abs_filter"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
+def _build_vol_managed_momentum(
+    params: dict[str, Any], *, tag: str, instrument_ids: tuple[InstrumentId, ...],
+    bar_types: tuple[BarType, ...], market_tz: str, trade_start_ns: int, enter_on_start: bool = False,
+) -> Strategy:
+    _ = enter_on_start
+    return VolManagedMomentum(VolManagedMomentumConfig(
+        order_id_tag=tag,
+        instrument_ids=instrument_ids,
+        bar_types=bar_types,
+        market_tz=market_tz,
+        lookback_days=int(params["lookback_days"]),
+        skip_days=int(params["skip_days"]),
+        vol_window=int(params["vol_window"]),
+        top_n=int(params["top_n"]),
+        buffer_ratio=float(params["buffer_ratio"]),
+        target_vol=float(params["target_vol"]),
+        abs_filter=bool(params["abs_filter"]),
+        rebalance_band=float(params["rebalance_band"]),
+        trade_start_ns=trade_start_ns,
+    ))
+
+
 STRATEGIES: dict[str, StrategySpec] = {
     "ma_cross": StrategySpec(
         name="ma_cross",
@@ -56,6 +101,44 @@ STRATEGIES: dict[str, StrategySpec] = {
         describe=lambda p: (f"价格/{p['slow_period']}日均线趋势过滤" if int(p["fast_period"]) == 1
                             else f"均线 {p['fast_period']}/{p['slow_period']}"),
         build=_build_ma_cross,
+        scope="symbol",
+    ),
+    "momentum_rotation": StrategySpec(
+        name="momentum_rotation",
+        defaults={
+            "lookback_days": 252,
+            "skip_days": 21,
+            "top_n": 5,
+            "abs_filter": True,
+            "rebalance_band": 0.25,
+        },
+        warmup_bars=lambda p: int(p["lookback_days"]) + 10,
+        describe=lambda p: (
+            f"月度动量轮动 {p['lookback_days']}-{p['skip_days']}日 Top{p['top_n']}"
+            + ("（含绝对动量防守）" if p.get("abs_filter", True) else "")
+        ),
+        build=_build_momentum_rotation,
+        scope="market",
+    ),
+    "vol_managed_momentum": StrategySpec(
+        name="vol_managed_momentum",
+        defaults={
+            "lookback_days": 252,
+            "skip_days": 21,
+            "vol_window": 60,
+            "top_n": 10,
+            "buffer_ratio": 1.5,
+            "target_vol": 0.15,
+            "abs_filter": True,
+            "rebalance_band": 0.25,
+        },
+        warmup_bars=lambda p: max(int(p["lookback_days"]), int(p["vol_window"])) + 10,
+        describe=lambda p: (
+            f"波动率目标风险动量 {p['lookback_days']}-{p['skip_days']}日 Top{p['top_n']} "
+            f"目标波动 {float(p['target_vol']):.0%}"
+        ),
+        build=_build_vol_managed_momentum,
+        scope="market",
     ),
 }
 
