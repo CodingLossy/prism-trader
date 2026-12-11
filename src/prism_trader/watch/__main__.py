@@ -22,6 +22,13 @@ from pathlib import Path
 from typing import Any
 
 from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE, load_watch_config
+from prism_trader.watch.journal import (
+    DEFAULT_WATCH_JOURNAL,
+    evaluate_journal_events,
+    format_review_markdown,
+    load_daily_closes_from_duckdb,
+    load_journal_events,
+)
 from prism_trader.watch.monitor import (
     format_brief_markdown,
     load_watch_snapshot,
@@ -74,6 +81,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         snap = scan_once(
             config_path=args.config,
             state_path=args.state,
+            journal_path=args.journal,
             env_file=args.env_file,
             notify=args.notify,
             skip_quotes=args.news_only,
@@ -142,6 +150,18 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_review(args: argparse.Namespace) -> int:
+    events = load_journal_events(args.journal)
+    syms = sorted({str(e.get("symbol") or "") for e in events if e.get("symbol")})
+    prices = load_daily_closes_from_duckdb(syms, args.db) if syms else {}
+    review = evaluate_journal_events(events, prices)
+    if args.json:
+        _print_json(review)
+    else:
+        print(format_review_markdown(review))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m prism_trader.watch",
@@ -159,6 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("scan", help="执行一次（或循环）行情与多源新闻扫描并更新状态文件")
     p.add_argument("--config", type=Path, default=DEFAULT_WATCH_FILE)
     p.add_argument("--state", type=Path, default=DEFAULT_WATCH_STATE)
+    p.add_argument("--journal", type=Path, default=DEFAULT_WATCH_JOURNAL, help="事件复盘账本路径（JSONL）")
     p.add_argument("--env-file", type=Path, default=Path(".env"))
     p.add_argument("--news-only", action="store_true", help="仅抓取多源新闻（不调用长桥行情，零凭证可运行）")
     p.add_argument("--notify", action="store_true", help="将本轮新提醒推送到已配置的外部消息渠道")
@@ -187,6 +208,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", type=Path, default=DEFAULT_WATCH_FILE)
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.set_defaults(func=_cmd_plan)
+
+    p = sub.add_parser("review", help="复盘事件账本中各类提醒与新闻触发后 +1/+3/+5 个交易日的收益与胜率")
+    p.add_argument("--journal", type=Path, default=DEFAULT_WATCH_JOURNAL, help="事件账本文件路径")
+    p.add_argument("--db", type=Path, default=Path("data/market.duckdb"), help="可选本地 DuckDB 行情库路径")
+    p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+    p.add_argument("--brief", action="store_true", help="输出 Markdown 复盘报告（默认）")
+    p.set_defaults(func=_cmd_review)
 
     return parser
 

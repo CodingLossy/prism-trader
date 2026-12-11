@@ -164,17 +164,17 @@ def test_technicals_alerts_cooldown_and_wechat_channels(tmp_path: Path, monkeypa
         sent_payloads.append((title, md))
         return [NotifyResult("wecom", True, "ok")]
 
-    s1 = scan_once(config_path=p, state_path=state, notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0)
+    s1 = scan_once(config_path=p, state_path=state, journal_path=tmp_path / "j.jsonl", notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0)
     assert len(s1["new_alerts"]) == 2  # BUY_ZONE + NEW_FILING
     assert len(sent_payloads) == 1
 
     # 10 分钟后再扫：同一新闻已读，BUY_ZONE 在 30 分钟冷却期内 -> 不再推送
-    s2 = scan_once(config_path=p, state_path=state, notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0 + timedelta(minutes=10))
+    s2 = scan_once(config_path=p, state_path=state, journal_path=tmp_path / "j.jsonl", notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0 + timedelta(minutes=10))
     assert s2["new_alerts"] == []
     assert len(sent_payloads) == 1
 
     # 35 分钟后再扫：BUY_ZONE 冷却到期重新推，但旧公告不重复推
-    s3 = scan_once(config_path=p, state_path=state, notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0 + timedelta(minutes=35))
+    s3 = scan_once(config_path=p, state_path=state, journal_path=tmp_path / "j.jsonl", notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0 + timedelta(minutes=35))
     assert [a["kind"] for a in s3["new_alerts"]] == ["BUY_ZONE"]
     assert len(sent_payloads) == 2
 
@@ -208,6 +208,7 @@ def test_dashboard_watch_endpoint_and_manual_order_preview(tmp_path: Path):
     scan_once(
         config_path=watch_cfg,
         state_path=watch_state,
+        journal_path=tmp_path / "j_dash.jsonl",
         live_fetcher=lambda _c: (
             {"100.HK": {"last_price": 200.0, "prev_close": 195.0, "chg_pct": 2.56}},
             {"100.HK": {"trend": "短线多头", "rsi14": 60.0, "vol_ratio": 1.1, "volume_spike": False, "sparkline": [195, 200]}},
@@ -288,11 +289,13 @@ def test_muse_cli_news_only_doctor_brief_and_zero_heavy_deps(tmp_path: Path, mon
         encoding="utf-8",
     )
 
-    # 1. skip_quotes（纯新闻模式）不依赖长桥行情凭证，且能生成简报
+    journal_file = tmp_path / "watch_events.jsonl"
+    # 1. skip_quotes（纯新闻模式）不依赖长桥行情凭证，且能生成简报并写入事件账本
     t0 = datetime(2026, 12, 11, 10, 0, tzinfo=SH)
     snap = scan_once(
         config_path=watch_cfg,
         state_path=watch_state,
+        journal_path=journal_file,
         env_file=env_file,
         skip_quotes=True,
         news_fetcher=lambda _c: {"100.HK": [NewsItem(
@@ -305,6 +308,7 @@ def test_muse_cli_news_only_doctor_brief_and_zero_heavy_deps(tmp_path: Path, mon
     )
     assert snap["stocks"][0]["zone_status"] == "无行情"
     assert len(snap["new_alerts"]) == 1
+    assert snap["journal_recorded"] == 1
     brief = format_brief_markdown(snap)
     assert "MINIMAX发布新版本" in brief and "https://example.com/n99" in brief
 
@@ -340,6 +344,7 @@ def test_muse_cli_news_only_doctor_brief_and_zero_heavy_deps(tmp_path: Path, mon
         ["plan", "--config", str(watch_cfg), "--json"],
         ["status", "--config", str(watch_cfg), "--state", str(watch_state), "--json"],
         ["brief", "--config", str(watch_cfg), "--state", str(watch_state)],
+        ["review", "--journal", str(journal_file), "--db", str(tmp_path / "missing.duckdb"), "--json"],
     ):
         proc = subprocess.run(
             [sys.executable, "-c", blocker, *sub_args],
@@ -351,3 +356,45 @@ def test_muse_cli_news_only_doctor_brief_and_zero_heavy_deps(tmp_path: Path, mon
             assert "error" not in parsed
         else:
             assert "MINIMAX发布新版本" in proc.stdout
+
+
+def test_watch_journal_dedup_and_forward_return_review(tmp_path: Path):
+    from prism_trader.watch.journal import (
+        append_watch_events,
+        evaluate_journal_events,
+        format_review_markdown,
+        load_journal_events,
+    )
+
+    jpath = tmp_path / "events.jsonl"
+    alerts = [
+        {"symbol": "100.HK", "kind": "BUY_ZONE", "level": "机会", "message": "回踩低吸", "triggered_at": "2026-12-01 10:00:00", "url": "", "news_id": ""},
+        {"symbol": "100.HK", "kind": "NEW_FILING", "level": "公告", "message": "新模型公告", "triggered_at": "2026-12-02 09:30", "url": "https://hkex/1", "news_id": "f1"},
+    ]
+    stocks = [{"symbol": "100.HK", "name": "MINIMAX-W", "market": "HK", "currency": "HKD", "last_price": 200.0, "chg_pct": 1.5, "zone_status": "进入低吸区", "technicals": {"trend": "短线多头", "rsi14": 55.0, "vol_ratio": 1.4}, "net_inflow": 1e7}]
+    news = [{"id": "f1", "source": "港交所公告", "category": "官方公告", "sentiment": "利好", "tags": ["官方公告"]}]
+
+    assert append_watch_events(alerts, stocks, news, "2026-12-01 10:00:00", journal_path=jpath) == 2
+    # 重复写入应去重为 0
+    assert append_watch_events(alerts, stocks, news, "2026-12-01 10:00:00", journal_path=jpath) == 0
+    events = load_journal_events(jpath)
+    assert len(events) == 2 and events[1]["sentiment"] == "利好"
+
+    prices = {
+        "100.HK": [
+            ("2026-12-01", 200.0),
+            ("2026-12-02", 210.0),  # +5% for ev0
+            ("2026-12-03", 204.0),  # +2% for ev0, -2.86% for ev1 (price_at_event=200 -> +2%)
+            ("2026-12-04", 220.0),  # +10% (+3d for ev0)
+            ("2026-12-05", 216.0),
+            ("2026-12-08", 230.0),  # +15% (+5d for ev0)
+        ]
+    }
+    rev = evaluate_journal_events(events, prices)
+    assert rev["total_events"] == 2 and rev["evaluated_events"] == 2 and rev["pending_events"] == 0
+    assert rev["by_kind"]["BUY_ZONE"]["avg_1d"] == pytest.approx(0.05)
+    assert rev["by_kind"]["BUY_ZONE"]["avg_3d"] == pytest.approx(0.10)
+    assert rev["by_kind"]["BUY_ZONE"]["avg_5d"] == pytest.approx(0.15)
+    assert rev["by_kind"]["BUY_ZONE"]["win_rate_1d"] == 1.0
+    md = format_review_markdown(rev)
+    assert "BUY_ZONE" in md and "+5.00%" in md and "+15.00%" in md

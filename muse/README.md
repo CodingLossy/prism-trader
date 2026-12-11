@@ -10,6 +10,7 @@
 - `src/prism_trader/watch/config.py`：读取与校验 `config/watch.toml`（纯标准库）。
 - `src/prism_trader/watch/news.py`：聚合 5 个信息源并去重分类（长桥官方公告、东方财富 7×24 快讯、华尔街见闻 7×24 电报、东方财富个股搜索、Google News 中文 RSS；美股标的自动补充 Yahoo News）。
 - `src/prism_trader/watch/monitor.py`：拉取长桥实时行情、分钟线技术指标（纯标准库 EMA5/EMA20/RSI14/量比）与盘中资金净流入，计算触价提醒与冷却去重，落盘至 `data/watch_state.json`。
+- `src/prism_trader/watch/journal.py`：自动把每次新触发的提醒与突发新闻以 JSONL 持久化到 `data/watch_events.jsonl`，支持事后统计 +1/+3/+5 个交易日收益与胜率。
 - `src/prism_trader/watch/__main__.py`：专供云端轻量环境与 AI Agent 调用的独立命令行入口，支持 JSON 与 Markdown 简报双格式输出。
 
 ## 2. 在 Muse 虚拟机中的快速初始化
@@ -57,6 +58,7 @@ LONGBRIDGE_LANGUAGE=zh-CN
 | 零凭证纯新闻扫描测试（JSON） | `PYTHONPATH=src python -m prism_trader.watch scan --news-only --json` |
 | 只读读取最近一次快照（不联网） | `PYTHONPATH=src python -m prism_trader.watch status --json` |
 | 只读输出最新 Markdown 简报（不联网） | `PYTHONPATH=src python -m prism_trader.watch brief` |
+| 事件复盘账本统计（JSON / Markdown） | `PYTHONPATH=src python -m prism_trader.watch review --json` |
 
 ## 5. `data/watch_state.json` 输出契约
 

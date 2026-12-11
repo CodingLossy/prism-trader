@@ -14,6 +14,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE, StockPlan, WatchConfig, load_watch_config
+from prism_trader.watch.journal import DEFAULT_WATCH_JOURNAL, append_watch_events
 from prism_trader.watch.news import NewsItem, collect_news
 from prism_trader.watch.notify import NotifyResult, configured_channels, format_alerts_markdown, load_env_file, send_wechat
 
@@ -238,6 +239,7 @@ def scan_once(
     *,
     config_path: Path = DEFAULT_WATCH_FILE,
     state_path: Path = DEFAULT_WATCH_STATE,
+    journal_path: Path | None = DEFAULT_WATCH_JOURNAL,
     env_file: Path = Path(".env"),
     notify: bool = False,
     skip_quotes: bool = False,
@@ -362,8 +364,15 @@ def scan_once(
     seen_list = list(seen_news_ids)[-500:]
     # 合并最近提醒历史（保留最新 40 条）
     prev_history = prev.get("alert_history") or []
-    new_hist = [a.to_dict() for a in new_push_alerts] + prev_history
+    new_alert_dicts = [a.to_dict() for a in new_push_alerts]
+    new_hist = new_alert_dicts + prev_history
     alert_history = new_hist[:40]
+
+    journal_recorded = 0
+    if journal_path is not None and new_alert_dicts:
+        journal_recorded = append_watch_events(
+            new_alert_dicts, stock_cards, all_news_flat, now_str, journal_path=journal_path,
+        )
 
     snapshot = {
         "scan_at": now_str,
@@ -372,8 +381,9 @@ def scan_once(
         "stocks": stock_cards,
         "news": all_news_flat[:60],
         "active_alerts": [a.to_dict() for a in active_alerts],
-        "new_alerts": [a.to_dict() for a in new_push_alerts],
+        "new_alerts": new_alert_dicts,
         "alert_history": alert_history,
+        "journal_recorded": journal_recorded,
         "notify_results": notify_results,
         "seen_news_ids": seen_list,
         "last_alert_sent": last_sent_map,
