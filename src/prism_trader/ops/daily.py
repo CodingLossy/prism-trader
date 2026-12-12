@@ -429,6 +429,7 @@ def run_daily(
                 "fills": plan.fills,
                 "signals": [{k: s[k] for k in ("symbol", "state", "last_close", "last_date", "changed")} for s in plan.signals],
                 "orders": [{"side": o.intent.side, "symbol": o.intent.symbol, "quantity": o.intent.quantity,
+                            "risk_budget": next((c for c in o.decision.checks if c["name"] == "risk_budget"), None),
                             "approved": o.decision.approved, "reasons": "；".join(o.decision.failed_reasons)}
                            for o in plan.orders],
                 "submitted": len(plan.receipts),

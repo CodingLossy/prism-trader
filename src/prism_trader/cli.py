@@ -414,6 +414,9 @@ def _print_plan(plan) -> None:
             f"  [{verdict}] {o.side:<4} {o.symbol:<8} {o.quantity} 股 @ {o.ref_price:.2f} "
             f"({o.notional:,.2f} {o.currency}) | {o.reason}"
         )
+        for check in item.decision.checks:
+            if check["name"] == "risk_budget" and check["passed"]:
+                print(f"         {check['detail']}")
         for reason in item.decision.failed_reasons:
             print(f"         ✗ {reason}")
     if plan.executed:

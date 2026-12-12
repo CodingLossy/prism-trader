@@ -864,3 +864,45 @@ def test_longbridge_paper_broker_isolation_and_capital_cap(paper_env):
         cap = capped_cfg.longbridge_capital_cap[o.intent.market]
         assert o.intent.notional <= cap
 
+
+def test_optional_buy_budget_rejects_without_resizing(paper_env):
+    from dataclasses import replace
+    from prism_trader.paper.risk import BudgetPolicy
+
+    _, pools, db, ledger, _, cfg, audit, ks, _, broker, now = paper_env
+    guard = RiskGuard(replace(cfg, budget=BudgetPolicy(enabled=True)), ks, audit, ledger)
+    with BarStore(db) as store:
+        plan = execute_plan("P001", store=store, ledger=ledger, broker=broker,
+                            risk_guard=guard, pools_file=pools, now_utc=now, execute=True)
+    assert len(plan.orders) == 3 and not plan.receipts
+    for item in plan.orders:
+        check = item.decision.checks[-1]
+        assert check["name"] == "risk_budget" and not check["passed"]
+        assert 0 < check["estimate"]["max_buy"] < item.intent.quantity
+    assert len([r for r in audit.entries() if r["event"] == "risk_budget"]) == 3
+    assert not broker.snapshot({}).pending_orders
+
+
+def test_budget_counts_other_orders_and_allows_exit(paper_env):
+    from dataclasses import replace
+    from prism_trader.paper.risk import BudgetPolicy
+
+    _, pools, db, ledger, _, cfg, audit, ks, _, broker, now = paper_env
+    policy = BudgetPolicy(enabled=True, risk_fraction=.2, cluster_weight=.75)
+    guard = RiskGuard(replace(cfg, budget=policy), ks, audit, ledger)
+    with BarStore(db) as store:
+        plan = plan_orders("P001", store=store, ledger=ledger, broker=broker,
+                           risk_guard=guard, pools_file=pools, now_utc=now)
+        first, second = [order for order in plan.orders if order.intent.market == "US"]
+        assert first.decision.approved and not second.decision.approved
+        result = second.decision.checks[-1]["estimate"]
+        assert result["binding"] == "correlated"
+        assert result["correlated_value"] == pytest.approx(first.intent.notional)
+        sym = first.intent.symbol
+        broker._save(dict(cash={"US": 99000, "HK": 800000}, positions={sym: {"quantity": 1, "avg_cost": 500}}))
+        _add_bar(store, sym, date(2025, 1, 2), 440)
+        plan = plan_orders("P001", store=store, ledger=ledger, broker=broker,
+                           risk_guard=guard, pools_file=pools, now_utc=pd.Timestamp("2025-01-03T12:00Z"))
+        sell = next(item for item in plan.orders if item.intent.side == "SELL")
+        assert sell.decision.approved
+        assert not any(c["name"] == "risk_budget" for c in sell.decision.checks)
