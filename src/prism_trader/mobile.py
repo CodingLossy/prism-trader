@@ -40,6 +40,11 @@ def brief(state, now, symbols=()):
         if not re.fullmatch(r"[A-Z0-9.-]{1,22}\.(US|HK)", sym) or (symbols and sym not in symbols):
             continue
         item = {"symbol": sym, "status": "行情缺失或已过期"}
+        quality = row.get("quality")
+        if isinstance(quality, dict) and quality.get("blocked"):
+            item["status"] = "行情未通过核验，暂停价格提醒"
+            stocks[sym] = item
+            continue
         price = number(row.get("last_price"))
         try:
             quote = parse(row.get("quote_time", ""))

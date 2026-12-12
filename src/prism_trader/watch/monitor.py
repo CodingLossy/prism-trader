@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from prism_trader.watch import quality
 from prism_trader.watch.config import DEFAULT_WATCH_FILE, DEFAULT_WATCH_STATE, StockPlan, WatchConfig, load_watch_config
 from prism_trader.watch.journal import (
     DEFAULT_WATCH_JOURNAL,
@@ -411,14 +412,42 @@ def scan_once(
     last_sent_map: dict[str, float] = {str(k): float(v) for k, v in (prev.get("last_alert_sent") or {}).items()}
     cooldown_s = config.settings.alert_cooldown_minutes * 60
 
-    if skip_quotes:
-        quotes_map, tech_map, flow_map = {}, {}, {}
-    elif live_fetcher is not None:
-        quotes_map, tech_map, flow_map = live_fetcher(config)
-    else:
-        if ctx is None:
-            ctx = _open_quote_context()
-        quotes_map, tech_map, flow_map = _fetch_longbridge_live(ctx, config)
+    quotes_map, tech_map, flow_map = {}, {}, {}
+    if not skip_quotes:
+        try:
+            if live_fetcher is not None:
+                quotes_map, tech_map, flow_map = live_fetcher(config)
+            else:
+                if ctx is None:
+                    ctx = _open_quote_context()
+                quotes_map, tech_map, flow_map = _fetch_longbridge_live(ctx, config)
+        except Exception as exc:
+            log.warning("行情采集失败，暂停价格提醒，继续处理新闻 %s", type(exc).__name__)
+
+    verify_hk = os.environ.get("PRISM_WATCH_TENCENT_HK", "").strip() == "1" and not skip_quotes
+    refs = quality.references(config.symbols) if verify_hk and quotes_map else {}
+    # 网络采集完成后再判定时效，避免请求期间的新成交被当作未来行情。
+    if now is None:
+        now_dt = datetime.now(SHANGHAI)
+        now_str = now_dt.strftime(quality.STAMP)
+        now_ts = now_dt.timestamp()
+    checks = {}
+    risk_review = set()
+    quotes_map = dict(quotes_map)
+    for plan in config.stocks:
+        sym = plan.symbol
+        q = quotes_map.get(sym) or {}
+        check = quality.assess(q, now_dt.replace(tzinfo=None, microsecond=0),
+                               require_reference=verify_hk and sym.endswith(".HK"),
+                               reference=refs.get(sym))
+        checks[sym] = check
+        if check["blocked"]:
+            if (plan.stop_loss is not None and quality.positive(q.get("last_price"))
+                    and q["last_price"] <= plan.stop_loss):
+                risk_review.add(sym)
+            quotes_map.pop(sym, None)
+        else:
+            quotes_map[sym] = dict(q, chg_pct=round((q["last_price"] / q["prev_close"] - 1) * 100, 2))
 
     resolved_closes = closes_path if closes_path is not None else (
         journal_path.parent / "watch_daily_closes.json" if journal_path is not None else None
@@ -469,7 +498,16 @@ def scan_once(
         net_inflow = flow_map.get(plan.symbol)
         items = news_by_sym.get(plan.symbol) or []
 
-        zone_status, raw_price_alerts = evaluate_plan_alerts(plan, q, t, now_str)
+        check = checks[plan.symbol]
+        if check["blocked"]:
+            t, net_inflow = {}, None
+            zone_status = "无行情" if skip_quotes else "暂停价格提醒 · " + "、".join(check["reasons"])
+            raw_price_alerts = []
+            if plan.symbol in risk_review:
+                raw_price_alerts.append(AlertItem(plan.symbol, "QUALITY_RISK", "紧急",
+                    f"{zone_status}。未核实报价已触及止损位，请手动核对券商行情。", now_str))
+        else:
+            zone_status, raw_price_alerts = evaluate_plan_alerts(plan, q, t, now_str)
         price_alerts = coalesce_price_alerts(raw_price_alerts)
         active_alerts.extend(price_alerts)
 
@@ -540,6 +578,8 @@ def scan_once(
                 "avg_cost": plan.avg_cost,
             },
             **q,
+            "quality": None if skip_quotes else check,
+            "last_price": q.get("last_price"),
             "net_inflow": net_inflow,
             "technicals": t,
             "news_count": len(items),
@@ -568,11 +608,13 @@ def scan_once(
     journal_recorded = 0
     if journal_path is not None and new_alert_dicts:
         journal_recorded = append_watch_events(
-            new_alert_dicts, stock_cards, all_news_flat, now_str, journal_path=journal_path,
+            [a for a in new_alert_dicts if a["kind"] != "QUALITY_RISK"],
+            stock_cards, all_news_flat, now_str, journal_path=journal_path,
         )
 
     snapshot = {
         "scan_at": now_str,
+        "quality_blocked": [sym for sym, check in checks.items() if check["blocked"] and not skip_quotes],
         "config_file": str(config_path).replace("\\", "/"),
         "bar_period": config.settings.bar_period,
         "stocks": stock_cards,
@@ -673,6 +715,8 @@ def format_brief_markdown(snapshot: dict[str, Any], *, max_news: int = 10) -> st
             else:
                 pnl_txt = ""
             hold_part = f" | 持仓 {hold['shares']} 股（{cost_txt}{pnl_txt}）"
+        if s.get("quality"):
+            px_txt += f" | 行情质量 {s['quality']['score']}/100"
         lines.append(
             f"- {s['symbol']} {s['name']} | {px_txt} | 状态：{s.get('zone_status', '--')}{hold_part} | "
             f"{tech.get('trend', '--')} {rsi} {vr} {flow_txt} | "
