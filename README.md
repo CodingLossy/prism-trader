@@ -88,6 +88,22 @@ uv run python -m prism_trader.sec factors --cik 320193 --accession 0000320193-25
 - factors 使用原始 10-K，按报告期倒序，附美元输入、申报编号、上一期编号和警告。10-K/A 不自动覆盖原始值，存在修订会提示。期间须为 350 至 378 天且无歧义。同比须前期受理更早、报告期首尾连续、上期基数为正；营收还要求两期共享同一标签。缺失、冲突或不可比时相应值为 null。
 - revenue_yoy 与 net_income_yoy 分别为营收和净利润同比，0.1 表示 10%。operating_cash_to_net_income 为经营现金流净额 / 正净利润，liabilities_to_assets 为总负债 / 正总资产。--as-of 只允许查询当时已采入的快照。早年数据是今天重建的历史样本，不可直接当作当时可用的前瞻信号。见[历史数据核验](research/sec_history_validation.md)。
 
+## 滚动样本外验证
+
+先冻结一个股票池和日线样本，再在同一份数据上运行不同模型。输出文件须使用新路径。示例使用 [六只股票](config/screen.json)。
+
+```powershell
+uv run python -m prism_trader.walkforward collect --start 2025-01-01 --end 2026-12-11 --verify-moves --out results/history.json
+uv run python -m prism_trader.walkforward run --input results/history.json --out results/six.json
+uv run python -m prism_trader.walkforward run --input results/history.json --technical-only --out results/technical.json
+```
+
+采集使用长桥交易日历和日线。美股取前复权，港股用项目的等比复权算法重建。仅接受已结束的市场日期。缺少交易日、价格或成交量无效时停止采集。单日涨跌超过 30% 时默认停止，示例中的 `--verify-moves` 会向 Yahoo 查询异常标的复权日线以复核。输入文件应来自本地 collect，报告保存其 SHA-256。
+
+默认六因子模式需要已有的 `data/sec.sqlite` 和 `data/hk.sqlite`，可用 `--sec`、`--hk` 改路径。财务快照必须在信号日当地结束前已经采集。任一公司不满足条件就跳过整期并重新积累训练窗口，避免事后改变股票池。任一市场没有可用样本外窗口时输出报告并返回退出码 1。纯技术模式须显式指定，不读取财报。
+
+固定 61 个交易日观察期。每 21 个交易日收盘后计算一次排名，下一交易日开盘等权买入并列第一的股票，第 20 个持有日收盘退出。滚动规则从等权综合评分和各单因子中选出过去六期平均超额最高者，固定用于下一期，平分时按候选顺序取首项。报告中 warmup 为训练预热期，folds 为样本外期，stats 只汇总后者。详见[实测与限制](research/walkforward_validation.md)。
+
 ## 盘后多因子筛选
 
 在仓库根目录运行 `uv run python -m prism_trader.screen`。需要长桥日线权限，并预先用 hk 和 sec 模块采集年度财务快照。默认读取 `data/hk.sqlite` 和 `data/sec.sqlite`，可用 `--hk` 和 `--sec` 指定其他库。示例股票池为 [config/screen.json](config/screen.json)，用 `--pool` 指向自选文件。港股代码对应 null，美股代码对应 SEC 的 CIK，程序会与申报清单中的股票代码核对。

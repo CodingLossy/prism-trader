@@ -107,24 +107,33 @@ def factors(info, bars, days, today, sym, audit, lookup=None):
     closes = [bars[d][0] for d in days]
     returns = [b / a - 1 for a, b in zip(closes, closes[1:])]
     check_moves(sym, days, returns, audit, lookup)
+    return {**technical(closes), **financial(info)}
+
+
+def technical(closes):
+    returns = [b/a-1 for a, b in zip(closes[-21:], closes[-20:])]
+    return dict(momentum_20=closes[-1]/closes[-21]-1, momentum_60=closes[-1]/closes[0]-1,
+                volatility_20=statistics.stdev(returns))
+
+
+def financial(info):
     a = info["amounts"]
     keys = (("Assets", "Liabilities", "NetIncomeLoss", fundamentals.CFO) if info["cik"] else
             ("TotalAssets", "TotalLiability", "NetProfit", "NetOperateCashFlow"))
     assets, debt, profit, flow = (float(a[k]) for k in keys)
     if assets <= 0 or debt < 0 or not all(map(math.isfinite, (assets, debt, profit, flow))):
         raise ValueError("invalid_financials")
-    return dict(momentum_20=closes[-1]/closes[-21]-1, momentum_60=closes[-1]/closes[0]-1,
-                volatility_20=statistics.stdev(returns[-20:]), profit_assets=profit/assets,
+    return dict(profit_assets=profit/assets,
                 cashflow_assets=flow/assets, liabilities_assets=debt/assets)
 
 
-def rank(rows):
+def rank(rows, directions=DIRECTION):
     """对完整样本计算平均秩百分位。并列取中间值，等权合成。"""
     n = len(rows)
     if n < MIN_PEERS:
         return []
     scores = {sym: {} for sym in rows}
-    for key, sign in DIRECTION.items():
+    for key, sign in directions.items():
         values = [sign * row[key] for row in rows.values()]
         if not all(map(math.isfinite, values)):
             raise ValueError("invalid factor")
