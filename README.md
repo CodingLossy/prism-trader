@@ -20,6 +20,21 @@ uv run python -m prism_trader.minutes 700.HK AAPL.US --start 2023-12-01 --end 20
 
 美股公告按 SEC 申报编号识别。港股同一分钟内只有明确一对一的翌日披露、月报及部分业绩公布合并语言版本。升级时尝试迁移上一快照里有链接的已读公告，缺失的旧记录可能再次提醒。
 
+## 分钟线质量检查与缺口补采
+
+使用同一套长桥配置。从项目根目录运行，默认以只读方式打开已有分钟库并联网查询交易日历。每行输出一条 JSON，最后汇总。可选 --report 将汇总和异常明细另存为离线 HTML，包含自选代码，请保存在私人目录。已有报告不会被覆盖。
+
+~~~powershell
+uv run python -m prism_trader.minute_quality 700.HK AAPL.US --start 2026-11-25 --end 2026-11-27 --report results/check.html
+uv run python -m prism_trader.minute_quality 700.HK AAPL.US --start 2026-11-25 --end 2026-11-27 --repair --report results/repair.html
+~~~
+
+- 默认库为 data/minute_samples.sqlite。--db 可指定独立库。只处理已结束的市场日期。美股常规盘按纽约当地 09:30 至 15:59 检查，半日止于 12:59。港股按香港当地 09:30 至 11:59、13:00 至 16:00 检查，半日止于 12:00。采用长桥时间戳口径，适用于这两个市场的常规股票交易时段。
+- complete 表示时间及基础价量校验通过，closed 表示日历休市。partial 和 absent 分别表示缺部分分钟和缺整日。missing_ranges 按当地时间列出补采前缺口，包含两端。停牌、无成交或特殊开市安排也可能出现缺口，不自动补零。
+- --repair 允许建库并只为缺失的标的和日期重新拉取当日数据。只有新数据覆盖完整时段且已有记录逐根一致才提交。minute_repairs 同一事务保存旧样本和新增数量。成功后再次执行只检查已补齐日期，不重复写入。跨日期任务可重跑。
+- conflict 表示新旧价量冲突，concurrent_change 表示拉取期间缓存被更改。invalid_cache、outside_session、unexpected_session 请人工核查。日历不可用、上游返回不完整或异常时保留原记录。fetch_error 后本轮停止该标的后续补采，仍继续检查；修复权限或网络问题后重跑。
+- 退出码 0 表示仅有 complete、closed、repaired，1 表示仍有问题或执行失败。该工具不会修改原 daily 任务，也不验证已完整样本的历史修订或自动纳入回测库。
+
 ## 设计原则
 
 1. **防未来函数**
