@@ -263,6 +263,38 @@ def classify_news(title: str, summary: str = "", *, is_filing: bool = False) -> 
 # ------------------------------------------------------------------ 1. 长桥官方公告
 
 
+def filing_id(symbol: str, title: str, url: str, published: str) -> str:
+    """同一 SEC 申报可能有多个附件。其他公告优先使用完整文档地址。"""
+    parts = urllib.parse.urlsplit(url)
+    accession = re.search(r"/edgar/data/\d+/(\d{18})(?:/|$)", parts.path, re.I)
+    if accession:
+        key = "sec:" + accession[1]
+    elif parts.netloc and parts.path:
+        key = parts.netloc.lower() + parts.path + ("?" + parts.query if parts.query else "")
+    else:
+        key = published + "|" + title
+    return hashlib.sha256(f"{symbol}|filing|{key}".encode()).hexdigest()[:24]
+
+
+def _prefer_chinese(items: list[NewsItem]) -> list[NewsItem]:
+    # 仅对同一分钟内类型明确且中英各一份的港股公告配对。
+    groups = {}
+    for item in items:
+        for i, (en, zh) in enumerate((
+            ("next day disclosure return", "翌日披露报表"),
+            ("monthly return of equity issuer", "股份发行人证券变动月报表"),
+            ("announcement of the results for the", "业绩公布"),
+        )):
+            title = item.title.lower().replace("的", "")
+            if title.startswith("截至") and title.endswith(zh):
+                title = zh
+            if title.startswith(en) or title.startswith(zh):
+                pair = groups.setdefault((item.published_at[:16], i), ([], []))
+                pair[int(title.startswith(zh))].append(item.id)
+    drop = {en[0] for en, zh in groups.values() if len(en) == len(zh) == 1}
+    return [item for item in items if item.id not in drop]
+
+
 def fetch_longbridge_filings(ctx, plan: StockPlan, *, limit: int = 6) -> list[NewsItem]:
     """拉取港交所 / SEC 官方公告（优先保留中文公告标题与原文 PDF 链接）。"""
     try:
@@ -272,7 +304,7 @@ def fetch_longbridge_filings(ctx, plan: StockPlan, *, limit: int = 6) -> list[Ne
         return []
 
     out: list[NewsItem] = []
-    seen_ts: set[tuple[str, str]] = set()
+    seen_ids: set[str] = set()
     for f in raw_items:
         file_name = str(getattr(f, "file_name", "") or "").strip()
         title_attr = str(getattr(f, "title", "") or "").strip()
@@ -288,17 +320,16 @@ def fetch_longbridge_filings(ctx, plan: StockPlan, *, limit: int = 6) -> list[Ne
                 pub = pub.astimezone(SHANGHAI)
             pub_str, pub_ts = _fmt_ts(pub)
         else:
-            pub_str, pub_ts = _fmt_ts(datetime.now(SHANGHAI))
+            continue  # 未知时间不能冒充刚发布
 
-        # 同一分钟同一份公告中英文 PDF 去重：优先保留 hkexnews 中文版
-        dedup_key = (pub_str[:16], _norm_title(title)[:16])
-        if dedup_key in seen_ts:
+        identity = filing_id(plan.symbol, title, url, pub.isoformat())
+        if identity in seen_ids:
             continue
-        seen_ts.add(dedup_key)
+        seen_ids.add(identity)
 
         sentiment, tags = classify_news(title, is_filing=True)
         out.append(NewsItem(
-            id=_make_id(plan.symbol, f"filing:{title}:{pub_str[:10]}", url),
+            id=identity,
             symbol=plan.symbol,
             source="港交所公告" if plan.market == "HK" else "官方公告",
             title=title,
@@ -310,9 +341,9 @@ def fetch_longbridge_filings(ctx, plan: StockPlan, *, limit: int = 6) -> list[Ne
             tags=tags,
             summary=str(getattr(f, "description", "") or "").strip(),
         ))
-        if len(out) >= limit:
-            break
-    return out
+    if plan.market == "HK":
+        out = _prefer_chinese(out)
+    return out[:limit]
 
 
 # ------------------------------------------------------------------ 2. 7x24 突发快讯（东方财富 + 华尔街见闻）
@@ -591,7 +622,7 @@ def deduplicate_news_items(
     for it in ordered:
         key = _norm_title(it.title)
         if it.category == "官方公告":
-            if any(k == key and cat == "官方公告" for k, _, cat in kept_norms):
+            if any(old.id == it.id for old in deduped):
                 continue
         else:
             if any(

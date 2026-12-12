@@ -23,6 +23,7 @@ from prism_trader.watch.journal import (
 from prism_trader.watch.news import (
     NewsItem,
     _norm_title,
+    filing_id,
     collect_news,
     news_fingerprint,
     resolve_news_proxy_modes,
@@ -395,6 +396,10 @@ def scan_once(
     prev = _load_prev_state(state_path)
     is_first_run = not bool(prev)
     seen_news_ids: set[str] = set(prev.get("seen_news_ids") or [])
+    # 升级前的短标题 ID 会碰撞，只迁移上次快照中有文档地址的已读公告。
+    for item in prev.get("news") or []:
+        if item.get("category") == "官方公告" and item.get("url") and item.get("id") in seen_news_ids:
+            seen_news_ids.add(filing_id(item["symbol"], item["title"], item["url"], item["published_at"]))
     seen_news_norms: list[str] = [str(x) for x in (prev.get("seen_news_norms") or []) if isinstance(x, str)]
     seen_norms_by_sym: dict[str, list[str]] = {}
     for fp in seen_news_norms:
