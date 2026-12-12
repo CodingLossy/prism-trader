@@ -338,6 +338,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows 管道可能默认使用 GBK，调用方按 UTF-8 读取。
+    if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     args = build_parser().parse_args(argv)
     try:
@@ -351,7 +354,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Windows 管道可能默认使用 GBK，调用方按 UTF-8 读取。
-    if not sys.stdout.isatty():
-        sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())
