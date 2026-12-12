@@ -88,6 +88,22 @@ uv run python -m prism_trader.sec factors --cik 320193 --accession 0000320193-25
 - factors 使用原始 10-K，按报告期倒序，附美元输入、申报编号、上一期编号和警告。10-K/A 不自动覆盖原始值，存在修订会提示。期间须为 350 至 378 天且无歧义。同比须前期受理更早、报告期首尾连续、上期基数为正；营收还要求两期共享同一标签。缺失、冲突或不可比时相应值为 null。
 - revenue_yoy 与 net_income_yoy 分别为营收和净利润同比，0.1 表示 10%。operating_cash_to_net_income 为经营现金流净额 / 正净利润，liabilities_to_assets 为总负债 / 正总资产。--as-of 只允许查询当时已采入的快照。早年数据是今天重建的历史样本，不可直接当作当时可用的前瞻信号。见[历史数据核验](research/sec_history_validation.md)。
 
+## 每日研究简报
+
+每日任务会在 `results/daily/` 写入同日期的 HTML、TXT 和 JSON。HTML 可离线打开，JSON 的 `brief` 字段供 MCP 的 `daily_report` 读取。默认使用 `results/screens/` 中按时间戳命名的最新筛选快照，不为简报额外联网。没有快照时仍会生成说明页。独立生成 HTML 可运行以下命令，输出路径须为新文件。
+
+```powershell
+uv run python -m prism_trader.brief --out results/brief.html
+```
+
+可用 `--screen` 指定已有筛选文件，`--data` 指定事件库所在目录。独立简报只读取筛选和事件信息，不查询模拟盘熔断开关或前瞻账本。若希望每日任务同时刷新六因子筛选，可在现有 daily 命令上添加 `--screen-pool config/screen.json`，需要长桥行情权限及行情库同目录的港股和 SEC 财报快照。额外添加 `--verify-screen-moves` 才会为异常波动请求 Yahoo 复核。刷新与 `--skip-fetch` 互斥。daily 仍会执行原有模拟盘流程，仅查看简报请用独立命令。
+
+- 重新核算六项指标、单项得分与排名。筛选开始已超过 36 小时、最新行情超过 4 个自然日、财报观察时间晚于筛选时点、有股票被排除或评分不符时，暂停对应排名。不会回退到更早的成功快照。
+- 每个市场列前三名并保留并列。研究候选需组内第一，且 20 日和 60 日涨幅、净利润和经营现金流均为正。每日任务检测到模拟盘熔断时暂停列出候选。此规则是研究假设，未做前瞻验证。它不下单，也不将低吸或突破提醒的胜率套用到评分上。
+- 卡片展示相对优势、风险、财年末与事件核对状态。只查看最近十组归档，展示其中首条在 24 小时内发布、15 分钟内发现的事件类别和元数据核对情况。未发现符合条件的事件不代表市场没有消息。
+
+[简报核验记录](research/brief_validation.md)
+
 ## 新闻与公告解读
 
 盯盘启用 `--event-db data/observations.sqlite` 后，可以在项目根目录运行下列只读命令。

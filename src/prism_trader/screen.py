@@ -214,10 +214,25 @@ def screen(items, ctx, databases, now, lookup=None):
     return result
 
 
-def main():
+def refresh(pool, databases, folder, verify_moves=False, out=None):
     from prism_trader.watch.monitor import _open_quote_context
     from prism_trader.watch.notify import load_env_file
 
+    items = universe(pool.read_bytes())
+    load_env_file(Path(".env"))
+    result = screen(items, _open_quote_context(), databases, datetime.now(timezone.utc),
+                    yahoo_returns if verify_moves else None)
+    stamp = datetime.now(timezone.utc)
+    result["generated"] = stamp.isoformat()
+    out = out or folder / (stamp.strftime("%Y%m%dT%H%M%S%fZ") + ".json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(result, allow_nan=False, indent=2)
+    with out.open("x", encoding="utf8") as f:
+        f.write(payload)
+    return out, result
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool", type=Path, default=Path("config/screen.json"))
     parser.add_argument("--sec", type=Path, default=Path("data/sec.sqlite"))
@@ -226,17 +241,8 @@ def main():
     parser.add_argument("--verify-moves", action="store_true", help="向 Yahoo 查询异常波动股票的复权收益")
     args = parser.parse_args()
     try:
-        items = universe(args.pool.read_bytes())
-        load_env_file(Path(".env"))
-        result = screen(items, _open_quote_context(), {"HK": args.hk, "US": args.sec},
-                        datetime.now(timezone.utc), yahoo_returns if args.verify_moves else None)
-        stamp = datetime.now(timezone.utc)
-        result["generated"] = stamp.isoformat()
-        out = args.out or Path("results/screens") / (stamp.strftime("%Y%m%dT%H%M%S%fZ") + ".json")
-        out.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(result, allow_nan=False, indent=2)
-        with out.open("x", encoding="utf8") as f:
-            f.write(payload)
+        out, result = refresh(args.pool, {"HK": args.hk, "US": args.sec}, Path("results/screens"),
+                              args.verify_moves, args.out)
     except Exception as exc:
         parser.exit(1, f"筛选失败（{type(exc).__name__}），请检查股票池、数据权限和输出路径。\n")
     print(out)
