@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tomllib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -31,6 +32,22 @@ def _utc_now() -> str:
 
 
 @dataclass(frozen=True)
+class BudgetPolicy:
+    enabled: bool = False
+    risk_fraction: float = 0.005
+    atr_multiple: float = 2.0
+    correlation: float = 0.8
+    cluster_weight: float = 0.30
+
+    def __post_init__(self):
+        values = (self.risk_fraction, self.atr_multiple, self.correlation, self.cluster_weight)
+        if (type(self.enabled) is not bool or
+                any(type(x) not in (int, float) or not math.isfinite(x) or x <= 0 for x in values)
+                or max(self.risk_fraction, self.correlation, self.cluster_weight) > 1):
+            raise ValueError("买入风险预算参数无效")
+
+
+@dataclass(frozen=True)
 class RiskConfig:
     require_passed_hypothesis: bool = True
     max_data_age_days: int = 4
@@ -46,6 +63,7 @@ class RiskConfig:
     longbridge_limit_buffer: float = 0.03
     # 长桥模拟盘单市场参与跟单的资金预算上限（0 表示按实际账户净资产计算）
     longbridge_capital_cap: dict[str, float] = field(default_factory=lambda: {"US": 0.0, "HK": 0.0})
+    budget: BudgetPolicy = field(default_factory=BudgetPolicy)
 
 
 def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
@@ -59,6 +77,7 @@ def load_risk_config(path: Path = DEFAULT_RISK_FILE) -> RiskConfig:
         raise ValueError(f"auto_halt_mode 只能是 'halt' 或 'close_only'，收到 {auto_mode!r}")
     lb = raw.get("longbridge_broker", {})
     return RiskConfig(
+        budget=BudgetPolicy(**raw.get("budget", {})),
         require_passed_hypothesis=bool(g.get("require_passed_hypothesis", True)),
         max_data_age_days=int(g.get("max_data_age_days", 4)),
         max_position_weight=float(g.get("max_position_weight", 1.0)),

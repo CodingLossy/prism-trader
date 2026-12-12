@@ -21,6 +21,7 @@ from prism_trader.backtest.strategies.global_tsmom import compute_global_tsmom_w
 from prism_trader.backtest.strategies.low_vol_defense import compute_low_vol_defense_weights
 from prism_trader.data.store import BarStore
 from prism_trader.markets import split_symbol, trade_date_of
+from prism_trader.paper.budget import check_buy
 from prism_trader.paper.broker import AccountSnapshot, LocalPaperBroker, NextOpenLookup, OrderReceipt, PaperBroker
 from prism_trader.paper.risk import (
     DEFAULT_PAPER_DIR,
@@ -599,6 +600,8 @@ def plan_orders(
     pending_orders = 0
     pending_notional = {"US": 0.0, "HK": 0.0}
     projected_cash = dict(sizing_cash)
+    budget_cash = dict(sizing_cash)
+    holdings = {sym: pos.quantity for sym, pos in account.positions.items()}
 
     for intent in intents:
         decision = risk_guard.check(
@@ -611,6 +614,16 @@ def plan_orders(
             pending_daily_notional=pending_notional[intent.market],
             broker=broker.mode_label,
         )
+        if risk_guard.config.budget.enabled and intent.side == "BUY":
+            check = check_buy(intent, account, risk_guard.config, bars, now, sizing_equity[intent.market],
+                              budget_cash[intent.market], holdings)
+            decision.checks.append(check)
+            if not check["passed"]:
+                decision.approved = False
+                decision.failed_reasons.append("risk_budget: " + check["detail"])
+            if decision.approved:
+                holdings[intent.symbol] = holdings.get(intent.symbol, 0) + intent.quantity
+                budget_cash[intent.market] -= intent.notional * (1 + risk_guard.config.fee_rate[intent.market])
         checked.append(CheckedOrder(intent=intent, decision=decision))
         if decision.approved:
             pending_orders += 1
@@ -689,6 +702,9 @@ def execute_plan(
     )
     for item in plan.orders:
         intent = item.intent
+        for check in item.decision.checks:
+            if check["name"] == "risk_budget":
+                risk_guard.audit.append("risk_budget", broker=broker.mode_label, **intent.to_dict(), check=check)
         if not item.decision.approved:
             risk_guard.audit.append(
                 "order_rejected",

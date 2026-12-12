@@ -49,3 +49,11 @@ limit_buffer = 0.03
 # 长桥官方模拟账户初始虚拟金往往高达上千万港币，设成与本地模拟盘等额便于双通道同口径对照撮合与滑点。
 capital_cap_us = 100000
 capital_cap_hk = 800000
+
+# 策略模拟盘新增买入限制，启用会改变原回测的仓位执行结果。
+[budget]
+enabled = false
+risk_fraction = 0.005   # 单标的持仓在参考止损位的风险预算占该市场权益比例
+atr_multiple = 2.0      # 14 日真实波幅均值倍数
+correlation = 0.80      # 60 日收益正相关阈值
+cluster_weight = 0.30   # 标的与其高相关持仓合计上限
