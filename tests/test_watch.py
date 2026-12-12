@@ -167,6 +167,7 @@ def test_technicals_alerts_cooldown_and_wechat_channels(tmp_path: Path, monkeypa
         return [NotifyResult("wecom", True, "ok")]
 
     s1 = scan_once(config_path=p, state_path=state, journal_path=tmp_path / "j.jsonl", notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0)
+    assert s1["forward_recorded"] == 1
     assert len(s1["new_alerts"]) == 2  # BUY_ZONE + NEW_FILING
     assert len(sent_payloads) == 1
 
@@ -177,6 +178,7 @@ def test_technicals_alerts_cooldown_and_wechat_channels(tmp_path: Path, monkeypa
 
     # 35 分钟后再扫：BUY_ZONE 冷却到期重新推，但旧公告不重复推
     s3 = scan_once(config_path=p, state_path=state, journal_path=tmp_path / "j.jsonl", notify=True, live_fetcher=live_fn, news_fetcher=news_fn, notifier=fake_notify, now=t0 + timedelta(minutes=35))
+    assert s3["forward_recorded"] == 0 and s3["forward_error"] is None
     assert [a["kind"] for a in s3["new_alerts"]] == ["BUY_ZONE"]
     assert len(sent_payloads) == 2
 
