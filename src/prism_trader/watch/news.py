@@ -70,6 +70,7 @@ class NewsItem:
     sentiment: str  # 利好 / 利空 / 中性
     tags: list[str] = field(default_factory=list)
     summary: str = ""
+    estimated_time: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -363,8 +364,8 @@ def parse_eastmoney_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsIte
         try:
             dt = datetime.strptime(show_time[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=SHANGHAI)
         except ValueError:
-            dt = datetime.now(SHANGHAI)
-        pub_str, pub_ts = _fmt_ts(dt)
+            dt = None
+        pub_str, pub_ts = _fmt_ts(dt or datetime.now(SHANGHAI))
         code = str(x.get("code") or "")
         url = f"https://finance.eastmoney.com/a/{code}.html" if code else "https://kuaixun.eastmoney.com/"
         for plan in plans:
@@ -378,7 +379,7 @@ def parse_eastmoney_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsIte
                 title=title or digest[:80],
                 url=url,
                 published_at=pub_str,
-                published_ts=pub_ts,
+                published_ts=pub_ts, estimated_time=dt is None,
                 category="7x24快讯",
                 sentiment=sentiment,
                 tags=tags,
@@ -410,8 +411,8 @@ def parse_wscn_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsItem]:
         if not title:
             continue
         ts = x.get("display_time")
-        dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(SHANGHAI) if ts else datetime.now(SHANGHAI)
-        pub_str, pub_ts = _fmt_ts(dt)
+        dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(SHANGHAI) if ts else None
+        pub_str, pub_ts = _fmt_ts(dt or datetime.now(SHANGHAI))
         url = str(x.get("uri") or "https://wallstreetcn.com/live/global")
         for plan in plans:
             if not _matches_stock_news(title, content, plan.match_keywords):
@@ -424,7 +425,7 @@ def parse_wscn_724(text: str, plans: tuple[StockPlan, ...]) -> list[NewsItem]:
                 title=title,
                 url=url,
                 published_at=pub_str,
-                published_ts=pub_ts,
+                published_ts=pub_ts, estimated_time=dt is None,
                 category="7x24快讯",
                 sentiment=sentiment,
                 tags=tags,
@@ -461,8 +462,8 @@ def parse_eastmoney_search(text: str, plan: StockPlan) -> list[NewsItem]:
         try:
             dt = datetime.strptime(date_str[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=SHANGHAI)
         except ValueError:
-            dt = datetime.now(SHANGHAI)
-        pub_str, pub_ts = _fmt_ts(dt)
+            dt = None
+        pub_str, pub_ts = _fmt_ts(dt or datetime.now(SHANGHAI))
         url = str(a.get("url") or "")
         media = str(a.get("mediaName") or "东方财富")
         content = _strip_html(str(a.get("content") or ""))
@@ -474,7 +475,7 @@ def parse_eastmoney_search(text: str, plan: StockPlan) -> list[NewsItem]:
             title=title,
             url=url,
             published_at=pub_str,
-            published_ts=pub_ts,
+            published_ts=pub_ts, estimated_time=dt is None,
             category="财经资讯",
             sentiment=sentiment,
             tags=tags,
@@ -535,8 +536,8 @@ def parse_google_news_rss(xml_text: str, plan: StockPlan, *, limit: int = 10) ->
         try:
             dt = email.utils.parsedate_to_datetime(pub_raw).astimezone(SHANGHAI)
         except Exception:  # noqa: BLE001
-            dt = datetime.now(SHANGHAI)
-        pub_str, pub_ts = _fmt_ts(dt)
+            dt = None
+        pub_str, pub_ts = _fmt_ts(dt or datetime.now(SHANGHAI))
         sentiment, tags = classify_news(title)
         out.append(NewsItem(
             id=_make_id(plan.symbol, title, link),
@@ -545,7 +546,7 @@ def parse_google_news_rss(xml_text: str, plan: StockPlan, *, limit: int = 10) ->
             title=title,
             url=link,
             published_at=pub_str,
-            published_ts=pub_ts,
+            published_ts=pub_ts, estimated_time=dt is None,
             category="财经资讯",
             sentiment=sentiment,
             tags=tags,
@@ -586,8 +587,8 @@ def fetch_yahoo_news(plan: StockPlan, *, limit: int = 8, get: Getter | None = No
         if not title or not _matches_keywords(title, plan.match_keywords):
             continue
         ts = n.get("providerPublishTime")
-        dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(SHANGHAI) if ts else datetime.now(SHANGHAI)
-        pub_str, pub_ts = _fmt_ts(dt)
+        dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(SHANGHAI) if ts else None
+        pub_str, pub_ts = _fmt_ts(dt or datetime.now(SHANGHAI))
         url_link = str(n.get("link") or "")
         sentiment, tags = classify_news(title)
         out.append(NewsItem(
@@ -597,7 +598,7 @@ def fetch_yahoo_news(plan: StockPlan, *, limit: int = 8, get: Getter | None = No
             title=title,
             url=url_link,
             published_at=pub_str,
-            published_ts=pub_ts,
+            published_ts=pub_ts, estimated_time=dt is None,
             category="财经资讯",
             sentiment=sentiment,
             tags=tags,
@@ -652,6 +653,7 @@ def collect_news(
     lookback_hours: int = 72,
     max_per_symbol: int = 15,
     now: datetime | None = None,
+    observe=None,
 ) -> dict[str, list[NewsItem]]:
     """聚合所有渠道的新闻与公告，按股票归类、去重并按发布时间倒序排列。"""
     now_dt = (now or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
@@ -659,17 +661,23 @@ def collect_news(
 
     raw_by_sym: dict[str, list[NewsItem]] = {p.symbol: [] for p in plans}
 
-    # 全市场 7x24 快讯只需请求 1 次
-    for item in fetch_eastmoney_724(plans) + fetch_wscn_724(plans):
-        raw_by_sym[item.symbol].append(item)
+    def receive(channel, items, symbols):
+        if observe is not None:
+            observe(channel, items, symbols)
+        for item in items:
+            raw_by_sym[item.symbol].append(item)
 
+    symbols = tuple(raw_by_sym)
+    receive("eastmoney_724", fetch_eastmoney_724(plans), symbols)
+    receive("wscn_724", fetch_wscn_724(plans), symbols)
     for plan in plans:
+        one = (plan.symbol,)
         if ctx is not None:
-            raw_by_sym[plan.symbol].extend(fetch_longbridge_filings(ctx, plan, limit=6))
-        raw_by_sym[plan.symbol].extend(fetch_eastmoney_search(plan, limit=8))
-        raw_by_sym[plan.symbol].extend(fetch_google_news(plan, limit=10))
+            receive("longbridge", fetch_longbridge_filings(ctx, plan, limit=6), one)
+        receive("eastmoney_search", fetch_eastmoney_search(plan, limit=8), one)
+        receive("google_news", fetch_google_news(plan, limit=10), one)
         if plan.market == "US":
-            raw_by_sym[plan.symbol].extend(fetch_yahoo_news(plan, limit=6))
+            receive("yahoo", fetch_yahoo_news(plan, limit=6), one)
 
     return {
         plan.symbol: deduplicate_news_items(

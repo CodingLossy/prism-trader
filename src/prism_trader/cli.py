@@ -797,6 +797,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
             state_path=args.state,
             notify=args.notify,
             skip_quotes=args.news_only,
+            event_db=args.event_db,
         )
         _render(snap)
         if not args.json and not args.brief:
@@ -812,6 +813,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
                     state_path=args.state,
                     notify=args.notify,
                     skip_quotes=args.news_only,
+                    event_db=args.event_db,
                 )
                 _render(snap)
                 print()
@@ -1006,6 +1008,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--once", action="store_true", help="扫描一次即退出（默认）")
     p.add_argument("--loop", action="store_true", help="按间隔循环盯盘（盘中使用）")
     p.add_argument("--interval", type=int, default=60, help="循环盯盘间隔秒数（默认 60）")
+    p.add_argument("--event-db", type=Path, help="可选，按来源保存首次发现的事件样本到 SQLite")
     p.add_argument("--news-only", action="store_true", help="仅抓取多源新闻，不调用长桥行情")
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.add_argument("--brief", action="store_true", help="输出精简 Markdown 简报")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -377,6 +378,7 @@ def scan_once(
     state_path: Path = DEFAULT_WATCH_STATE,
     journal_path: Path | None = DEFAULT_WATCH_JOURNAL,
     closes_path: Path | None = None,
+    event_db: Path | None = None,
     env_file: Path = Path(".env"),
     notify: bool = False,
     skip_quotes: bool = False,
@@ -428,8 +430,15 @@ def scan_once(
         if close_updates:
             update_watch_daily_closes(close_updates, resolved_closes)
 
+    batches = []
+
+    def observe(channel, items, symbols):
+        batches.append((channel, items, symbols, now.timestamp() if now else time.time()))
+
     if news_fetcher is not None:
         news_by_sym: dict[str, list[NewsItem]] = news_fetcher(config)
+        if event_db is not None:
+            observe("custom", [n for group in news_by_sym.values() for n in group], config.symbols)
     else:
         news_by_sym = collect_news(
             config.stocks,
@@ -437,7 +446,17 @@ def scan_once(
             lookback_hours=config.settings.news_lookback_hours,
             max_per_symbol=config.settings.max_news_per_symbol,
             now=now_dt,
+            observe=observe if event_db is not None else None,
         )
+
+    archive = None
+    if event_db is not None:
+        from prism_trader.watch.events import archive_batches
+        try:
+            archive = archive_batches(event_db, batches, quotes_map)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            log.warning("事件采集库写入失败，盯盘继续：%s", type(exc).__name__)
+            archive = {"error": type(exc).__name__}
 
     stock_cards: list[dict[str, Any]] = []
     all_news_flat: list[dict[str, Any]] = []
@@ -562,6 +581,7 @@ def scan_once(
         "new_alerts": new_alert_dicts,
         "alert_history": alert_history,
         "journal_recorded": journal_recorded,
+        **({"event_archive": archive} if archive is not None else {}),
         "notify_results": notify_results,
         "seen_news_ids": seen_list,
         "seen_news_norms": seen_norms_list,
