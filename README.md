@@ -1,9 +1,24 @@
 # prism-trader
 
+[Mobile / Muse / ChatGPT Dots / Claude Duet](mobile/README.md)
+
 美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
 数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
 
 > 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（13 个工具）、个股短线盯盘与真实持仓/事件复盘，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
+
+## 长桥分钟线样本与公告验证
+
+从项目根目录运行。先用长桥行情凭据配置 .env，Windows 需要 tzdata。使用 HTTP 传输可设置 LONGBRIDGE_QUOTE_TRANSPORT=http。
+
+~~~powershell
+uv run python -m prism_trader.minutes 700.HK AAPL.US --start 2023-12-01 --end 2023-12-01 --probe
+uv run python -m prism_trader.minutes 700.HK AAPL.US --start 2023-12-01 --end 2023-12-01
+~~~
+
+日期按交易所当地时间，包含首尾，只取过去工作日。探测模式不写数据库。普通模式在 data/minute_samples.sqlite 逐日提交，按标的和日期跳过已存样本；--db 可指定新库重新核对。bars 数组依次是 Unix 秒、开、高、低、收、成交量。仅存常规时段未复权 1 分钟样本，与日线研究库隔离。错误会停止当前标的，超出权限时尝试返回 limit_begin。empty 可能代表节假日或缺失，invalid 表示基础校验失败，均不入库，存在异常时退出码 1。interval_breaks 记录间隔超过 60 秒的次数，含港股午休。尚未按交易日历验证全日完整性，缓存命中也不等于数据完整。
+
+美股公告按 SEC 申报编号识别。港股同一分钟内只有明确一对一的翌日披露、月报及部分业绩公布合并语言版本。升级时尝试迁移上一快照里有链接的已读公告，缺失的旧记录可能再次提醒。
 
 ## 设计原则
 
