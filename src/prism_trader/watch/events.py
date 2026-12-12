@@ -107,7 +107,7 @@ def _window(series, start, minutes, now):
             "return_pct": round((closing/opening - 1)*100, 6)}
 
 
-def review(events, minutes, now, limit=100):
+def review(events, minutes, now, limit=100, symbol=None):
     """最近样本按首次发现复盘。缺整分钟、跨午休/隔夜不拼接。"""
     from prism_trader.minute_quality import expected, stored_rows
     from prism_trader.minutes import market_zone
@@ -131,7 +131,7 @@ def review(events, minutes, now, limit=100):
 
     cursor = events.execute("""SELECT event_id,symbol,channel,publisher,title,category,url,published,
         first_seen,quote_time,price FROM observations WHERE first_seen<=?
-        ORDER BY first_seen DESC,event_id LIMIT ?""", (now, limit))
+        AND (? IS NULL OR symbol=?) ORDER BY first_seen DESC,event_id LIMIT ?""", (now, symbol, symbol, limit))
     for record in cursor:
         item = dict(zip([col[0] for col in cursor.description], record))
         seen, pub = item["first_seen"], item["published"]
