@@ -88,6 +88,20 @@ uv run python -m prism_trader.sec factors --cik 320193 --accession 0000320193-25
 - factors 使用原始 10-K，按报告期倒序，附美元输入、申报编号、上一期编号和警告。10-K/A 不自动覆盖原始值，存在修订会提示。期间须为 350 至 378 天且无歧义。同比须前期受理更早、报告期首尾连续、上期基数为正；营收还要求两期共享同一标签。缺失、冲突或不可比时相应值为 null。
 - revenue_yoy 与 net_income_yoy 分别为营收和净利润同比，0.1 表示 10%。operating_cash_to_net_income 为经营现金流净额 / 正净利润，liabilities_to_assets 为总负债 / 正总资产。--as-of 只允许查询当时已采入的快照。早年数据是今天重建的历史样本，不可直接当作当时可用的前瞻信号。见[历史数据核验](research/sec_history_validation.md)。
 
+## 港股公告与年度财务核验
+
+配置长桥凭据和数据权限后，在仓库根目录运行以下命令。默认数据库为 `data/hk.sqlite`，可用 `--db` 指定路径。
+
+```powershell
+uv run python -m prism_trader.hk sync 700.HK
+uv run python -m prism_trader.hk report 700.HK --official-only --limit 10
+uv run python -m prism_trader.hk check 700.HK
+```
+
+离线导入可在 sync 后追加 `--file packet.json`，文件须保留长桥快照中的 symbol、financials 和 filings。report 和 check 可用 `--as-of` 指定带时区的采集截止时间。首次采集前的历史时点没有可用快照。
+
+`--official-only` 仅按披露易链接格式和发布日期过滤公告。check 默认核对腾讯、港交所和小米各自的 2024、2025 年资产负债数据。跨币种时 `ratio_only` 只表示比例一致。缺失或不符会返回非零退出码。详见[样本核验记录](research/hk_validation.md)。该模块独立运行，未接入交易信号。
+
 ## 设计原则
 
 1. **防未来函数**
