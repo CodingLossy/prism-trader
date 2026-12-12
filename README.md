@@ -72,8 +72,21 @@ uv run python -m prism_trader.sec check --cik 320193 --event-db data/observation
 
 - 离线模式用 sync --cik 320193 --files submissions.json companyfacts.json，按顺序提供两个单公司 JSON 或两个 SEC 官方批量 ZIP。仅读取指定 CIK 成员，单份解压上限 64 MiB。离线输入由操作者核实来源。--db 可指定其他 SQLite 库，默认 data/sec.sqlite。
 - 同时核对主体、申报编号、表格类型、申报日、报告期、美元单位、区间和冲突值。资产与负债权益合计同时存在时要求相等。任一硬校验失败整批拒绝。原始响应压缩存档，SHA-256 标识内容批次。相同内容不重复写入，变化单独留版。报告按 observed（本地首次采集批次时间）和 accepted（SEC 受理时间）共同限制，--as-of 要求明确时区。今天下载的旧年报不能当成去年已在本地观察到的数据。
-- 只覆盖 filings.recent，未下载扩展历史分页。outside_recent 是所选指标未关联当前索引的记录数。财务部分限 10-K、10-Q 及修订表的部分 US-GAAP 整美元指标。只保留结束于本报告期的值，start 不同的单季与累计值独立保存。没有填零、合并修订或从累计值推导单季。balance_checks 仅统计可比较的资产负债总额对。report 显示最近申报，可按 accession 精确定位。非财务公告的 facts 可能为空。
+- 默认只覆盖 filings.recent。需要扩展历史分页时使用下方 --history。outside_recent 是所选指标未关联当前索引的记录数。财务部分限 10-K、10-Q 及修订表的部分 US-GAAP 整美元指标。只保留结束于本报告期的值，start 不同的单季与累计值独立保存。没有填零、合并修订或从累计值推导单季。balance_checks 仅统计可比较的资产负债总额对。report 显示最近申报，可按 accession 精确定位。非财务公告的 facts 可能为空。
 - check 只核对事件库已采集的长桥申报。用证券代码和 CIK 明确指定同一主体，按 SEC 链接中的 18 位编号匹配。source_minus_sec_seconds 为来源时间减 SEC 受理时间，不等于消息送达延迟。差异、找不到申报、无样本等情况返回非零，不修改任何一方。详情见[首轮核验记录](research/sec_validation.md)。
+
+### 扩展历史和年度基本面
+
+~~~powershell
+uv run python -m prism_trader.sec sync --cik 320193 --history --db data/sec_history.sqlite
+uv run python -m prism_trader.sec factors --cik 320193 --limit 10 --db data/sec_history.sqlite
+uv run python -m prism_trader.sec factors --cik 320193 --accession 0000320193-25-000079 --db data/sec_history.sqlite
+~~~
+
+- 在线使用前按上一节配置 SEC_USER_AGENT。离线时在 sync 增加 --files submissions.json companyfacts.json，扩展分页须在第一份 JSON 的同目录，文件名与 SEC filings.files 相同。第一份输入为 ZIP 时从该包按名读取。整批校验页名、CIK 前缀、日期边界、行数、申报编号唯一性，缺页或异常不写入。sec_pages 保存压缩原文。
+- --history 新增旧版 SalesRevenueNet。history_filings 为新增索引条数，unmatched 为仍未匹配的财务记录，comparison 是其他报告期的比较列，other_form 为非目标表格，repeated 为重复记录，legacy_sales 是已纳入的旧标签值。历史模式有独立批次指纹。查询只使用截止时点最新可用的一个批次，不会跨批拼接。建议用独立历史库并始终按历史模式更新，避免后续近期批次缩小查询范围。
+- factors 使用原始 10-K，按报告期倒序，附美元输入、申报编号、上一期编号和警告。10-K/A 不自动覆盖原始值，存在修订会提示。期间须为 350 至 378 天且无歧义。同比须前期受理更早、报告期首尾连续、上期基数为正；营收还要求两期共享同一标签。缺失、冲突或不可比时相应值为 null。
+- revenue_yoy 与 net_income_yoy 分别为营收和净利润同比，0.1 表示 10%。operating_cash_to_net_income 为经营现金流净额 / 正净利润，liabilities_to_assets 为总负债 / 正总资产。--as-of 只允许查询当时已采入的快照。早年数据是今天重建的历史样本，不可直接当作当时可用的前瞻信号。见[历史数据核验](research/sec_history_validation.md)。
 
 ## 设计原则
 
