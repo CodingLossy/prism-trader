@@ -74,7 +74,7 @@ def test_all_tools_are_read_only_and_none_can_trade(project):
     assert names == {
         "overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
         "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest",
-        "macro_indicators", "watch_snapshot", "watch_review",
+        "macro_indicators", "watch_snapshot", "watch_review", "event_insights",
     }
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
 
@@ -156,6 +156,21 @@ def test_stdio_session_end_to_end(project):
 
     tools, res, bt, err = asyncio.run(run())
     assert err.is_error and "库里没有 NOPE.US" in err.content[0].text
-    assert len(tools.tools) == 13
+    assert len(tools.tools) == 14
+    assert any(t.name == "event_insights" and t.annotations.read_only_hint for t in tools.tools)
     assert not res.is_error and "P001" in res.content[0].text
     assert not bt.is_error and "探索性回测" in bt.content[0].text
+
+
+def test_event_insights_read_only(project):
+    from prism_trader.mcp_server import build_server
+    from prism_trader.watch.events import archive_batches
+
+    db = project / "data" / "observations.sqlite"
+    archive_batches(db, [], {})
+    before = _digest(db)
+    server = build_server(project)
+    prompt = asyncio.run(server.get_prompt("explain_events", {"symbol": "700.HK"}))
+    assert "event_insights" in prompt.messages[0].content.text
+    assert _call(server, "event_insights", {"symbol": "700.HK"})["events"] == []
+    assert _digest(db) == before
