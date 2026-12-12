@@ -589,6 +589,18 @@ def scan_once(
 
     all_news_flat.sort(key=lambda x: x["published_ts"], reverse=True)
 
+    forward_recorded = 0
+    forward_error = None
+    if journal_path is not None and new_push_alerts:
+        from prism_trader.forward import record
+
+        try:
+            forward_recorded = record(journal_path.with_name("forward.sqlite"), new_push_alerts,
+                                      stock_cards, now_dt if now else datetime.now(SHANGHAI))
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            forward_error = type(exc).__name__
+            log.warning("前瞻账本写入失败，继续发送风险提醒 %s", forward_error)
+
     notify_results: list[dict[str, Any]] = []
     if notify and new_push_alerts:
         title, md = format_alerts_markdown([a.to_dict() for a in new_push_alerts], stock_cards, now_str)
@@ -614,6 +626,8 @@ def scan_once(
 
     snapshot = {
         "scan_at": now_str,
+        "forward_recorded": forward_recorded,
+        "forward_error": forward_error,
         "quality_blocked": [sym for sym, check in checks.items() if check["blocked"] and not skip_quotes],
         "config_file": str(config_path).replace("\\", "/"),
         "bar_period": config.settings.bar_period,

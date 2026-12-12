@@ -58,6 +58,7 @@ class DailyReport:
     reconcile: list[dict[str, Any]] = field(default_factory=list)
     xcheck: dict[str, Any] = field(default_factory=dict)
     macro: dict[str, Any] = field(default_factory=dict)
+    forward: dict[str, Any] = field(default_factory=dict)
     watch_review: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
 
@@ -106,6 +107,14 @@ class DailyReport:
                 lines.append(f"\n对账 {r['hypothesis_id']}（{r['start_date']} 起）：一致 {r['matched']} 笔，不一致 {r['mismatched']} 笔")
                 for m, e in r["equity"].items():
                     lines.append(f"  {m} 权益 模拟盘 {e['paper']:,.0f} / 回测 {e['backtest']:,.0f}（差 {e['diff_pct']:+.2%}）")
+        if self.forward:
+            lines.append(f"前瞻验证共 {self.forward['signals']} 条信号")
+            for item in self.forward["stats"]:
+                msg = (f"  {item['kind']} 对比 {item['benchmark']} 第 {item['horizon']} 日"
+                       f" 已结算 {item['n']} 条，待验证 {item['pending']} 条")
+                if item["n"]:
+                    msg += f" 正收益率 {item['win_rate']:.1%}，平均超额 {item['mean_excess']:+.2%}"
+                lines.append(msg)
         if self.watch_review and self.watch_review.get("total_events"):
             wr = self.watch_review
             lines.append(
@@ -452,6 +461,16 @@ def run_daily(
     # 5b. 短线事件账本每日收盘自动复盘（只读，不干涉策略模拟盘）
     if watch_journal is not None:
         _daily_watch_review(report, db_path, watch_journal)
+        forward_path = watch_journal.with_name("forward.sqlite")
+        if forward_path.is_file():
+            from prism_trader.forward import review
+
+            try:
+                report.forward = review(forward_path, sync=fetcher is longbridge_fetcher)
+                if report.forward["issues"]:
+                    report.add("警告", "前瞻验证", "部分交易日历或日线不完整，保留待验证状态")
+            except Exception as exc:
+                report.add("警告", "前瞻验证", f"本次未完成（{type(exc).__name__}）")
 
     # 6. 写日报
     report_dir.mkdir(parents=True, exist_ok=True)
