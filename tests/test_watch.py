@@ -143,9 +143,11 @@ def test_technicals_alerts_cooldown_and_wechat_channels(tmp_path: Path, monkeypa
     sent_payloads: list[tuple[str, str]] = []
     t0 = datetime(2026, 12, 11, 10, 0, tzinfo=SH)
 
+    stamps = iter(("10:00:00", "10:10:00", "10:35:00"))
+
     def live_fn(_cfg):
         return (
-            {"100.HK": {"last_price": 195.0, "prev_close": 190.0, "chg_pct": 2.63}},
+            {"100.HK": {"last_price": 195.0, "prev_close": 190.0, "chg_pct": 2.63, "quote_time": "2026-12-11 " + next(stamps)}},
             {"100.HK": {"trend": "短线多头", "ema5": 195.0, "ema20": 192.0, "rsi14": 55.0, "vol_ratio": 1.2, "volume_spike": False, "sparkline": [190, 195]}},
             {"100.HK": 12_000_000.0},
         )
@@ -210,7 +212,7 @@ def test_dashboard_watch_endpoint_and_manual_order_preview(tmp_path: Path):
         state_path=watch_state,
         journal_path=tmp_path / "j_dash.jsonl",
         live_fetcher=lambda _c: (
-            {"100.HK": {"last_price": 200.0, "prev_close": 195.0, "chg_pct": 2.56}},
+            {"100.HK": {"last_price": 200.0, "prev_close": 195.0, "chg_pct": 2.56, "quote_time": "2026-12-11 10:00:00"}},
             {"100.HK": {"trend": "短线多头", "rsi14": 60.0, "vol_ratio": 1.1, "volume_spike": False, "sparkline": [195, 200]}},
             {"100.HK": 5_000_000.0},
         ),
