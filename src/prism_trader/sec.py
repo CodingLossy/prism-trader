@@ -60,30 +60,65 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(cik, agent):
-    cik = cik_number(cik)
+def request_json(url, agent):
     if not agent or not re.fullmatch(r"[ -~]+", agent) or not re.search(r"\S+@\S+\.\S+", agent):
         raise ValueError("set SEC_USER_AGENT with contact email")
-    opener = urllib.request.build_opener(NoRedirect)
+    req = urllib.request.Request(url, headers={"User-Agent": agent, "Accept": "application/json",
+                                               "Accept-Encoding": "gzip"})
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as response:
+        if response.status != 200 or response.headers.get_content_type() != "application/json":
+            raise ValueError("unexpected SEC response")
+        raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("response too large")
+        if response.headers.get("Content-Encoding", "").lower() == "gzip":
+            raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("response too large")
+        return raw
+
+
+def download(cik, agent):
+    cik = cik_number(cik)
     files = []
     for path in ("submissions", "api/xbrl/companyfacts"):
         if files:
             time.sleep(0.5)
-        url = f"https://data.sec.gov/{path}/CIK{cik}.json"
-        req = urllib.request.Request(url, headers={"User-Agent": agent, "Accept": "application/json",
-                                                    "Accept-Encoding": "gzip"})
-        with opener.open(req, timeout=30) as response:
-            if response.status != 200 or response.headers.get_content_type() != "application/json":
-                raise ValueError("unexpected SEC response")
-            raw = response.read(MAX_BYTES + 1)
-            if len(raw) > MAX_BYTES:
-                raise ValueError("response too large")
-            if response.headers.get("Content-Encoding", "").lower() == "gzip":
-                raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(MAX_BYTES + 1)
-            if cik_number(_parse(raw)["cik"]) != cik:
-                raise ValueError("CIK mismatch")
-            files.append(raw)
+        raw = request_json(f"https://data.sec.gov/{path}/CIK{cik}.json", agent)
+        if cik_number(_parse(raw)["cik"]) != cik:
+            raise ValueError("CIK mismatch")
+        files.append(raw)
     return files
+
+
+def manifest(cik, sub):
+    if cik_number(sub["cik"]) != cik_number(cik):
+        raise ValueError("CIK mismatch")
+    files = {}
+    for entry in sub["filings"]["files"]:
+        name = entry["name"]
+        if not re.fullmatch("CIK" + cik_number(cik) + r"-submissions-[0-9]{3}\.json", name) or name in files:
+            raise ValueError("bad history filename")
+        files[name] = entry
+    return files
+
+
+def history_pages(cik, submissions, *, agent=None, path=None):
+    pages = {}
+    for name in manifest(cik, _parse(submissions)):
+        if path is None:
+            time.sleep(0.5)
+            raw = request_json("https://data.sec.gov/submissions/" + name, agent)
+        elif path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as archive, archive.open(name) as member:
+                raw = member.read(MAX_BYTES + 1)
+        else:
+            with path.with_name(name).open("rb") as member:
+                raw = member.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("history page too large")
+        pages[name] = raw
+    return pages
 
 
 def offline(path, cik):
@@ -118,16 +153,30 @@ def filings(sub, observed):
     return out
 
 
-def normalize(cik, submissions, facts, observed):
+def normalize(cik, submissions, facts, observed, pages=None):
     cik = cik_number(cik)
     sub, data = _parse(submissions), _parse(facts)
     if any(cik_number(obj["cik"]) != cik for obj in (sub, data)):
         raise ValueError("CIK mismatch")
     headers = filings(sub, utc(observed))
+    recent_count = len(headers)
+    if pages is not None:
+        files = manifest(cik, sub)
+        if files.keys() != pages.keys():
+            raise ValueError("incomplete history")
+        for name, raw in pages.items():
+            entry = files[name]
+            extra = filings({"filings": {"recent": _parse(raw)}}, utc(observed))
+            dates = [row[1] for row in extra.values()]
+            if (len(extra) != entry["filingCount"] or min(dates) != entry["filingFrom"]
+                    or max(dates) != entry["filingTo"] or headers.keys() & extra.keys()):
+                raise ValueError("inconsistent history page")
+            headers.update(extra)
     gaap = data["facts"]["us-gaap"]
     values = {}
-    outside = 0
-    for tag in sorted((INSTANT | DURATION) & gaap.keys()):
+    outside = other_form = comparison = repeated = 0
+    duration = DURATION if pages is None else DURATION | {"SalesRevenueNet"}
+    for tag in sorted((INSTANT | duration) & gaap.keys()):
         units = gaap[tag]["units"]
         if not isinstance(units.get("USD"), list):
             raise ValueError("USD facts required")
@@ -138,14 +187,16 @@ def normalize(cik, submissions, facts, observed):
                 continue
             form, filed, end, accepted, _ = headers[acc]
             if form not in REPORTS:
+                other_form += 1
                 continue
             if (fact["form"], fact["filed"]) != (form, filed):
                 raise ValueError("inconsistent filing metadata")
             date.fromisoformat(fact["end"])
             if fact["end"] != end:
+                comparison += 1
                 continue  # 比较列不是本期值
             start = fact.get("start", "")
-            if tag in DURATION:
+            if tag in duration:
                 if not start or date.fromisoformat(start) > date.fromisoformat(end):
                     raise ValueError("invalid duration")
             elif start:
@@ -154,6 +205,7 @@ def normalize(cik, submissions, facts, observed):
             if type(val) is not int or not -(2**63) <= val < 2**63:
                 raise ValueError("whole USD required")
             key = acc, tag, start
+            repeated += key in values
             if values.setdefault(key, val) != val:
                 raise ValueError("conflicting values for one period")
     if not values:
@@ -166,14 +218,22 @@ def normalize(cik, submissions, facts, observed):
             if assets != total:
                 raise ValueError("balance sheet totals disagree")
             checks += 1
-    return headers, values, {"filings": len(headers), "facts": len(values),
-                             "outside_recent": outside, "balance_checks": checks}
+    stats = dict(filings=len(headers), facts=len(values), balance_checks=checks)
+    if pages is None:
+        stats["outside_recent"] = outside
+    else:
+        stats.update(legacy_sales=sum(key[1] == "SalesRevenueNet" for key in values),
+                     pages=len(pages), history_filings=len(headers)-recent_count,
+                     unmatched=outside, comparison=comparison, other_form=other_form, repeated=repeated)
+    return headers, values, stats
 
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sec_batches(
     batch TEXT PRIMARY KEY, cik TEXT NOT NULL, observed TEXT NOT NULL, source TEXT NOT NULL,
     submissions BLOB NOT NULL, companyfacts BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS sec_pages(
+    batch TEXT, name TEXT, raw BLOB NOT NULL, PRIMARY KEY(batch,name));
 CREATE TABLE IF NOT EXISTS sec_filings(
     batch TEXT, accession TEXT, form TEXT, filed TEXT, period_end TEXT, accepted TEXT, document TEXT,
     PRIMARY KEY(batch,accession));
@@ -184,16 +244,23 @@ CREATE INDEX IF NOT EXISTS sec_lookup ON sec_batches(cik,observed);
 """
 
 
-def ingest(path, cik, submissions, facts, observed, source):
+def ingest(path, cik, submissions, facts, observed, source, pages=None):
     cik, observed = cik_number(cik), utc(observed)
-    headers, values, result = normalize(cik, submissions, facts, observed)
-    digest = hashlib.sha256(submissions + b"\0" + facts).hexdigest()
+    headers, values, result = normalize(cik, submissions, facts, observed, pages)
+    hasher = hashlib.sha256(submissions + b"\0" + facts)
+    if pages is not None:
+        hasher.update(b"\0history-v1")
+    for name, raw in sorted((pages or {}).items()):
+        hasher.update(b"\0" + name.encode() + b"\0" + hashlib.sha256(raw).digest())
+    digest = hasher.hexdigest()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(SCHEMA)
         cursor = db.execute("INSERT INTO sec_batches VALUES(?,?,?,?,?,?) ON CONFLICT(batch) DO NOTHING",
                             (digest, cik, observed, source, gzip.compress(submissions), gzip.compress(facts)))
         if cursor.rowcount:
+            db.executemany("INSERT INTO sec_pages VALUES(?,?,?)",
+                           ((digest, name, gzip.compress(raw)) for name, raw in (pages or {}).items()))
             db.executemany("INSERT INTO sec_filings VALUES(?,?,?,?,?,?,?)",
                            ((digest, acc, *row) for acc, row in headers.items()))
             db.executemany("INSERT INTO sec_facts VALUES(?,?,?,?,?)",
@@ -268,9 +335,10 @@ def crosscheck(db, cik, as_of, entries):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("sync", "report", "check"))
+    parser.add_argument("command", choices=("sync", "report", "check", "factors"))
     parser.add_argument("--cik", required=True)
     parser.add_argument("--db", type=Path, default=Path("data/sec.sqlite"))
+    parser.add_argument("--history", action="store_true", help="同步申报清单列出的全部历史分页")
     parser.add_argument("--files", type=Path, nargs=2, metavar=("SUBMISSIONS", "COMPANYFACTS"))
     parser.add_argument("--as-of", help="带时区的本地采集截止时间")
     parser.add_argument("--accession")
@@ -280,6 +348,8 @@ def main():
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("limit must be positive")
+    if args.history and args.command != "sync":
+        parser.error("--history requires sync")
     if args.command != "sync" and args.files:
         parser.error("--files requires sync")
     if args.command == "sync" and args.as_of:
@@ -298,11 +368,20 @@ def main():
                     parser.error("set SEC_USER_AGENT with a project name and contact email")
                 pair = download(cik, agent)
                 source = "data.sec.gov"
-            result = ingest(args.db, cik, *pair, datetime.now(timezone.utc).isoformat(), source)
+            pages = None
+            if args.history:
+                if args.files:
+                    pages = history_pages(cik, pair[0], path=args.files[0])
+                else:
+                    pages = history_pages(cik, pair[0], agent=agent)
+            result = ingest(args.db, cik, *pair, datetime.now(timezone.utc).isoformat(), source, pages)
         else:
             cutoff = args.as_of or datetime.now(timezone.utc).isoformat()
             with closing(sqlite3.connect(args.db.resolve().as_uri()+"?mode=ro", uri=True)) as db:
-                if args.command == "report":
+                if args.command == "factors":
+                    from prism_trader.fundamentals import annual_factors
+                    result = annual_factors(db, cik, cutoff, args.accession, args.limit)
+                elif args.command == "report":
                     result = report(db, cik, cutoff, args.accession, args.limit)
                 else:
                     with closing(sqlite3.connect(args.event_db.resolve().as_uri()+"?mode=ro", uri=True)) as archive:
