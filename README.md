@@ -58,6 +58,23 @@ uv run python -m prism_trader.watch.events --event-db data/observations.sqlite -
 
 例如 11:00:35 首次看到的消息，5 分钟前窗用 10:55 至 10:59，后窗用 11:01 至 11:05，11:06 方可计算。5、30、60 分钟各自计算从首根开盘到末根收盘的百分比变化。跳过发现所在分钟，不按原发布时间倒推入场。缺线、跨午休或隔夜记 missing_or_closed，尚未到期记 pending，发布时间缺失或晚于发现则跳过。未复权、未扣费用，不代表可实现收益或预测胜率。使用时先按上一节检查分钟库，报告不会自行联网、回填或下单。
 
+## SEC 申报、财务数据和公告核对
+
+按 SEC CIK 查询美国公开申报。在线模式从 [EDGAR API](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) 依次获取 Submissions 和 Company Facts。无需密钥。按 [SEC 访问说明](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) 在运行进程设置 SEC_USER_AGENT，填写项目和有效联系邮箱。只从环境变量读取，不自动加载 .env。联系信息随请求发给 SEC，未写入数据库。每次调用只请求一个 CIK，串行执行，遇到 403 或 429 停止，不要并发重试。
+
+~~~powershell
+$env:SEC_USER_AGENT = 'Prism Trader ' + (Read-Host 'SEC contact email')
+uv run python -m prism_trader.sec sync --cik 320193
+uv run python -m prism_trader.sec report --cik 320193 --accession 0000320193-25-000079
+uv run python -m prism_trader.sec report --cik 320193 --as-of 2026-12-12T12:00:00Z --limit 5
+uv run python -m prism_trader.sec check --cik 320193 --event-db data/observations.sqlite --symbol AAPL.US --limit 50
+~~~
+
+- 离线模式用 sync --cik 320193 --files submissions.json companyfacts.json，按顺序提供两个单公司 JSON 或两个 SEC 官方批量 ZIP。仅读取指定 CIK 成员，单份解压上限 64 MiB。离线输入由操作者核实来源。--db 可指定其他 SQLite 库，默认 data/sec.sqlite。
+- 同时核对主体、申报编号、表格类型、申报日、报告期、美元单位、区间和冲突值。资产与负债权益合计同时存在时要求相等。任一硬校验失败整批拒绝。原始响应压缩存档，SHA-256 标识内容批次。相同内容不重复写入，变化单独留版。报告按 observed（本地首次采集批次时间）和 accepted（SEC 受理时间）共同限制，--as-of 要求明确时区。今天下载的旧年报不能当成去年已在本地观察到的数据。
+- 只覆盖 filings.recent，未下载扩展历史分页。outside_recent 是所选指标未关联当前索引的记录数。财务部分限 10-K、10-Q 及修订表的部分 US-GAAP 整美元指标。只保留结束于本报告期的值，start 不同的单季与累计值独立保存。没有填零、合并修订或从累计值推导单季。balance_checks 仅统计可比较的资产负债总额对。report 显示最近申报，可按 accession 精确定位。非财务公告的 facts 可能为空。
+- check 只核对事件库已采集的长桥申报。用证券代码和 CIK 明确指定同一主体，按 SEC 链接中的 18 位编号匹配。source_minus_sec_seconds 为来源时间减 SEC 受理时间，不等于消息送达延迟。差异、找不到申报、无样本等情况返回非零，不修改任何一方。详情见[首轮核验记录](research/sec_validation.md)。
+
 ## 设计原则
 
 1. **防未来函数**
