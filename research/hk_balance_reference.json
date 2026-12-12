@@ -1,0 +1,58 @@
+{
+  "statements": [
+    {
+      "symbol": "700.HK",
+      "end": "2025-12-31",
+      "currency": "CNY",
+      "scale": 1000000,
+      "TotalAssets": 2038986,
+      "TotalLiability": 797921,
+      "source": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0409/2026040901231.pdf"
+    },
+    {
+      "symbol": "700.HK",
+      "end": "2024-12-31",
+      "currency": "CNY",
+      "scale": 1000000,
+      "TotalAssets": 1780995,
+      "TotalLiability": 727099,
+      "source": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0409/2026040901231.pdf"
+    },
+    {
+      "symbol": "388.HK",
+      "end": "2025-12-31",
+      "currency": "HKD",
+      "scale": 1000000,
+      "TotalAssets": 580775,
+      "TotalLiability": 522046,
+      "source": "https://www.hkexgroup.com/-/media/HKEX-Group-Site/ccd/Media-Centre/hkexnews/2026/260226news/260226news_eng.pdf"
+    },
+    {
+      "symbol": "388.HK",
+      "end": "2024-12-31",
+      "currency": "HKD",
+      "scale": 1000000,
+      "TotalAssets": 381629,
+      "TotalLiability": 327222,
+      "source": "https://www.hkexgroup.com/-/media/HKEX-Group-Site/ccd/Media-Centre/hkexnews/2026/260226news/260226news_eng.pdf"
+    },
+    {
+      "symbol": "1810.HK",
+      "end": "2025-12-31",
+      "currency": "CNY",
+      "scale": 1000,
+      "TotalAssets": 508095967,
+      "TotalLiability": 241772698,
+      "source": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0428/2026042800526.pdf"
+    },
+    {
+      "symbol": "1810.HK",
+      "end": "2024-12-31",
+      "currency": "CNY",
+      "scale": 1000,
+      "TotalAssets": 403155289,
+      "TotalLiability": 213950170,
+      "source": "https://www1.hkexnews.hk/listedco/listconews/sehk/2026/0428/2026042800526.pdf"
+    }
+  ]
+}
