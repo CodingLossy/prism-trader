@@ -92,6 +92,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             env_file=args.env_file,
             notify=args.notify,
             skip_quotes=args.news_only,
+            event_db=args.event_db,
         )
         if args.json:
             _print_json(_public_snapshot(snap))
@@ -272,6 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--state", type=Path, default=DEFAULT_WATCH_STATE)
     p.add_argument("--journal", type=Path, default=DEFAULT_WATCH_JOURNAL, help="事件复盘账本路径（JSONL）")
     p.add_argument("--env-file", type=Path, default=Path(".env"))
+    p.add_argument("--event-db", type=Path, help="可选，按来源保存首次发现的事件样本到 SQLite")
     p.add_argument("--news-only", action="store_true", help="仅抓取多源新闻（不调用长桥行情，零凭证可运行）")
     p.add_argument("--notify", action="store_true", help="将本轮新提醒推送到已配置的外部消息渠道")
     p.add_argument("--loop", action="store_true", help="按间隔循环运行")

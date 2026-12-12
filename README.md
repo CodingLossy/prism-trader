@@ -35,6 +35,29 @@ uv run python -m prism_trader.minute_quality 700.HK AAPL.US --start 2026-11-25 -
 - conflict 表示新旧价量冲突，concurrent_change 表示拉取期间缓存被更改。invalid_cache、outside_session、unexpected_session 请人工核查。日历不可用、上游返回不完整或异常时保留原记录。fetch_error 后本轮停止该标的后续补采，仍继续检查；修复权限或网络问题后重跑。
 - 退出码 0 表示仅有 complete、closed、repaired，1 表示仍有问题或执行失败。该工具不会修改原 daily 任务，也不验证已完整样本的历史修订或自动纳入回测库。
 
+## 事件样本库与分钟复盘
+
+可选参数 --event-db 在盯盘扫描时启用本地事件归档。原提醒 JSONL 和推送规则继续使用。普通 CLI 与轻量 CLI 二选一，生产任务可在原有 watch 命令末尾追加参数。以下命令在项目根目录运行。
+
+~~~powershell
+uv run prism-trader watch --once --event-db data/observations.sqlite
+uv run python -m prism_trader.watch scan --event-db data/observations.sqlite --json
+uv run python -m prism_trader.watch.events --event-db data/observations.sqlite --limit 50
+uv run python -m prism_trader.watch.events --event-db data/observations.sqlite --minutes data/minute_samples.sqlite --limit 100
+~~~
+
+### 采集口径
+
+- 每个通道返回解析结果时记下发现时间，在跨源去重、展示条数限制、提醒筛选前留样。仍受上游匹配规则、单源条数限制影响。同一报道在不同通道各留一条，不能把这些记录当成独立的市场事件。公告沿用申报 ID，普通报道按通道、代码、完整标题、URL 和发布时间识别。首次写入后不改，标题更新可能产生新样本。
+- observations 保存代码、通道、媒体、分类、标题、来源链接、发布时间 published、首次发现 first_seen 及本次发现前可用的行情时间 quote_time 和价格 price。时间是 Unix 秒，报价超过 15 分钟、来自未来或缺失时不记价格。无有效发布时间时 published 为空。数据含私人自选与不可信的外部标题和链接，请勿公开或执行。归档失败时原盯盘继续，检查快照 event_archive.error 和日志。
+- sources 统计全库，limit 只限制最新事件明细。channel_counts 按 UTC 日期累计每通道、每标的的扫描及非空次数。nonempty_ratio 是有匹配结果的比例，空结果可能来自上游失败，不能当作服务可用率或全市场覆盖率。median_age_seconds 是首次发现时文章的年龄。每个通道、标的首批有结果的事件列为 baseline_events，subsequent_median_age_seconds 排除该批及时间异常记录，仍受轮询间隔、断连及来源回补影响，不能视为网络延迟。
+
+### 复盘口径
+
+报告为只读 JSON，可定期重跑。只给事件库时查看来源统计和首见记录；指定 --minutes 后读取本地分钟样本，按交易所时区计算。Windows 需 tzdata。published_prior_close 和 observed_prior_close 分别是发布时间与首次发现前紧邻的完整分钟收盘快照，事后从样本库重建，不代表当时已经收到的行情。价格快照和复盘不会反写进事件库。
+
+例如 11:00:35 首次看到的消息，5 分钟前窗用 10:55 至 10:59，后窗用 11:01 至 11:05，11:06 方可计算。5、30、60 分钟各自计算从首根开盘到末根收盘的百分比变化。跳过发现所在分钟，不按原发布时间倒推入场。缺线、跨午休或隔夜记 missing_or_closed，尚未到期记 pending，发布时间缺失或晚于发现则跳过。未复权、未扣费用，不代表可实现收益或预测胜率。使用时先按上一节检查分钟库，报告不会自行联网、回填或下单。
+
 ## 设计原则
 
 1. **防未来函数**
