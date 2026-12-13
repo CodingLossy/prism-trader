@@ -90,7 +90,37 @@ def test_daily_uses_saved_snapshot_offline(tmp_path, monkeypatch):
                        paper_dir=tmp_path / "paper", risk_file=Path("config/risk.toml"),
                        fetcher=None, extra_pools=(), hypotheses=[], now_utc=pd.Timestamp(NOW),
                        report_dir=tmp_path / "daily")
+    assert result.cohort["counts"] == {"control": 3}
     assert result.brief["state"] == "已复核"
     assert "没有符合条件" in result.text()
     assert (tmp_path / "daily/2026-12-12.html").is_file()
     assert result.to_dict()["brief"]["markets"]["HK"]["size"] == 3
+
+
+def test_cohort_archive(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from prism_trader.cohorts import archive
+
+    data = packet()
+    group = data["markets"]["HK"]
+    group["universe"]["4.HK"] = None
+    group["evidence"]["4.HK"] = packet(-1)["markets"]["HK"]["evidence"]["1.HK"]
+    factors = {r["symbol"]: r["factors"] for r in group["ranking"]}
+    factors["4.HK"] = packet(-1)["markets"]["HK"]["ranking"][0]["factors"]
+    group["ranking"] = screen.rank(factors)
+    path = write(tmp_path, data)
+    report = brief.build(path, NOW)
+    db = tmp_path / "cohorts.sqlite"
+    saved = archive(db, path, report, ["1.HK", "5.HK"])
+    assert saved["counts"] == {"candidate": 3, "control": 1}
+    assert saved["watch_outside_screen"] == ["5.HK"]
+    assert not archive(db, path, report)["inserted"]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT count(*) FROM members").fetchone() == (4,)
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("DELETE FROM members")
+    assert archive(tmp_path / "halt.db", path, brief.build(path, NOW, halted=True))["counts"] == {"halted": 4}
+    path.write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        archive(db, path, report)

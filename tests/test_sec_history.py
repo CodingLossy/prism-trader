@@ -142,3 +142,18 @@ def test_no_spurious_ratios(tmp_path, case):
             assert year["liabilities_to_assets"] is None
         else:
             assert year["revenue_yoy"] is None
+
+
+def test_reconstruction_respects_acceptance_time(tmp_path):
+    from prism_trader import screen
+
+    sub, facts, old = fixture()
+    sub["tickers"] = ["AAPL"]
+    path = tmp_path / "data.sqlite"
+    load(path, sub, facts, old)
+    args = path, "AAPL.US", CIK
+    before = "2025-10-31T09:59:59Z"
+    with pytest.raises(ValueError):
+        screen.annual(*args, before)
+    assert screen.annual(*args, before, archive_cutoff=OBS)["accession"] == PRIOR
+    assert screen.annual(*args, "2025-10-31T10:00:00Z", archive_cutoff=OBS)["accession"] == CURRENT

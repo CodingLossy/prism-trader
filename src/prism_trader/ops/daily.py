@@ -62,6 +62,7 @@ class DailyReport:
     watch_review: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
     brief: dict[str, Any] = field(default_factory=dict)
+    cohort: dict[str, Any] = field(default_factory=dict)
 
     @property
     def has_errors(self) -> bool:
@@ -79,6 +80,11 @@ class DailyReport:
             from prism_trader.brief import lines as brief_lines
             lines.extend(brief_lines(self.brief))
             lines.append("")
+        if self.cohort:
+            lines.append(f"全量筛选样本 {sum(self.cohort['counts'].values())} 条")
+            outside = self.cohort["watch_outside_screen"]
+            if outside:
+                lines.append("自选中未参加六因子排名的股票　" + "、".join(outside))
         if self.fetched:
             f = self.fetched
             lines.append(f"数据：拉取 {f.get('symbols', 0)} 只，新写入 {f.get('rows_written', 0)} 行，"
@@ -367,11 +373,13 @@ def run_daily(
         regs = [e for e in ledger.entries(hid) if e["event"] == "register"]
         if regs:
             symbols += load_pool(regs[-1]["pool"], pools_file).symbols
+    watched = []
     if watch_config is not None and watch_config.exists():
         try:
             from prism_trader.watch.config import load_watch_config
 
-            symbols += load_watch_config(watch_config).symbols
+            watched = load_watch_config(watch_config).symbols
+            symbols += watched
         except Exception as exc:  # noqa: BLE001
             report.add("提示", "短线复盘", f"读取 {watch_config} 失败，跳过短线标的日线同步：{exc}")
     symbols = list(dict.fromkeys(symbols))
@@ -485,6 +493,7 @@ def run_daily(
     stem = report_dir / today.isoformat()
     from prism_trader import brief, screen
 
+    snapshot = None
     try:
         folder = report_dir.parent / "screens"
         if screen_pool is not None:
@@ -500,6 +509,12 @@ def run_daily(
     except Exception as exc:
         report.add("警告", "研究简报", f"无法生成排名（{type(exc).__name__}）")
         report.brief = brief.build(None, now.to_pydatetime(), report.forward)
+    if report.brief.get("markets") and snapshot is not None:
+        from prism_trader.cohorts import archive
+        try:
+            report.cohort = archive(db_path.with_name("cohorts.sqlite"), snapshot, report.brief, watched)
+        except Exception as exc:
+            report.add("警告", "全量筛选归档", f"未写入样本（{type(exc).__name__}）")
     try:
         stem.with_suffix(".html").write_text(brief.page(report.brief), encoding="utf-8")
     except OSError as exc:
