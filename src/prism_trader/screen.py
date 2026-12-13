@@ -38,13 +38,15 @@ def universe(raw):
     return result
 
 
-def annual(path, sym, cik, cutoff):
+def annual(path, sym, cik, cutoff, *, archive_cutoff=None):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if cik is None:
+            if archive_cutoff:
+                raise ValueError("SEC reconstruction requires US filings")
             packet = hk.report(db, sym, cutoff, 1)
             fields = ("TotalAssets", "TotalLiability", "NetProfit", "NetOperateCashFlow")
         else:
-            packet = fundamentals.annual_factors(db, cik, cutoff, limit=1)
+            packet = fundamentals.annual_factors(db, cik, cutoff, limit=1, archive_cutoff=archive_cutoff)
             raw = db.execute("SELECT submissions FROM sec_batches WHERE batch=?", (packet["batch"],)).fetchone()[0]
             tickers = json.loads(gzip.decompress(raw)).get("tickers") or []
             if sym[:-3] not in tickers:
@@ -65,7 +67,8 @@ def annual(path, sym, cik, cutoff):
             raise ValueError("missing:" + ",".join(missing))
         return dict(batch=packet["batch"], observed=packet["observed"], source=packet["source"],
                     end=row["end"], currency=row.get("currency", "USD"), cik=cik,
-                    accession=row.get("accession"), amounts={k: values[k] for k in fields},
+                    accession=row.get("accession"), accepted=row.get("accepted"),
+                    amounts={k: values[k] for k in fields},
                     warnings=row.get("warnings", []))
 
 

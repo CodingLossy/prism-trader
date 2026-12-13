@@ -19,7 +19,14 @@ COST = 0.002
 TECH = ("momentum_20", "momentum_60", "volatility_20")
 
 
-def collect(items, start, end, verify=False):
+def exchange_days(market, start, end):
+    import exchange_calendars as xc
+
+    exchange = xc.get_calendar({"US": "XNYS", "HK": "XHKG"}[market])
+    return [ts.date() for ts in exchange.sessions_in_range(start.isoformat(), end.isoformat())]
+
+
+def collect(items, start, end, verify=False, exchange_calendar=False):
     from longbridge.openapi import Market
     from prism_trader.data.adjust import ratio_adjust
     from prism_trader.data.longbridge_source import LongbridgeSource
@@ -39,10 +46,13 @@ def collect(items, start, end, verify=False):
             time.sleep(.25)
             return source.ctx.trading_days(getattr(Market, market), a, b)
 
-        dates = list(calendar(start, end, query))
-        if any(kind == "unknown" for _, kind in dates):
-            raise ValueError("calendar unavailable")
-        days = [d for d, kind in dates if kind in ("full", "half")]
+        if exchange_calendar:
+            days = exchange_days(market, start, end)
+        else:
+            dates = list(calendar(start, end, query))
+            if any(kind == "unknown" for _, kind in dates):
+                raise ValueError("calendar unavailable")
+            days = [d for d, kind in dates if kind in ("full", "half")]
         data = dict(days=[d.isoformat() for d in days], bars={}, moves={})
         result["markets"][market] = data
         for sym in symbols + [bench]:
@@ -58,6 +68,7 @@ def collect(items, start, end, verify=False):
             screen.check_moves(sym, days, changes, audit, screen.yahoo_returns if verify else None)
             data["bars"][sym] = rows
             data["moves"][sym] = audit
+    result["calendar"] = "exchange_calendars" if exchange_calendar else "longbridge"
     result["collected"] = datetime.now(timezone.utc).isoformat()
     return result
 
@@ -75,20 +86,26 @@ def save(path, data):
         f.write(payload)
 
 
-def features(symbols, bars, index, day, database):
+def features(symbols, bars, index, day, database, archive_cutoff=None):
     rows, batches, unavailable = {}, {}, {}
     for sym, cik in symbols.items():
         values = screen.technical([row[1] for row in bars[sym][index-60:index+1]])
         if database is not None:
             cutoff = datetime.combine(day, datetime.max.time(), market_zone(sym))
             try:
-                info = screen.annual(database, sym, cik, cutoff.isoformat())
-                if datetime.fromisoformat(info["observed"]) > cutoff:
+                if archive_cutoff:
+                    info = screen.annual(database, sym, cik, cutoff.isoformat(), archive_cutoff=archive_cutoff)
+                    if datetime.fromisoformat(info["accepted"]) > cutoff:
+                        raise ValueError("filing_after_signal")
+                else:
+                    info = screen.annual(database, sym, cik, cutoff.isoformat())
+                if not archive_cutoff and datetime.fromisoformat(info["observed"]) > cutoff:
                     raise ValueError("snapshot_after_signal")
                 if not 0 <= (day-date.fromisoformat(info["end"])).days <= 550:
                     raise ValueError("stale_or_future_report")
                 values.update(screen.financial(info))
-                batches[sym] = info["batch"]
+                batches[sym] = ({k: info[k] for k in ("batch", "observed", "accession", "accepted", "end", "source")}
+                                if archive_cutoff else info["batch"])
             except ValueError as exc:
                 unavailable[sym] = str(exc)
         rows[sym] = values
@@ -102,7 +119,7 @@ def leaders(ranking, model):
     return [r["symbol"] for r in ranking if score(r) == best]
 
 
-def evaluate(days, bars, symbols, bench, database=None):
+def evaluate(days, bars, symbols, bench, database=None, archive_cutoff=None):
     """每隔 21 个交易日评分。过去六期训练，下一期开盘开始持有 20 日。"""
     if len(symbols) < screen.MIN_PEERS or bench in symbols:
         raise ValueError("need at least three stocks excluding benchmark")
@@ -115,7 +132,7 @@ def evaluate(days, bars, symbols, bench, database=None):
     history, folds, skipped, warmup = [], [], [], []
     for i in range(60, len(days)-HOLD, HOLD+1):
         day = days[i]
-        rows, batches, unavailable = features(symbols, bars, i, day, database)
+        rows, batches, unavailable = features(symbols, bars, i, day, database, archive_cutoff)
         if unavailable:
             skipped.append(dict(signal=day.isoformat(), unavailable=unavailable))
             history.clear()
@@ -133,7 +150,7 @@ def evaluate(days, bars, symbols, bench, database=None):
         # 所有模型的选股和训练决策固定后，才能读取本期的成交及退出价格。
         gross = {s: bars[s][i+HOLD][1]/bars[s][i+1][0]-1 for s in [*symbols, bench]}
         net = {m: statistics.mean(gross[s] for s in picks[m])-COST for m in models}
-        window.update(benchmark=gross[bench], net=net, pool=statistics.mean(gross[s] for s in symbols)-COST)
+        window.update(gross_by_symbol=gross, benchmark=gross[bench], net=net, pool=statistics.mean(gross[s] for s in symbols)-COST)
         if "chosen" in window:
             window["selected"] = net[window["chosen"]]
             folds.append(window)
@@ -153,12 +170,19 @@ def evaluate(days, bars, symbols, bench, database=None):
                 warmup=warmup, skipped=skipped, folds=folds, stats=stats)
 
 
-def replay(raw, databases=None):
+def replay(raw, databases=None, *, archive_cutoff=None):
     packet = json.loads(raw, object_pairs_hook=screen.sec._unique)
     if packet["source"] != "longbridge.ratio":
         raise ValueError("invalid source")
     items = screen.universe(json.dumps(packet["universe"]).encode())
-    result = dict(model="technical" if databases is None else "six_factor",
+    if archive_cutoff is not None:
+        if databases is None or any(not s.endswith(".US") for s in items):
+            raise ValueError("SEC reconstruction requires a US-only pool and SEC database")
+        archive_cutoff = screen.sec.utc(archive_cutoff)
+        if datetime.fromisoformat(archive_cutoff) > datetime.now(timezone.utc):
+            raise ValueError("future archive cutoff")
+    model = "technical" if databases is None else "six_factor"
+    result = dict(model="reconstructed_sec" if archive_cutoff else model, archive_cutoff=archive_cutoff,
                   input_sha256=hashlib.sha256(raw).hexdigest(), universe=items,
                   hold=HOLD, training_periods=TRAIN, roundtrip_cost=COST, markets={})
     for market, bench in BENCH.items():
@@ -167,7 +191,8 @@ def replay(raw, databases=None):
             continue
         data = packet["markets"][market]
         days = [date.fromisoformat(d) for d in data["days"]]
-        report = evaluate(days, data["bars"], symbols, bench, databases[market] if databases is not None else None)
+        report = evaluate(days, data["bars"], symbols, bench,
+                          databases[market] if databases is not None else None, archive_cutoff)
         report["moves"] = data["moves"]
         result["markets"][market] = report
     return result
@@ -181,9 +206,12 @@ def main():
     download.add_argument("--end", type=date.fromisoformat, required=True)
     download.add_argument("--pool", type=Path, default=Path("config/screen.json"))
     download.add_argument("--verify-moves", action="store_true")
+    download.add_argument("--exchange-calendar", action="store_true")
     run = sub.add_parser("run")
     run.add_argument("--input", type=Path, required=True)
-    run.add_argument("--technical-only", action="store_true")
+    modes = run.add_mutually_exclusive_group()
+    modes.add_argument("--technical-only", action="store_true")
+    modes.add_argument("--sec-archive-cutoff", help="仅美股历史研究，指定 SEC 档案采集截止时间，须带时区")
     run.add_argument("--sec", type=Path, default=Path("data/sec.sqlite"))
     run.add_argument("--hk", type=Path, default=Path("data/hk.sqlite"))
     for cmd in (download, run):
@@ -193,10 +221,10 @@ def main():
         if args.out.exists():
             parser.error("output exists")
         if args.action == "collect":
-            result = collect(screen.universe(args.pool.read_bytes()), args.start, args.end, args.verify_moves)
+            result = collect(screen.universe(args.pool.read_bytes()), args.start, args.end, args.verify_moves, args.exchange_calendar)
         else:
             dbs = None if args.technical_only else {"US": args.sec, "HK": args.hk}
-            result = replay(args.input.read_bytes(), dbs)
+            result = replay(args.input.read_bytes(), dbs, archive_cutoff=args.sec_archive_cutoff)
         save(args.out, result)
     except Exception as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__

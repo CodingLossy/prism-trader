@@ -36,8 +36,9 @@ def _ratio(a, b):
     return round(a / b, 8)
 
 
-def annual_factors(db, cik, as_of, accession=None, limit=10):
-    batch, observed, source = snapshot(db, cik, as_of)
+def annual_factors(db, cik, as_of, accession=None, limit=10, *, archive_cutoff=None):
+    # 默认只使用当时已采集的快照。重建模式单独固定档案版本，受理时间仍按信号时点截断。
+    batch, observed, source = snapshot(db, cik, archive_cutoff or as_of)
     rows = db.execute("""SELECT accession,period_end,accepted,form FROM sec_filings
         WHERE batch=? AND accepted<=? AND form IN ('10-K','10-K/A')
         ORDER BY period_end DESC,accepted DESC,accession""", (batch, utc(as_of))).fetchall()
@@ -83,4 +84,4 @@ def annual_factors(db, cik, as_of, accession=None, limit=10):
     if accession and not result:
         raise ValueError("no original annual data for this accession")
     return dict(cik=cik_number(cik), batch=batch, observed=observed, source=source,
-                basis="original_10k", years=result)
+                basis="reconstructed_10k" if archive_cutoff else "original_10k", years=result)

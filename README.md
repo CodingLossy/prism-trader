@@ -7,6 +7,19 @@
 
 > 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（14 个工具）、个股短线盯盘与真实持仓/事件复盘，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
 
+## 自选股历史研究与筛选样本
+
+每次运行下方命令都会读取 `config/watch.toml` 的全部自选代码。两个 `--pool` 分别追加美股、港股研究标的，可以省略。命令只查询行情，默认写入独立的 `data/research_history.duckdb`，不会变更每日六因子筛选池 `config/screen.json` 或注册前瞻信号。
+
+```powershell
+uv run --with exchange-calendars==4.13.4 python -m prism_trader.history --start 2021-12-01 --end 2026-12-11 --pool config/research_us.json --pool config/research_hk.json --exchange-calendar --verify-moves
+```
+
+- 起止日期均包含在内，结束日期须早于各市场今天。默认取长桥日历，示例使用 XNYS 和 XHKG 日历。基准为 SPY.US 和 2800.HK。开启异动复核会向 Yahoo 查询异常波动的代码和日期。
+- 输出 JSON 的 `watch` 标识自选股。`earlier_sessions` 表示首条记录之前的市场交易日数，无法据此确认上市时间。20、60、252 日涨跌和相对基准差值仅使用连续的完整窗口，基准缺失时暂停计算。缺口不补价。任一标的状态非 ok 时退出码为 1，已通过校验的日线仍可保留。查看 `missing`、`rejected` 和 `error` 排查。
+- 日报有有效筛选快照时，在行情库同目录的 `cohorts.sqlite` 保存全量候选、对照、熔断和无法评分的样本。相同快照摘要只写一次。同日新快照属于修订，统计时按市场、标的、交易日取首次有效记录。自选股在筛选池外时，日报文本单列提示。
+- 滚动验证的 `walkforward collect` 同样可用 `--exchange-calendar`。仅美股池可在 `walkforward run` 增加 `--sec-archive-cutoff` 并传入带时区的档案采集截止时间。此模式按信号日纽约时间日末已受理的原始 10-K 重建，下一交易日开盘进入。输出 `reconstructed_sec`，保留档案批次、采集和受理时间、申报编号及各标的毛收益。缺字段时整期跳过并重新积累训练期。默认模式仍要求信号时已采到财报。当前选股范围和事后修订的档案可能引入偏差，重建结果不能计入真实前瞻样本。
+
 ## 手机研究页与运行状态
 
 `uv run python -m prism_trader.mobile_api --check` 查看盯盘及日报时效、筛选快照覆盖天数、事件和前瞻样本计数。用 `--export results/phone.html` 导出可离线打开的研究、盯盘和状态页。用 `--serve` 启动需令牌的只读 API。服务仅监听本机，手机跨设备访问需要另行配置私有连接。详见[手机端运行说明](mobile/README.md)。
