@@ -1,0 +1,212 @@
+"""手机端只读服务与离线导出。仅依赖标准库。"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from prism_trader import mobile
+
+SCHEMA = "prism.desk.v1"
+TEMPLATE = Path(__file__).with_name("mobile_desk.html")
+TTL = timedelta(hours=36)
+
+
+def read(path):
+    with path.open("rb") as f:
+        raw = f.read(8_388_609)
+    if len(raw) > 8_388_608:
+        raise ValueError("oversized snapshot")
+    return json.loads(raw.decode("utf-8-sig"))
+
+
+def daily(folder, now):
+    files = [p for p in folder.glob("????-??-??.json") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.stem)]
+    if not files:
+        raise FileNotFoundError
+    data = read(max(files))["brief"]
+    seen = datetime.fromisoformat(data["as_of"])
+    if seen > now or type(data["halted"]) is not bool:
+        raise ValueError("invalid daily metadata")
+    if not data.get("expires_at"):
+        return dict(status="unverified", at=seen.isoformat())
+    expiry = datetime.fromisoformat(data["expires_at"])
+    if expiry > seen + TTL:
+        raise ValueError("invalid expiry")
+    out = dict(at=seen.isoformat(), expires_at=expiry.isoformat(), halted=data["halted"])
+    if expiry <= now:
+        return dict(out, status="expired")
+    markets = {}
+    for market, group in data["markets"].items():
+        if market not in ("US", "HK"):
+            raise ValueError("market")
+        if group["status"] != "ok" or not group["rows"]:
+            markets[market] = dict(status="paused", rows=[])
+            continue
+        session = date.fromisoformat(group["session"])
+        if not 0 <= (now.astimezone(mobile.BJ).date() - session).days <= 4:
+            markets[market] = dict(status="expired", rows=[])
+            continue
+        rows = []
+        for row in group["rows"]:
+            sym = row["symbol"]
+            if not re.fullmatch(r"[A-Z0-9.-]{1,22}\." + market, sym):
+                raise ValueError("symbol")
+            score = mobile.number(row["score"])
+            mom = mobile.number(row["factors"]["momentum_20"])
+            rank = row["rank"]
+            if (score is None or not 0 <= score <= 100 or mom is None
+                    or type(rank) is not int or not 1 <= rank <= 3):
+                raise ValueError("rank")
+            rows.append(dict(symbol=sym, rank=rank, score=score, change_20_pct=round(mom*100, 2),
+                             candidate=not out["halted"] and row["candidate"] is True,
+                             strengths=[mobile.text(v, 40) for v in row["strengths"][:3]],
+                             risks=[mobile.text(v, 50) for v in row["risks"][:4]],
+                             event=mobile.text(row["event"], 100)))
+        markets[market] = dict(status="ok", session=session.isoformat(), rows=rows)
+    ok = markets and all(g["status"] == "ok" for g in markets.values())
+    return dict(out, status="ok" if ok else "partial", markets=markets)
+
+
+def watch(path, now):
+    data = mobile.brief(read(path), now)
+    if datetime.fromisoformat(data["expires_at"]) <= now:
+        return dict(status="expired", at=data["scan_at"], expires_at=data["expires_at"])
+    status = "ok" if all("price" in s for s in data["stocks"]) else "partial"
+    return dict(status=status, at=data["scan_at"], expires_at=data["expires_at"],
+                stocks=data["stocks"], news=data["news"], news_truncated=data["news_truncated"])
+
+
+def coverage(root):
+    """只返回归档计数，文件数量不能代表合格样本数。"""
+    counts = {}
+    try:
+        days = {p.name[:8] for p in (root / "results/screens").glob("*.json")
+                if re.fullmatch(r"[0-9]{8}T[0-9]{12}Z\.json", p.name) and p.is_file()}
+        counts["screen_file_days_utc"] = len(days)
+    except OSError:
+        counts["screen_file_days_utc"] = None
+    for name, key, query in (
+        ("observations", "events", "SELECT COUNT(*) FROM observations"),
+        ("forward", "signals", "SELECT COUNT(*) FROM signals"),
+        ("forward", "settled_20d", "SELECT COUNT(*) FROM outcomes WHERE horizon=20"),
+    ):
+        path = root / "data" / (name + ".sqlite")
+        try:
+            if not path.is_file():
+                counts[key] = None
+                continue
+            with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=.3)) as db:
+                counts[key] = db.execute(query).fetchone()[0]
+        except (sqlite3.Error, OSError):
+            counts[key] = "unavailable"
+    return counts
+
+
+def summary(root, now):
+    result = dict(schema=SCHEMA, generated=now.isoformat(), coverage=coverage(root))
+    for key, load, path in (("watch", watch, root / "data/watch_state.json"),
+                            ("daily", daily, root / "results/daily")):
+        try:
+            result[key] = load(path, now)
+        except FileNotFoundError:
+            result[key] = dict(status="missing")
+        except (OSError, ValueError, TypeError, OverflowError, KeyError, AttributeError, RecursionError):
+            result[key] = dict(status="invalid")
+    return result
+
+
+def health(data):
+    states = {name: {k: v for k, v in data[name].items() if k in ("status", "at", "expires_at")}
+              for name in ("watch", "daily")}
+    ready = all(s["status"] == "ok" for s in states.values())
+    return dict(schema="prism.health.v1", generated=data["generated"], ready=ready, coverage=data["coverage"], **states)
+
+
+def encode(data):
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def render(snapshot=None):
+    page = TEMPLATE.read_text(encoding="utf8")
+    script = page.split("<script>", 1)[1].split("</script>", 1)[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    page = page.replace("SCRIPT_HASH", digest).replace("CONNECT_POLICY", "'none'" if snapshot else "'self'")
+    return page.replace("SNAPSHOT_JSON", encode(snapshot).replace("<", "\\u003c"))
+
+
+def handler(root, token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+        raise ValueError("PRISM_MOBILE_TOKEN must be 32-128 URL-safe characters")
+    home = render().encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, code, obj=None):
+            body = home if obj is None else encode(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ("text/html" if obj is None else "application/json") + "; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/":
+                return self.reply(200)
+            if self.path not in ("/v1/summary", "/v1/health"):
+                return self.reply(404, {"error": "not_found"})
+            auth = self.headers.get_all("Authorization", [])
+            if len(auth) != 1 or not secrets.compare_digest(auth[0].encode(), ("Bearer " + token).encode()):
+                return self.reply(401, {"error": "unauthorized"})
+            data = summary(root, datetime.now(mobile.BJ))
+            if self.path == "/v1/health":
+                state = health(data)
+                return self.reply(200 if state["ready"] else 503, state)
+            return self.reply(200, data)
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    actions = parser.add_mutually_exclusive_group(required=True)
+    actions.add_argument("--check", action="store_true")
+    actions.add_argument("--export", type=Path)
+    actions.add_argument("--serve", action="store_true")
+    parser.add_argument("--port", type=int, default=8877)
+    args = parser.parse_args()
+    if args.serve:
+        try:
+            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""))
+        except ValueError as exc:
+            parser.error(str(exc))
+        with ThreadingHTTPServer(("127.0.0.1", args.port), service) as http:
+            print(f"http://127.0.0.1:{http.server_port}/", flush=True)
+            http.serve_forever()
+    else:
+        data = summary(args.root, datetime.now(mobile.BJ))
+        if args.check:
+            state = health(data)
+            print(encode(state))
+            return int(not state["ready"])
+        with args.export.open("x", encoding="utf8", newline="\n") as f:
+            f.write(render(data))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

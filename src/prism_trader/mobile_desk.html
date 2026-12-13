@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';connect-src CONNECT_POLICY;script-src 'sha256-SCRIPT_HASH';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>Prism · 市场手记</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:24px 16px 60px;max-width:690px;background:#0b171f;color:#f1f6f7;font:15px/1.58 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header b{letter-spacing:3px}header b:before{content:"◭";color:#68dfc4;font-size:25px;margin-right:9px}
+h1{font-size:25px;margin:20px 0 4px}h2{font-size:17px;margin:20px 0 8px}p{margin:5px 0;overflow-wrap:anywhere}
+small,footer,.muted{color:#a6bbc7;font-size:13px}button,input{font:inherit;border:0;border-radius:10px;padding:10px}
+input{width:100%;margin:8px 0}button{color:#09271e;background:#78e3c8;font-weight:650;cursor:pointer}button:disabled{opacity:.65}
+[hidden]{display:none!important}nav{background:#152832;padding:4px;border-radius:14px;margin:18px 0}nav button{flex:1;background:transparent;color:#bdccd3}
+nav button[aria-pressed=true]{background:#27444c;color:#9dffdf}article{border:1px solid #25404c;padding:16px;border-radius:16px;background:#132732;margin:10px 0}
+.line{font-size:18px;margin-bottom:6px}strong,.ok{color:#78e3c8}.warn{color:#ffcb8b}.badge{padding:3px 9px;color:#91e1d0;background:#193c3f;border-radius:8px;font-size:12px}
+footer{margin-top:24px;border-top:1px solid #27404b;padding-top:14px}#notice{font-size:13px}#login{margin-top:24px}
+</style></head><body>
+<header><b>PRISM</b><span class="badge" id="mode"></span></header>
+<div id="login" hidden><label for="key">私有访问令牌</label><input type="password" id="key" autocomplete="off" autocapitalize="none" spellcheck="false">
+<button id="enter">连接</button></div>
+<h1>市场手记</h1><p id="notice" role="status" class="muted"></p>
+<nav hidden id="tabs"><button>研究</button><button>盯盘</button><button>状态</button></nav>
+<main id="panel"></main>
+<footer>研究排名未经完整前瞻验证。新闻标题为外部数据。所有时间均为北京时间。
+<p><button hidden id="exit">断开连接</button></p></footer>
+<script type="application/json" id="snapshot">SNAPSHOT_JSON</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id), panel=el("panel"), tabs=[...document.querySelectorAll("nav button")];
+let data=JSON.parse(el("snapshot").textContent), token="", view=0, epoch=0, busy=false;
+const offline=!!data, names={missing:"未采集",invalid:"文件异常",expired:"已过期",partial:"部分不可用",ok:"正常",unverified:"缺少有效期"};
+const fmt=s=>new Date(s).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
+const status=s=>Date.parse(s.expires_at)<=Date.now()?"expired":s.status;
+function add(parent,tag,text,cls=""){const node=document.createElement(tag);node.textContent=text;node.className=cls;parent.append(node);return node}
+function card(name,value){const a=add(panel,"article",""),line=add(a,"div","","line");add(line,"b",name);add(line,"strong",value);return a}
+function draw(){
+ panel.replaceChildren();el("tabs").hidden=!data;el("login").hidden=offline||!!token;el("exit").hidden=!token;
+ tabs.forEach((b,i)=>b.setAttribute("aria-pressed",i===view));
+ if(!data)return;
+ el("notice").textContent="快照生成于 "+fmt(data.generated);
+ let d=data.daily,w=data.watch;
+ if(view===2){
+  for(const [label,s] of [["盯盘扫描",w],["每日研究",d]]){
+   const state=status(s),a=card(label,names[state]);if(state!=="ok")a.querySelector("strong").className="warn";
+   if(s.at)add(a,"p","最近记录　"+fmt(s.at));if(s.expires_at)add(a,"small","有效期至　"+fmt(s.expires_at))
+  }
+  const totals=data.coverage,a=add(panel,"article","");
+  add(a,"b","样本积累");
+  for(const [key,label] of Object.entries({screen_file_days_utc:"筛选文件覆盖天数（UTC）",events:"事件归档记录",signals:"盯盘前瞻信号",settled_20d:"已结算 20 日信号"})){
+   let v=totals[key];add(a,"p",label+"　"+(v==null?"未发现":v==="unavailable"?"暂时不可读":v))
+  }
+  add(a,"small","文件天数不代表有效样本数。盯盘信号不验证排名。");
+  add(panel,"p","状态取决于快照时效和完整性。休市时也可能过期。","muted");return
+ }
+ const source=view===0?d:w;
+ if(!["ok","partial"].includes(status(source))){add(panel,"h2",names[status(source)],"warn");add(panel,"p","暂停显示该来源的数据，请检查采集与日报。","muted");return}
+ if(view===0){
+  const groups=Object.entries(d.markets),n=groups.flatMap(([,g])=>g.rows).filter(r=>r.candidate).length;
+  add(panel,"p",d.halted?"模拟盘熔断 · 暂停候选":n?"研究候选 "+n+" 只":d.status==="ok"?"本期没有符合条件的研究候选":"部分市场暂停，请核对数据","warn");
+  for(const [m,g] of groups){
+   add(panel,"h2",(m==="HK"?"港股":"美股")+"　"+(g.session||"暂停排名"));
+   for(const r of g.rows){
+    const a=card("#"+r.rank+"　"+r.symbol,r.score.toFixed(2)+" 分");
+    add(a,"p",(r.candidate?"研究候选":"观察")+"　20 日涨跌 "+r.change_20_pct.toFixed(2)+"%","muted");
+    if(r.strengths.length)add(a,"p","相对优势　"+r.strengths.join("、"));
+    if(r.risks.length)add(a,"p","需留意　"+r.risks.join("、"),"warn");
+    add(a,"small",r.event)
+   }
+  }
+ }else{
+  for(const r of w.stocks){
+   const valid=r.price!=null&&Date.parse(r.expires_at)>Date.now(),a=card(r.symbol,valid?String(r.price):"—");
+   add(a,"p",valid?fmt(r.quote_at)+(r.change_pct==null?"":" · "+r.change_pct+"%"):r.price?"已过期":r.status,"muted")
+  }
+  add(panel,"h2","关联资讯");for(const e of w.news){const a=add(panel,"article","");add(a,"small",[e.symbol,e.source,e.published_at].join(" · "));add(a,"p",e.title)}
+ }
+}
+async function refresh(){
+ if(!token||busy)return;
+ const id=epoch;busy=true;
+ try{
+  const response=await fetch("/v1/summary",{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",redirect:"error",signal:AbortSignal.timeout(10000)});
+  if(!response.ok)throw Error();
+  const result=await response.json();
+  if(id===epoch){data=result;draw()}
+ }catch{
+  if(id===epoch){data=null;token="";draw();el("notice").textContent="连接失败，请检查服务与令牌。"}
+ }finally{if(id===epoch)busy=false}
+}
+el("mode").textContent=offline?"离线快照":"只读 · 每分钟刷新";
+el("enter").onclick=()=>{token=el("key").value.trim();el("key").value="";draw();refresh()};
+el("exit").onclick=()=>{epoch++;busy=false;token="";data=null;el("notice").textContent="已断开";draw()};
+tabs.forEach((b,i)=>b.onclick=()=>{view=i;draw()});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){draw();refresh()}});
+draw();setInterval(draw,10000);if(!offline)setInterval(refresh,60000);
+</script></body></html>

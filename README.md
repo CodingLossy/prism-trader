@@ -7,6 +7,10 @@
 
 > 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（14 个工具）、个股短线盯盘与真实持仓/事件复盘，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
 
+## 手机研究页与运行状态
+
+`uv run python -m prism_trader.mobile_api --check` 查看盯盘及日报时效、筛选快照覆盖天数、事件和前瞻样本计数。用 `--export results/phone.html` 导出可离线打开的研究、盯盘和状态页。用 `--serve` 启动需令牌的只读 API。服务仅监听本机，手机跨设备访问需要另行配置私有连接。详见[手机端运行说明](mobile/README.md)。
+
 ## 长桥分钟线样本与公告验证
 
 从项目根目录运行。先用长桥行情凭据配置 .env，Windows 需要 tzdata。使用 HTTP 传输可设置 LONGBRIDGE_QUOTE_TRANSPORT=http。
