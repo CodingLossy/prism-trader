@@ -59,7 +59,7 @@ def assess(days, rows, benchmark):
     return dict(item, status="calendar_gap" if missing else "ok" if len(expected) >= 61 else "short")
 
 
-def collect(source, dates, symbols, watch, db_path, verify=False):
+def collect(source, dates, symbols, watch, db_path, verify=False, *, validated=None):
     report = {}
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with BarStore(db_path) as store:
@@ -106,6 +106,8 @@ def collect(source, dates, symbols, watch, db_path, verify=False):
                             item.update(status="rejected", returns={})
                             if sym == bench:
                                 reference = {}
+                        elif validated is not None:
+                            validated[sym] = rows
                     item["verified_moves"] = audit
                 except Exception as exc:
                     item = dict(status="unavailable", error=type(exc).__name__)
