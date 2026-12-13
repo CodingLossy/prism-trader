@@ -46,8 +46,12 @@ if (-not (Test-Path $uv)) {
     exit 2
 }
 
-$output = & $uv run prism-trader daily 2>&1 | Out-String
+$output = & $uv run prism-trader daily --screen-pool config/screen.json --verify-screen-moves 2>&1 | Out-String
 $code = $LASTEXITCODE
+# 保留原任务的失败状态。研究依赖或行情失败时仍保留日报。
+$research = & $uv run --with exchange-calendars==4.13.4 python -m prism_trader.research_sync --verify-moves 2>&1 | Out-String
+if ($code -eq 0 -and $LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
+$output += [Environment]::NewLine + $research
 $output | Out-File -FilePath $logFile -Encoding utf8
 Write-Output $output
 

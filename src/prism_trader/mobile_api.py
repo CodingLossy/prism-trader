@@ -110,9 +110,51 @@ def coverage(root):
     return counts
 
 
+def research(path, now):
+    """只允许汇总计数和收益差进入移动端，原始路径和自选名单留在本地。"""
+    import math
+
+    data = read(path)
+    at = datetime.fromisoformat(data["at"])
+    if at > now:
+        raise ValueError("future report")
+    out = dict(at=at.isoformat(), expires_at=(at+TTL).isoformat())
+    if at+TTL <= now:
+        return dict(out, status="expired")
+    if data["status"] == "failed":
+        return dict(out, status="invalid")
+    if data["status"] not in ("ok", "partial") or type(data["screened"]) is not bool:
+        raise ValueError("invalid status")
+
+    def counts(row, keys):
+        if not all(type(row[k]) is int and row[k] >= 0 for k in keys):
+            raise ValueError("invalid count")
+        return {k: row[k] for k in keys}
+
+    out.update(counts(data, ("total", "watch", "usable", "blocked", "gaps")))
+    if max(out["watch"], out["usable"], out["gaps"]) > out["total"]:
+        raise ValueError("invalid coverage")
+    out.update(status=data["status"], screened=data["screened"], markets={})
+    for m, row in data["markets"].items():
+        if m not in ("US", "HK"):
+            raise ValueError("market")
+        group = counts(row, ("total", "settled", "paired"))
+        if not group["paired"] <= group["settled"] <= group["total"]:
+            raise ValueError("invalid progress")
+        if group["paired"]:
+            for k in ("spread", "excess"):
+                v = row[k]
+                if type(v) not in (float, int) or not math.isfinite(v):
+                    raise ValueError("invalid return")
+                group[k] = v
+        out["markets"][m] = group
+    return out
+
+
 def summary(root, now):
     result = dict(schema=SCHEMA, generated=now.isoformat(), coverage=coverage(root))
     for key, load, path in (("watch", watch, root / "data/watch_state.json"),
+                            ("research", research, root / "results/research_sync.json"),
                             ("daily", daily, root / "results/daily")):
         try:
             result[key] = load(path, now)
@@ -127,6 +169,10 @@ def health(data):
     states = {name: {k: v for k, v in data[name].items() if k in ("status", "at", "expires_at")}
               for name in ("watch", "daily")}
     ready = all(s["status"] == "ok" for s in states.values())
+    sync = data["research"]
+    states["research"] = {k: sync[k] for k in ("status", "at", "expires_at", "total", "usable", "blocked")
+                          if k in sync}
+    ready = ready and sync["status"] in ("missing", "ok")
     return dict(schema="prism.health.v1", generated=data["generated"], ready=ready, coverage=data["coverage"], **states)
 
 

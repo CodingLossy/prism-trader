@@ -44,6 +44,27 @@ function draw(){
    const state=status(s),a=card(label,names[state]);if(state!=="ok")a.querySelector("strong").className="warn";
    if(s.at)add(a,"p","最近记录　"+fmt(s.at));if(s.expires_at)add(a,"small","有效期至　"+fmt(s.expires_at))
   }
+  const r=data.research;
+  if(r){
+   const state=status(r), box=card("研究同步",names[state]);
+   if(state!=="ok")box.querySelector("strong").className="warn";
+   if(r.at)add(box,"p","最近同步　"+fmt(r.at));
+   if(["ok","partial"].includes(state)){
+    add(box,"p","20 日行情可用　"+r.usable+" / "+r.total+"　含自选 "+r.watch+" 只");
+    add(box,"p","窗口内有缺口 "+r.gaps+" 只 · 结算受阻 "+r.blocked+" 期");
+    if(!r.screened)add(box,"p","当日筛选归档不完整，请检查财报和行情。","warn");
+    const pct=v=>(100*v).toFixed(2)+" 个百分点";
+    for(const [m,g] of Object.entries(r.markets)){
+     const b=card((m==="HK"?"港股":"美股")+" · 20 日结算",g.settled+" / "+g.total+" 期");
+     add(b,"p","候选与对照可配对 "+g.paired+" 期");
+     if(g.paired){
+      add(b,"p","候选减对照均值　"+pct(g.spread));
+      add(b,"p","候选减基准均值　"+pct(g.excess));
+     }
+    }
+    add(panel,"small","按可配对期等权计算，未扣交易成本。持有期可能重叠，期数不代表独立样本数。");
+   }
+  }
   const totals=data.coverage,a=add(panel,"article","");
   add(a,"b","样本积累");
   for(const [key,label] of Object.entries({screen_file_days_utc:"筛选文件覆盖天数（UTC）",events:"事件归档记录",signals:"盯盘前瞻信号",settled_20d:"已结算 20 日信号"})){
