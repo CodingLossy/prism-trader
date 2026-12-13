@@ -544,6 +544,10 @@ def cmd_paper_check_longbridge(args: argparse.Namespace) -> int:
 def cmd_daily(args: argparse.Namespace) -> int:
     from prism_trader.ops.daily import longbridge_fetcher, run_daily, tencent_fetcher, tencent_reference, yahoo_reference
 
+    if args.verify_screen_moves and not args.screen_pool:
+        raise ValueError("--verify-screen-moves 需要 --screen-pool")
+    if args.skip_fetch and args.screen_pool:
+        raise ValueError("--skip-fetch 不能与 --screen-pool 同时使用")
     report = run_daily(
         db_path=args.db,
         ledger_path=args.ledger,
@@ -558,6 +562,8 @@ def cmd_daily(args: argparse.Namespace) -> int:
         reference_factory=yahoo_reference if args.xcheck_source == "yahoo" else tencent_reference,
         watch_config=args.watch_config,
         watch_journal=args.watch_journal,
+        screen_pool=args.screen_pool,
+        verify_screen_moves=args.verify_screen_moves,
     )
     print(report.text())
     print("\n日报已保存到 results/daily/")
@@ -1047,6 +1053,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--risk-file", type=Path, default=Path("config/risk.toml"))
     p.add_argument("--watch-config", type=Path, default=Path("config/watch.toml"))
     p.add_argument("--watch-journal", type=Path, default=Path("data/watch_events.jsonl"))
+    p.add_argument("--screen-pool", type=Path, help="按指定股票池刷新盘后简报")
+    p.add_argument("--verify-screen-moves", action="store_true", help="仅为异常波动的简报标的查询 Yahoo 复权收益")
     p.set_defaults(func=cmd_daily)
     return parser
 

@@ -61,6 +61,7 @@ class DailyReport:
     forward: dict[str, Any] = field(default_factory=dict)
     watch_review: dict[str, Any] = field(default_factory=dict)
     alerts: list[Alert] = field(default_factory=list)
+    brief: dict[str, Any] = field(default_factory=dict)
 
     @property
     def has_errors(self) -> bool:
@@ -74,6 +75,10 @@ class DailyReport:
 
     def text(self) -> str:
         lines = [f"prism-trader 日报 {self.run_at}", ""]
+        if self.brief:
+            from prism_trader.brief import lines as brief_lines
+            lines.extend(brief_lines(self.brief))
+            lines.append("")
         if self.fetched:
             f = self.fetched
             lines.append(f"数据：拉取 {f.get('symbols', 0)} 只，新写入 {f.get('rows_written', 0)} 行，"
@@ -340,6 +345,8 @@ def run_daily(
     today: date | None = None,
     now_utc: pd.Timestamp | None = None,
     report_dir: Path = Path("results/daily"),
+    screen_pool: Path | None = None,
+    verify_screen_moves: bool = False,
 ) -> DailyReport:
     now = now_utc or pd.Timestamp.now(tz="UTC")
     today = today or now.tz_convert("Asia/Shanghai").date()
@@ -476,6 +483,27 @@ def run_daily(
     # 6. 写日报
     report_dir.mkdir(parents=True, exist_ok=True)
     stem = report_dir / today.isoformat()
+    from prism_trader import brief, screen
+
+    try:
+        folder = report_dir.parent / "screens"
+        if screen_pool is not None:
+            if fetcher is None:
+                raise ValueError("offline")
+            snapshot, _ = screen.refresh(screen_pool, {"HK": db_path.with_name("hk.sqlite"),
+                                                      "US": db_path.with_name("sec.sqlite")}, folder,
+                                         verify_moves=verify_screen_moves)
+        else:
+            snapshot = brief.latest(folder)
+        as_of = now.to_pydatetime() if now_utc is not None else pd.Timestamp.now(tz="UTC").to_pydatetime()
+        report.brief = brief.build(snapshot, as_of, report.forward, ks.status()["active"], db_path.parent)
+    except Exception as exc:
+        report.add("警告", "研究简报", f"无法生成排名（{type(exc).__name__}）")
+        report.brief = brief.build(None, now.to_pydatetime(), report.forward)
+    try:
+        stem.with_suffix(".html").write_text(brief.page(report.brief), encoding="utf-8")
+    except OSError as exc:
+        report.add("警告", "研究简报", f"网页写入失败（{type(exc).__name__}）")
     stem.with_suffix(".json").write_text(
         json.dumps(report.to_dict(), ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     stem.with_suffix(".txt").write_text(report.text(), encoding="utf-8")
