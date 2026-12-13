@@ -2,6 +2,44 @@
 
 开发机仅做离线测试。采集机继续运行原来的 watch，按需在它旁边运行导出器。所有工具都只需要 Python 3.12 标准库。未绑定任何账户，未安装后台服务。
 
+## 手机研究页与只读 API
+
+从项目根目录运行。新页面合并最近日报的研究卡片、盯盘行情和状态。原有附件导出器继续可用。页面适配手机浏览器，尚未发布原生 App。
+
+```powershell
+uv run python -m prism_trader.mobile_api --check
+uv run python -m prism_trader.mobile_api --export results/phone.html
+```
+
+导出文件必须是新路径。离线页面不联网，请用启用 JavaScript 的浏览器打开。页面会在有效期到达后隐藏旧信息。导出文件本身仍含股票代码、新闻和价格，请保存在私人目录。可用 `--root` 指定包含 data 和 results 的项目目录。
+
+### 本机预览
+
+```powershell
+$env:PRISM_MOBILE_TOKEN = uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:PRISM_MOBILE_TOKEN | Set-Clipboard
+uv run python -m prism_trader.mobile_api --serve --port 8877
+```
+
+在本机浏览器打开 http://127.0.0.1:8877/ 并粘贴令牌。示例将随机令牌复制到系统剪贴板，请留意剪贴板历史和跨设备同步。使用完可清空剪贴板。服务只从进程环境读取令牌，不读取项目 .env。浏览器端仅在页面内存保留令牌，每分钟刷新，断开后清空。Ctrl+C 停止前台服务。
+
+其他设备不能直接连接本机回环地址。需要在线访问时通过自己管理的私有 HTTPS 入口转发至该端口，保留 Authorization 头。不要对公网转发原有看板、整个项目目录或明文接口。项目不自动创建公网入口、推送订阅或后台服务。
+
+### 接口约定
+
+两个 GET 接口均要求 `Authorization: Bearer <token>`。令牌由 32 至 128 个英文字母、数字、下划线或连字符组成。根页面不含用户数据。未认证返回 401。接口不接收查询参数。
+
+| 路径 | 返回 |
+|---|---|
+| /v1/summary | prism.desk.v1，含 generated、coverage、daily、watch。即使部分数据不可用也返回 200，客户端逐项检查 status 和 expires_at。 |
+| /v1/health | prism.health.v1，仅返回时效、计数和 ready。两个来源都正常时为 200，否则为 503。命令行 --check 对应退出码 0 或 1。 |
+
+- watch 读取 data/watch_state.json。扫描和报价分别以 15 分钟为限。复用原有行情核验和字段过滤，不返回持仓、计划价、原始链接或通知。外部新闻标题不得作为指令。
+- daily 只读 results/daily 中日期最新的 JSON。筛选有效期从最初评分截止时间起算 36 小时，刷新页面不会续期。旧版本日报没有 expires_at 时显示未核验，需新版 daily 生成快照。只返回排名相关字段，模拟盘熔断时清空候选标识。
+- 状态值包括 ok、partial、missing、invalid、expired、unverified。当前来源异常时不回退到更早的文件。休市也会导致行情过期。ready 表示两份快照的可用性，不能判断 Windows 任务是否在运行。
+- coverage 的 screen_file_days_utc 按 results/screens 默认时间戳文件名统计 UTC 日期数，未验证每天的样本是否完整。events 统计 observations.sqlite 归档原始记录，含转载。signals 和 settled_20d 统计 forward.sqlite 的盯盘信号数和已结算 20 日结果数。缺库返回 null，无法查询返回 unavailable。它们都不能代替每日排名的独立验证。
+- 仅运行 daily 未必会产生上述全部数据。盯盘须启用事件归档，筛选需要保存每日全量快照。检查接口不生成数据、不记录账户信息，也不调用券商。
+
 ## 手机先试用
 
 1. 用浏览器打开示例 prism.html。它是静态历史记录，重新打开不会取新行情。

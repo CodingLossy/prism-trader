@@ -120,6 +120,7 @@ def build(path, now, forward=None, halted=False, data_dir=None):
         if not cutoff <= generated <= now or now-cutoff > timedelta(hours=36):
             result["state"] = "快照超过 36 小时或时间异常"
             return result
+        result["expires_at"] = (cutoff + timedelta(hours=36)).isoformat()
         groups = data["markets"]
         if not groups or not set(groups) <= NAMES.keys():
             raise ValueError("markets")
