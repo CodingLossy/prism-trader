@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Platform, Share, Text, TextInput, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createEntry, journalStore, limit, outcomes, report, reviewEntry } from './journal';
+import { createEntry, exportBackup, journalStore, limit, mergeBackup, outcomes, report, reviewEntry } from './journal';
 
 const labels = ['待复盘', ...outcomes];
 const palette = ['#c5d4d1', '#73e5b1', '#f5ba67', '#b4cff9'];
@@ -24,6 +24,8 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
   const [outcome, setOutcome] = useState('');
   const [evidence, setEvidence] = useState('');
   const [pendingOnly, setPendingOnly] = useState(false);
+  const [backupInput, setBackupInput] = useState('');
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -41,7 +43,60 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
     setCounter('');
     setOutcome('');
     setEvidence('');
+    setBackupInput('');
+    setNotice('');
     setError('');
+  }
+
+  async function shareBackup() {
+    const text = exportBackup(entries);
+    setError('');
+    setNotice('');
+    try {
+      if (Platform.OS === 'web' && typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+        const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'prism-journal-backup.json';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        setNotice('已下载 prism-journal-backup.json，请妥善保存在私人目录。');
+      } else {
+        await Share.share({ message: text, title: 'Prism 决策日记备份' });
+        setNotice('已唤起系统分享，可保存到备忘录或本地文件。');
+      }
+    } catch {
+      setError('导出未完成，可直接复制下方 JSON 文本手动保存。');
+    }
+  }
+
+  async function importBackup() {
+    if (lock.current) return;
+    let merged;
+    try {
+      merged = mergeBackup(entries, backupInput);
+    } catch (err) {
+      setError(err.message);
+      setNotice('');
+      return;
+    }
+    lock.current = true;
+    setSaving(true);
+    try {
+      await store.save(merged.entries);
+      setEntries(merged.entries);
+      setBackupInput('');
+      setError('');
+      setNotice(`已导入 ${merged.added} 条，更新复盘 ${merged.upgraded} 条，跳过重复 ${merged.skipped} 条。`);
+    } catch {
+      setError('导入保存失败，请检查设备存储空间并重试。');
+    } finally {
+      lock.current = false;
+      setSaving(false);
+    }
   }
 
   async function save() {
@@ -107,6 +162,7 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
       <View style={s.row}>
         <Action title="新增判断" selected onPress={() => edit('create')}/>
         <Action title={pendingOnly ? '显示全部' : '只看待复盘'} onPress={() => setPendingOnly(!pendingOnly)}/>
+        <Action title="备份" onPress={() => edit('backup')}/>
       </View>
       {!visible.length && <Text style={s.body}>{pendingOnly ? '没有待复盘记录。' : '从一条可以被证伪的判断开始。'}</Text>}
     </>}
@@ -138,7 +194,29 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
         selected={outcome === label} disabled={saving} onPress={() => setOutcome(label)}/>)}</View>
       {field('实际发生了什么？请写下可核对的证据。', evidence, setEvidence)}
     </>}
-    {!!mode && <>
+    {mode === 'backup' && <>
+      <Text style={s.label}>导出备份（卸载或换装新版 APK 前请先备份）</Text>
+      {entries.length > 0 ? <>
+        <View style={s.row}>
+          <Action title={Platform.OS === 'web' ? '下载备份 JSON' : '分享 / 保存备份'} selected disabled={saving} onPress={shareBackup}/>
+        </View>
+        <TextInput style={[s.input, {minHeight: 96, textAlignVertical: 'top'}]}
+          value={exportBackup(entries)} editable={false} selectTextOnFocus multiline
+          accessibilityLabel="当前日记备份 JSON"/>
+      </> : <Text style={s.note}>当前还没有日记记录可导出。</Text>}
+      <Text style={s.label}>导入备份（按股票代码与时间戳去重合并，不覆盖已有记录）</Text>
+      <TextInput style={[s.input, {minHeight: 112, textAlignVertical: 'top'}]}
+        value={backupInput} editable={!saving} onChangeText={setBackupInput}
+        placeholder="粘贴 prism.journal.backup.v1 格式的 JSON" placeholderTextColor="#7a9392"
+        multiline autoCorrect={false} autoCapitalize="none" accessibilityLabel="导入日记备份 JSON"/>
+      {!!notice && <Text style={s.body}>{notice}</Text>}
+      {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+      <View style={s.row}>
+        <Action title="返回" disabled={saving} onPress={() => edit('')}/>
+        <Action title={saving ? '导入中' : '合并导入'} disabled={saving} selected onPress={importBackup}/>
+      </View>
+    </>}
+    {!!mode && mode !== 'backup' && <>
       <Text style={s.note}>{mode === 'delete' ? '删除后无法恢复这条日记及其复盘。' :
         '保存后不能修改。离开本页会丢弃未保存的内容。'}</Text>
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
