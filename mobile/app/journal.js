@@ -1,5 +1,6 @@
 const outcomes = ['支持', '反驳', '证据不足'];
 const limit = 200;
+const backupSchema = 'prism.journal.backup.v1';
 
 function validText(value, max = 500) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max;
@@ -62,4 +63,43 @@ function journalStore(storage, endpoint) {
   };
 }
 
-module.exports = { createEntry, reviewEntry, outcomes, report, journalStore, limit };
+function exportBackup(entries) {
+  return JSON.stringify({ schema: backupSchema, entries }, null, 2);
+}
+
+function mergeBackup(existing, raw) {
+  if (typeof raw !== 'string' || !raw.trim()) throw Error('请先粘贴日记备份 JSON。');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw Error('备份 JSON 格式无效，请检查是否完整复制。');
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.schema !== backupSchema || !Array.isArray(parsed.entries)) {
+    throw Error('备份格式不匹配，需要 prism.journal.backup.v1 格式。');
+  }
+  const incoming = readEntries(JSON.stringify(parsed.entries));
+  const byKey = new Map();
+  for (const row of existing) byKey.set(`${row.symbol}@${row.at}`, row);
+  let added = 0;
+  let upgraded = 0;
+  let skipped = 0;
+  for (const row of incoming) {
+    const key = `${row.symbol}@${row.at}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, row);
+      added++;
+    } else if (!prev.review && row.review) {
+      byKey.set(key, row);
+      upgraded++;
+    } else {
+      skipped++;
+    }
+  }
+  const entries = Array.from(byKey.values()).sort((a, b) => b.at - a.at);
+  if (entries.length > limit) throw Error(`合并后共 ${entries.length} 条，超过 ${limit} 条上限，请先删除旧记录。`);
+  return { entries, added, upgraded, skipped };
+}
+
+module.exports = { createEntry, reviewEntry, outcomes, report, journalStore, limit, backupSchema, exportBackup, mergeBackup };

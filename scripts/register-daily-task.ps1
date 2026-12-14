@@ -18,7 +18,9 @@ param(
 $ErrorActionPreference = "Stop"
 $projectDir = Split-Path -Parent $PSScriptRoot
 $script = Join-Path $PSScriptRoot "daily.ps1"
+$vbs = Join-Path $PSScriptRoot "run-hidden.vbs"
 if (-not (Test-Path $script)) { throw "找不到 $script" }
+if (-not (Test-Path $vbs)) { throw "找不到 $vbs" }
 
 $parts = $BeijingTime.Split(":")
 $hour = [int]$parts[0]
@@ -39,8 +41,9 @@ foreach ($offset in 0..6) {
     }
 }
 
-$action = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`"" `
+# 通过 wscript.exe + run-hidden.vbs 彻底隐藏控制台窗口，不弹出 PowerShell 黑框
+$action = New-ScheduledTaskAction -Execute "wscript.exe" `
+    -Argument "//B //Nologo `"$vbs`" `"$script`"" `
     -WorkingDirectory $projectDir
 $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $localDays -At $localTime
 # 电脑当时关机或睡眠的话，开机后补跑；最长运行 1 小时

@@ -111,9 +111,29 @@ if ($report) {
     }
 }
 
+function Send-MobileAlert {
+    param([string]$Title, [string]$Body)
+    try {
+        $env:PRISM_ALERT_TITLE = $Title
+        $env:PRISM_ALERT_BODY = $Body
+        & $uv run python -c "import os; from prism_trader.watch.notify import send_wechat; send_wechat(os.environ['PRISM_ALERT_TITLE'], os.environ['PRISM_ALERT_BODY'])" 2>$null | Out-Null
+    } catch {
+        Write-Warning "手机告警推送失败（不影响任务本身）：$_"
+    } finally {
+        Remove-Item Env:PRISM_ALERT_TITLE -ErrorAction SilentlyContinue
+        Remove-Item Env:PRISM_ALERT_BODY -ErrorAction SilentlyContinue
+    }
+}
+
 if ($code -ne 0) {
+    $alertTitle = "prism-trader：每日任务需要处理"
+    $alertBody = "每日任务返回非零退出码 ($code)，可能是行情/财报缺失、网络异常或触发熔断。`n日志：$logFile"
     Show-Toast "prism-trader：需要处理" "每日任务有错误（可能是拉数据失败或触发了熔断）。日志：$logFile"
+    Send-MobileAlert $alertTitle $alertBody
 } elseif ($fills -gt 0 -or $orders -gt 0) {
+    $alertTitle = "prism-trader：模拟盘有动作"
+    $alertBody = "今日成交 $fills 笔，新订单 $orders 笔。详情见 results\daily\、看板或 Google Drive 中的 phone.html。"
     Show-Toast "prism-trader：模拟盘有动作" "今日成交 $fills 笔，新订单 $orders 笔。详情见 results\daily\ 或看板。"
+    Send-MobileAlert $alertTitle $alertBody
 }
 exit $code
