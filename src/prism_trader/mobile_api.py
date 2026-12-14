@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from prism_trader import mobile
 SCHEMA = "prism.desk.v1"
 TEMPLATE = Path(__file__).with_name("mobile_desk.html")
 TTL = timedelta(hours=36)
+MAX_TRANSFER = 2 * 1024 * 1024
 
 
 def read(path):
@@ -31,7 +33,10 @@ def daily(folder, now):
     files = [p for p in folder.glob("????-??-??.json") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.stem)]
     if not files:
         raise FileNotFoundError
-    data = read(max(files))["brief"]
+    report = read(max(files))
+    if isinstance(report, dict) and not report.get("brief"):
+        return dict(status="invalid", reason="brief_missing")
+    data = report["brief"]
     seen = datetime.fromisoformat(data["as_of"])
     if seen > now or type(data["halted"]) is not bool:
         raise ValueError("invalid daily metadata")
@@ -166,7 +171,7 @@ def summary(root, now):
 
 
 def health(data):
-    states = {name: {k: v for k, v in data[name].items() if k in ("status", "at", "expires_at")}
+    states = {name: {k: v for k, v in data[name].items() if k in ("status", "at", "expires_at", "reason")}
               for name in ("watch", "daily")}
     ready = all(s["status"] == "ok" for s in states.values())
     sync = data["research"]
@@ -178,6 +183,19 @@ def health(data):
 
 def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def export_json(root, target, now):
+    """Export only the filtered mobile summary, preserving source timestamps."""
+    if not target.name.endswith(".prism.json"):
+        raise ValueError("请使用 .prism.json 文件名")
+    data = summary(root, now)
+    payload = encode(data).encode("utf-8")
+    if len(payload) > MAX_TRANSFER:
+        raise ValueError("快照超过 2 MiB，请缩小自选范围")
+    with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+        file.write(payload)
+    return health(data)
 
 
 def render(snapshot=None):
@@ -232,10 +250,22 @@ def main():
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--export", type=Path)
+    actions.add_argument("--export-json", type=Path, metavar="FILE.prism.json",
+                         help="导出个人版离线快照，不覆盖已有文件")
     actions.add_argument("--serve", action="store_true")
     parser.add_argument("--port", type=int, default=8877)
     args = parser.parse_args()
-    if args.serve:
+    if args.export_json:
+        try:
+            state = export_json(args.root, args.export_json, datetime.now(mobile.BJ))
+        except FileExistsError:
+            parser.error("目标已存在，请更换文件名")
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(encode(state))
+        if not state["ready"]:
+            print("快照已导出，部分数据不可用，请在手机「状态」中检查。", file=sys.stderr)
+    elif args.serve:
         try:
             service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""))
         except ValueError as exc:

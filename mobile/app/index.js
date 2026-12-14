@@ -3,7 +3,8 @@ import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { breadth, connection, fresh, sample, validate } from './desk';
+import { breadth, connection, fresh, sample } from './desk';
+import { diagnosis, landingTab, requestSummary } from './bridge';
 import { answer, examples } from './assistant';
 import Journal from './JournalScreen';
 
@@ -103,6 +104,7 @@ function Health({ data, now }) {
       </View>
       {!!part.at && <Text style={s.note}>更新于 {stamp(part.at)}</Text>}
       {!!part.expires_at && <Text style={s.note}>有效至 {stamp(part.expires_at)}</Text>}
+      {(!ok || part.status === 'partial') && <Text style={s.warning}>{diagnosis(part, now)}</Text>}
       {ok && key === 'research' && <Text style={s.body}>20 日行情可用 {String(part.usable)} / {String(part.total)} · 结算受阻 {String(part.blocked)} 期</Text>}
     </View>;
   });
@@ -142,8 +144,10 @@ function Desk() {
   const [busy, setBusy] = useState(false);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
+  const fileJournal = useRef(null);
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
-  const live = !!session.current;
+  const offline = session.current?.offline === true;
+  const live = !!session.current && !offline;
 
   function open(i, symbol = '') {
     setSeed(symbol);
@@ -154,13 +158,40 @@ function Desk() {
   function reset(message = '') {
     pending.current?.abort();
     pending.current = session.current = null;
+    fileJournal.current = null;
     setBusy(false);
     setData(sample());
     setError(message);
     open(message ? connectionTab : 0);
   }
+  async function importFile() {
+    if (demoOnly || pending.current || session.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setError('');
+    setKey('');
+    setBusy(true);
+    try {
+      const result = await require('./pickSnapshot').pickSnapshot();
+      if (!result || pending.current !== controller) return;
+      session.current = {offline: true};
+      setNow(Date.now());
+      setData(result);
+      open(landingTab(result, Date.now()));
+    } catch (err) {
+      if (pending.current === controller) {
+        setError(err.message === 'clock' ? '文件来自未来，请核对两台设备的时间。' :
+          '无法读取快照。请选择采集机导出的 .prism.json 文件，最大 2 MiB。');
+      }
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
   async function refresh() {
-    if (demoOnly || pending.current) return;
+    if (demoOnly || offline || pending.current) return;
     let auth;
     try { auth = session.current || connection(address, key); }
     catch { setError('请填写 HTTPS 根地址和 32 至 128 位有效令牌。'); return; }
@@ -171,19 +202,16 @@ function Desk() {
     setKey('');
     setError('');
     try {
-      const response = await fetch(auth.endpoint, {
-        headers: { Authorization: 'Bearer ' + auth.key },
-        redirect: 'error', credentials: 'omit', cache: 'no-store', signal: controller.signal,
-      });
-      if (!response.ok) throw Error('http');
-      const result = validate(await response.json());
+      const result = await requestSummary(fetch, auth, controller.signal);
       if (pending.current !== controller) return;
-      if (!session.current) open(0);
+      if (!session.current) open(landingTab(result, Date.now()));
       session.current = auth;
       setNow(Date.now());
       setData(result);
-    } catch {
-      if (pending.current === controller) reset('连接失败，已回到演示。请检查服务、证书和令牌。');
+    } catch (err) {
+      const messages = {auth: '令牌无效或访问被拒绝。', http: '服务未返回快照，请检查代理路径。',
+        snapshot: '服务返回的快照格式异常。', clock: '请核对两台设备的时间。', size: '快照超过 2 MiB。'};
+      if (pending.current === controller) reset((messages[err.message] || '请检查网络、证书和服务地址。') + '已回到演示。');
     } finally {
       clearTimeout(timeout);
       if (pending.current === controller) {
@@ -210,23 +238,33 @@ function Desk() {
         </View>
         {demoOnly ? <Text style={s.label}>○ 虚构演示</Text> :
           <Pressable accessibilityRole="button" style={s.link} onPress={() => open(connectionTab)}>
-            <Text style={s.linkText}>{live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
+            <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
           </Pressable>}
       </View>
-      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '私人服务'][tab]}</Text>
+      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '数据来源'][tab]}</Text>
       {tab < 4 && <View style={s.meta}>
-        <Text style={s.note}>本机时间  {stamp(data.generated)}</Text>
+        <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
-        {!live && now >= Date.parse(data.daily.expires_at) &&
+        {!live && !offline && now >= Date.parse(data.daily.expires_at) &&
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
       {tab === 0 && <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
       {tab === 2 && <Health data={data} now={now}/>}
       {tab === 3 && <Assistant data={data} now={now}/>}
-      {tab === 4 && <Journal key={session.current?.endpoint || 'demo'} endpoint={session.current?.endpoint}
-        demo={demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
-      {!demoOnly && tab === connectionTab && <>
+      {tab === 4 && <Journal key={offline ? 'file' : session.current?.endpoint || 'demo'} endpoint={session.current?.endpoint}
+        offline={offline} demo={offline ? fileJournal : demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
+      {!demoOnly && offline && tab === connectionTab && <>
+        <Text style={s.note}>离线快照 · {stamp(data.generated)}。仅供本次查看，退出后清空离线日记。原文件仍由你保管。</Text>
+        <Action title="退出离线文件" selected onPress={() => reset()}/>
+      </>}
+      {!demoOnly && !offline && tab === connectionTab && <>
+        {!live && <>
+          <Text style={s.section}>离线文件</Text>
+          <Text style={s.note}>只导入自己采集机生成的 .prism.json。不会联网刷新，文件来源未经认证。</Text>
+          <Action title="选择快照文件" disabled={busy} onPress={importFile}/>
+          <Text style={s.section}>在线服务</Text>
+        </>}
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
         <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
@@ -241,7 +279,7 @@ function Desk() {
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
       </>}
-      {tab !== 4 && <Text style={s.footer}>{live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
+      {tab !== 4 && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
     <View style={s.nav}>{tabs.map((name,i) => <Action key={name} title={name}
       selected={tab === i} onPress={() => open(i)}/>)}</View>

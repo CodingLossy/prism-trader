@@ -15,6 +15,28 @@ uv run python -m prism_trader.mobile_api --export results/phone.html
 
 导出文件必须是新路径。离线页面不联网，请用启用 JavaScript 的浏览器打开。页面会在有效期到达后隐藏旧信息。导出文件本身仍含股票代码、新闻和价格，请保存在私人目录。可用 `--root` 指定包含 data 和 results 的项目目录。
 
+### 离线传到手机
+
+在**实际运行采集任务的电脑**上打开项目根目录，使用 PowerShell 执行以下命令。无需开放网络端口。
+
+```powershell
+uv run python -m prism_trader.mobile_api --check
+$file = "phone-$(Get-Date -Format yyyyMMdd-HHmmss).prism.json"
+uv run python -m prism_trader.mobile_api --export-json $file
+```
+
+1. 检查状态。若 `ready` 为 false，检查每一项。缺少或过期的栏目会被隐藏，仍可导出其余栏目和状态。导出不会自动运行采集或修改交易数据。
+2. 用可信 USB 文件传输将生成的文件复制到手机。文件名须以 `.prism.json` 结尾，大小上限 2 MiB，已有同名文件不会被覆盖。原始数据库、日报和网页 HTML 不能直接导入。
+3. 在新版 Prism Personal 右上角点「演示 · 连接」→「选择快照文件」。有有效日报时打开研究页，仅有盯盘时打开盯盘页，两者都失效时显示状态。右上角「离线文件」可以退出。
+4. 文件是未加密、未经签名的 JSON，仅导入自己生成的文件。字段与只读摘要接口一致，包含私人关注标的、价格及外部新闻，不包含账户凭证、仓位或交易计划字段。传输后妥善保管或删除两端的副本。离线模式下的临时日记在退出文件或重启后清空。
+
+| 检查结果 | 应检查的内容 |
+| --- | --- |
+| `daily.reason = brief_missing` | 最新日报缺少研究简报。检查采集机的日报版本和筛选日志，确认日报已生成 brief。 |
+| `watch.status = expired` | 核对盯盘进程、交易时段和最后采集时间。导出文件不会延长 15 分钟的时效。 |
+| `research.status = missing` | 核对研究同步是否生成 results/research_sync.json。该栏允许缺省。 |
+| 在线服务提示令牌无效 | 核对代理是否传递 Authorization，以及当前进程使用的移动令牌。 |
+
 ### 本机预览
 
 ```powershell
