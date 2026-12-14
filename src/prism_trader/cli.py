@@ -593,6 +593,14 @@ def cmd_paper_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_analog(args: argparse.Namespace) -> int:
+    from prism_trader.research.analog import run
+
+    result = run(args.db, args.symbol, args.end, args.take, args.stop)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "ok" else 1
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     from prism_trader.mcp_server import main as mcp_main
 
@@ -998,6 +1006,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     q = psub.add_parser("check-longbridge", help="只读检测长桥模拟盘凭证（强制 enable_papertrading=True）")
     q.set_defaults(func=cmd_paper_check_longbridge)
+    p = sub.add_parser("analog", help="只读历史分布、相似片段与滚动验证")
+    p.add_argument("symbol")
+    p.add_argument("--end", type=_date, help="行情截止日 YYYY-MM-DD，使用当前库的最新修订版")
+    p.add_argument("--take", type=float, default=.05, help="上界幅度，0.05 表示 5%%")
+    p.add_argument("--stop", type=float, default=.05, help="下界幅度，0.05 表示 5%%")
+    p.set_defaults(func=cmd_analog)
+
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
     p.set_defaults(func=cmd_mcp)
 

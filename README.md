@@ -10,6 +10,8 @@
 
 ## 免账户体验
 
+已有本地行情库时，可用 `uv run prism-trader analog AAPL.US` 查看本股历史基准、15 个相似片段、20 日收益分布与滚动误差。详见[计算口径和验证结果](research/analog_validation.md)。
+
 **在线体验（免下载）** 直接在浏览器打开 [中文首页](https://prism.lossy.top/)、[English homepage](https://prism.lossy.top/en.html) 或 [交互演示](https://prism.lossy.top/demo)，无需安装环境或配置券商账户。
 
 **Docker 快速体验** 在仓库根目录运行以下命令，然后打开[中文首页](http://127.0.0.1:8080/)、[English homepage](http://127.0.0.1:8080/en.html) 或[直接试用](http://127.0.0.1:8080/demo.html)。点「研究」中的「记录判断」试用决策日记，或在「问答」查询榜单。演示只用虚构数据，刷新页面会清空演示日记。
