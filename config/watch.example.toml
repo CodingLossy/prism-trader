@@ -1,0 +1,10 @@
+# 虚构示例。复制到 watch.toml 后，先换成自己的有效标的再采集。
+[monitor]
+bar_period = "Min_15"
+bar_count = 40
+alert_cooldown_minutes = 30
+
+[[stocks]]
+symbol = "DEMO.US"
+name = "示例公司"
+lot_size = 1

@@ -1,9 +1,12 @@
 import json
+import shutil
 import sqlite3
+import subprocess
 import threading
 from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +31,21 @@ def root(tmp_path):
                  markets=dict(HK=dict(status="ok", rows=[row], session="2026-12-11")))
     (tmp_path / "results/daily/2026-12-12.json").write_text(json.dumps(dict(brief=brief, paper="secret")))
     return tmp_path
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="mobile client requires Node.js")
+def test_native_client_accepts_summary(root):
+    script = """
+    const {validate, fresh} = require('./desk');
+    const data = validate(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
+    const now = Date.parse(data.generated);
+    if (!fresh(data.daily, now) || !fresh(data.watch, now) || fresh(data.research, now)) {
+      throw Error('unexpected client freshness');
+    }
+    """
+    subprocess.run([shutil.which("node"), "-e", script], check=True, timeout=15,
+                   cwd=Path(__file__).resolve().parents[1] / "mobile/app",
+                   input=api.encode(api.summary(root, NOW)).encode())
 
 
 def test_private_and_export(root):

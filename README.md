@@ -1,6 +1,24 @@
-# prism-trader
+# Prism Trader
 
-[Mobile / Muse / ChatGPT Dots / Claude Duet](mobile/README.md)
+在电脑上验证美股和港股研究假设，在手机上看日报、自选动态和数据时效。可让 AI 通过只读 MCP 查询研究结果。
+
+> **采集机升级前请备份**。本版停止跟踪 `config/watch.toml`。在每台旧机器拉取或切换分支前，先把该文件复制到仓库外的私人目录。更新后恢复到原路径，再启动盯盘和研究同步。旧版本切换回来时可能覆盖本地文件。历史提交仍包含旧配置。
+
+## 先体验，再连接账户
+
+**iOS 和 Android** 使用 [Prism 手机客户端](mobile/app/README.md)。在电脑上安装 Node.js 24，用兼容 Expo SDK 58 的开发客户端扫码。应用启动时展示虚构数据，无需券商密钥或 Python 后端。
+
+```sh
+cd mobile/app
+npm ci
+npm start
+```
+
+**电脑端** 在仓库根目录按[快速开始](#快速开始)运行演示回测。使用盯盘或研究同步前，将 [watch.example.toml](config/watch.example.toml) 复制为 `config/watch.toml` 并替换虚构标的。已有私人配置请保留。
+
+[手机网页与只读 API](mobile/README.md) · [Muse 轻量部署](muse/README.md) · [研究假设](research/hypotheses)
+
+## 系统与采集
 
 美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
 数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
