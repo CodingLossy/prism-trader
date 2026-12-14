@@ -1,4 +1,4 @@
-/* Polaris Market Desk 前端渲染与交互逻辑（只读看板） */
+/* Prism Trader 前端渲染与交互逻辑（只读看板） */
 
 let dashboardData = null;
 let watchData = null;

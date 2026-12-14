@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { sample, connection, fresh, validate } = require('../desk');
+const { sample, connection, fresh, validate, breadth } = require('../desk');
 const key = 'a'.repeat(32);
 
 test('accept only an HTTPS origin and a URL-safe token', () => {
@@ -25,4 +25,16 @@ test('reject incompatible summaries and malformed rows', () => {
   const data = sample();
   data.daily.markets.US.rows[0].score = null;
   assert.throws(() => validate(data));
+});
+
+test('breadth respects filters, flat returns, paused markets and expiry', () => {
+  const { daily } = sample(0);
+  assert.deepEqual(breadth(daily, 0, '全部'), [2, 0, 1]);
+  assert.deepEqual(breadth(daily, 0, 'US'), [1, 0, 1]);
+  daily.markets.HK.rows[0].change_20_pct = 0;
+  assert.deepEqual(breadth(daily, 0, 'HK'), [0, 1, 0]);
+  daily.markets.HK.status = 'paused';
+  assert.equal(breadth(daily, 0, 'HK'), null);
+  assert.deepEqual(breadth(daily, 0, '全部'), [1, 0, 1]);
+  assert.equal(breadth(daily, 3600000, '全部'), null);
 });

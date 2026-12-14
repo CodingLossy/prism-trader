@@ -157,7 +157,7 @@ def run_dashboard_server(
     snap = state.snapshot(refresh=True)
     server = ThreadingHTTPServer((host, port), make_handler(state))
     url = f"http://{host}:{port}"
-    print(f"Polaris 本地看板已启动: {url}")
+    print(f"Prism Trader 本地看板已启动: {url}")
     print(f"行情库: {db_path} | 股票池: {pool_name} ({snap['meta']['symbol_count']} 只) | 最新收盘: {snap['meta']['latest_close']}")
     print("按 Ctrl+C 停止服务。")
     if open_browser:

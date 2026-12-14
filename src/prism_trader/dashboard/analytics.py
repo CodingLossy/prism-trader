@@ -543,7 +543,7 @@ def load_dashboard_snapshot(
 
     return {
         "meta": {
-            "title": "Polaris Market Desk",
+            "title": "Prism Trader",
             "subtitle": "美港股量化研究看板",
             "generated_at": now.tz_convert("Asia/Shanghai").strftime("%Y-%m-%d %H:%M:%S"),
             "pool": pool.name,

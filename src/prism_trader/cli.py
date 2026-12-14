@@ -954,7 +954,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
 
-    p = sub.add_parser("dashboard", help="启动 Polaris 风格本地网页看板")
+    p = sub.add_parser("dashboard", help="启动 Prism Trader 本地网页看板")
     p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
     p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")

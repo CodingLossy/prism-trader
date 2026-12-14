@@ -1,4 +1,4 @@
-/* Polaris 4.0 风格：全幅海岸风景 + 深色毛玻璃 + 手写体标题 + 低饱和粉彩 */
+/* Prism Trader 风格：全幅海岸风景 + 深色毛玻璃 + 手写体标题 + 低饱和粉彩 */
 
 @font-face {
   font-family: "Caveat";
@@ -157,10 +157,21 @@ body {
   gap: 12px;
 }
 
-.handwritten-title {
+.brand-title::before {
+  content: "";
+  width: 1.15em;
+  height: 1.15em;
+  border-radius: 24%;
+  background: url("/assets/prism.png") center / cover;
+}
+
+.brand-title {
+  display: inline-flex;
+  gap: .35em;
+  align-items: center;
   margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(2rem, 4.2vw, 2.95rem);
+  font-family: system-ui, sans-serif;
+  font-size: clamp(1.4rem, 3vw, 2.2rem);
   font-weight: 700;
   line-height: 1.05;
   letter-spacing: -0.01em;
@@ -867,8 +878,8 @@ body {
     margin-bottom: 12px;
   }
 
-  .handwritten-title {
-    font-size: 1.95rem;
+  .brand-title {
+    font-size: clamp(1.2rem, 6vw, 1.8rem);
     white-space: nowrap;
   }
 
