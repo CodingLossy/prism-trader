@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Prism Trader",
+    "slug": "prism-trader",
+    "version": "0.1.0",
+    "platforms": ["ios", "android"],
+    "userInterfaceStyle": "light",
+    "ios": { "bundleIdentifier": "com.codinglossy.prismtrader" },
+    "android": { "package": "com.codinglossy.prismtrader" }
+  }
+}

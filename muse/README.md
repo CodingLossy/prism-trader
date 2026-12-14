@@ -6,7 +6,7 @@
 
 短线盯盘包位于 `src/prism_trader/watch/`，已与全仓回测引擎（`nautilus-trader`、`duckdb`、`pandas`、`numpy`、`pyarrow`）完全解耦：
 
-- `config/watch.toml`：用户维护的关注标的、计划价位（低吸区间、突破位、止盈位、止损位）、盘中异动阈值与关键词配置。
+- `config/watch.toml`：首次部署从 config/watch.example.toml 复制并自行配置，已从版本控制排除。用户维护的关注标的、计划价位（低吸区间、突破位、止盈位、止损位）、盘中异动阈值与关键词配置。
 - `src/prism_trader/watch/config.py`：读取与校验 `config/watch.toml`（纯标准库）。
 - `src/prism_trader/watch/news.py`：聚合 5 个信息源并去重分类（长桥官方公告、东方财富 7×24 快讯、华尔街见闻 7×24 电报、东方财富个股搜索、Google News 中文 RSS；美股标的自动补充 Yahoo News）。
 - `src/prism_trader/watch/monitor.py`：拉取长桥实时行情、分钟线技术指标（纯标准库 EMA5/EMA20/RSI14/量比）与盘中资金净流入，计算触价提醒与冷却去重，落盘至 `data/watch_state.json`。
@@ -57,7 +57,7 @@ PRISM_NEWS_ALL_PROXY=system
 |---|---|
 | 环境、配置与各新闻/行情接口自检（JSON） | `PYTHONPATH=src python -m prism_trader.watch doctor --check-network --json` |
 | 查看当前 `config/watch.toml` 计划（JSON） | `PYTHONPATH=src python -m prism_trader.watch plan --json` |
-| 安全修改或新增个股短线计划（支持同步真实持仓股数与成本价） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol 9863.HK --holding-shares 600 --avg-cost 32.25 --buy-zone 25,26.5 --take-profit 33 --stop-loss 24 --json` |
+| 安全修改或新增个股短线计划（支持同步真实持仓股数与成本价） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol DEMO.US --holding-shares 10 --avg-cost 100 --buy-zone 95,99 --take-profit 115 --stop-loss 90 --json` |
 | 安全移除个股短线计划 | `PYTHONPATH=src python -m prism_trader.watch plan-rm --symbol 2723.HK --json` |
 | 执行一次完整扫描并输出 JSON | `PYTHONPATH=src python -m prism_trader.watch scan --json` |
 | 执行一次完整扫描并输出 Markdown 简报 | `PYTHONPATH=src python -m prism_trader.watch scan --brief` |

@@ -17,6 +17,12 @@ wheels/
 
 # 凭证
 .env
+/config/watch.toml
+/config/watch.toml.tmp
+/mobile/app/node_modules/
+/mobile/app/.expo/
+/mobile/app/android/
+/mobile/app/ios/
 
 .pytest_cache/
 

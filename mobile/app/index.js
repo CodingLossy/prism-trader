@@ -1,0 +1,217 @@
+import { registerRootComponent } from 'expo';
+import { fetch } from 'expo/fetch';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { connection, fresh, sample, validate } from './desk';
+
+const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
+const tabs = ['研究', '盯盘', '状态', '连接'];
+const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
+const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
+
+function Action({ title, onPress, selected, disabled }) {
+  return <Pressable accessibilityRole="button" accessibilityState={{selected, disabled}}
+    onPress={onPress} disabled={disabled} style={({pressed}) =>
+      [s.action, selected && s.selected, (pressed || disabled) && {opacity: 0.55}]}>
+    <Text style={[s.label, selected && {color: 'white'}]}>{title}</Text>
+  </Pressable>;
+}
+
+function Research({ daily, now }) {
+  const [market, setMarket] = useState('全部');
+  if (!fresh(daily, now)) return <Text style={s.note}>日报缺失或过期，请检查采集状态。</Text>;
+  return <>
+    <View style={s.row}>{['全部', 'US', 'HK'].map((key, i) =>
+      <Action key={key} title={['全部', '美股', '港股'][i]} selected={market === key}
+        onPress={() => setMarket(key)}/>)}</View>
+    {daily.halted && <Text style={s.warning}>模拟盘已熔断，暂停候选。</Text>}
+    {['US','HK'].filter(k => market === '全部' || market === k).map(k => {
+      const group = daily.markets?.[k];
+      return <View key={k}>
+        <Text style={s.section}>{k === 'US' ? '美股' : '港股'}   {group?.session || ''}</Text>
+        {group?.status !== 'ok' ? <Text style={s.note}>暂停排名</Text> :
+          group.rows.map(r => <View style={s.entry} key={r.symbol}>
+            <View style={s.row}>
+              <Text style={s.symbol}>{r.symbol}</Text>
+              <Text style={s.value}>{r.score.toFixed(1)} 分</Text>
+            </View>
+            <View style={s.track}><View style={{backgroundColor: green, height: 4,
+              width: Math.min(100, Math.max(0, r.score)) + '%'}}/></View>
+            <Text style={s.note}>20 日涨跌  {pct(r.change_20_pct)}　{r.strengths.join(' · ')}</Text>
+            {!!r.risks.length && <Text style={s.warning}>留意  {r.risks.join(' · ')}</Text>}
+            {!!r.event && <Text style={s.body}>{String(r.event)}</Text>}
+          </View>)}
+      </View>;
+    })}
+  </>;
+}
+
+function Watch({ watch, now }) {
+  if (!fresh(watch, now)) return <Text style={s.note}>暂无有效盯盘快照。</Text>;
+  return <>
+    {(watch.stocks || []).map((r,i) => {
+      const valid = Number.isFinite(r.price) && Date.parse(r.expires_at) > now;
+      return <View key={i} style={s.entry}>
+        <View style={s.row}>
+          <Text style={s.symbol}>{String(r.symbol)}</Text>
+          <Text style={s.value}>{valid ? r.price : '暂无报价'}</Text>
+        </View>
+        {valid && <Text style={s.note}>{stamp(r.quote_at)}　{pct(r.change_pct)}</Text>}
+      </View>;
+    })}
+    <Text style={s.section}>关联资讯</Text>
+    {(watch.news || []).map((item, i) => <View key={i} style={s.entry}>
+      <Text style={s.note}>{[item.symbol, item.source, item.published_at].filter(Boolean).join('  ·  ')}</Text>
+      <Text style={s.body}>{String(item.title)}</Text>
+    </View>)}
+    {!watch.news?.length && <Text style={s.note}>暂无资讯</Text>}
+  </>;
+}
+
+function Health({ data, now }) {
+  return ['daily', 'watch', 'research'].map((key,i) => {
+    const part = data[key], ok = fresh(part, now);
+    return <View style={s.entry} key={key}>
+      <View style={s.row}>
+        <Text style={s.symbol}>{['每日研究','盯盘扫描','研究同步'][i]}</Text>
+        <Text style={ok ? s.value : s.warning}>{ok ? (part.status === 'ok' ? '正常' : '部分可用') : '不可用'}</Text>
+      </View>
+      {!!part.at && <Text style={s.note}>更新于 {stamp(part.at)}</Text>}
+      {!!part.expires_at && <Text style={s.note}>有效至 {stamp(part.expires_at)}</Text>}
+      {ok && key === 'research' && <Text style={s.body}>20 日行情可用 {String(part.usable)} / {String(part.total)} · 结算受阻 {String(part.blocked)} 期</Text>}
+    </View>;
+  });
+}
+
+function Desk() {
+  const [tab, setTab] = useState(0);
+  const [data, setData] = useState(sample);
+  const [now, setNow] = useState(Date.now);
+  const [address, setAddress] = useState('');
+  const [key, setKey] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const session = useRef(null), pending = useRef(null), scroll = useRef(null);
+  const live = !!session.current;
+
+  function open(i) {
+    setTab(i);
+    setKey('');
+    scroll.current?.scrollTo({y: 0, animated: false});
+  }
+  function reset(message = '') {
+    pending.current?.abort();
+    pending.current = session.current = null;
+    setBusy(false);
+    setData(sample());
+    setError(message);
+    open(message ? 3 : 0);
+  }
+  async function refresh() {
+    if (pending.current) return;
+    let auth;
+    try { auth = session.current || connection(address, key); }
+    catch { setError('请填写 HTTPS 根地址和 32 至 128 位有效令牌。'); return; }
+    const controller = new AbortController();
+    pending.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    setBusy(true);
+    setKey('');
+    setError('');
+    try {
+      const response = await fetch(auth.endpoint, {
+        headers: { Authorization: 'Bearer ' + auth.key },
+        redirect: 'error', credentials: 'omit', cache: 'no-store', signal: controller.signal,
+      });
+      if (!response.ok) throw Error('http');
+      const result = validate(await response.json());
+      if (pending.current !== controller) return;
+      if (!session.current) open(0);
+      session.current = auth;
+      setNow(Date.now());
+      setData(result);
+    } catch {
+      if (pending.current === controller) reset('连接失败，已回到演示。请检查服务、证书和令牌。');
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = setInterval(tick, 5000);
+    const listener = AppState.addEventListener('change', tick);
+    return () => { clearInterval(timer); listener.remove(); pending.current?.abort(); };
+  }, []);
+
+  return <SafeAreaView style={{flex: 1, backgroundColor: paper}}>
+    <StatusBar barStyle="dark-content"/>
+    <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets>
+      <View style={s.row}>
+        <Text style={s.brand}>◢  PRISM</Text>
+        <Text style={s.label}>{live ? '●  私人快照' : '○  虚构演示'}</Text>
+      </View>
+      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '私人服务'][tab]}</Text>
+      {tab !== 3 && <View style={s.hero}>
+        <Text style={s.caption}>{live ? '只读快照' : '演示快照'}  /  设备当地时间</Text>
+        <Text style={s.date}>{stamp(data.generated)}</Text>
+        <Action title={busy ? '正在连接…' : live ? '刷新快照' : '连接自己的服务'}
+          disabled={busy} onPress={live ? refresh : () => open(3)}/>
+      </View>}
+      {tab === 0 && <Research daily={data.daily} now={now}/>}
+      {tab === 1 && <Watch watch={data.watch} now={now}/>}
+      {tab === 2 && <Health data={data} now={now}/>}
+      {tab === 3 && <>
+        <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
+        <Text style={s.section}>服务地址</Text>
+        <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
+          onChangeText={setAddress} autoCapitalize="none" autoCorrect={false} keyboardType="url"
+          placeholder="https://prism.example.com" placeholderTextColor="#597572"/>
+        {!live && <>
+          <Text style={s.section}>访问令牌</Text>
+          <TextInput style={s.input} accessibilityLabel="访问令牌" value={key} onChangeText={setKey}
+            secureTextEntry autoCorrect={false} autoCapitalize="none" autoComplete="off" editable={!busy}/>
+        </>}
+        {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+        <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
+          onPress={busy || live ? () => reset() : refresh}/>
+      </>}
+      <Text style={s.footer}>{live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>
+    </ScrollView>
+    <View style={s.nav}>{tabs.map((name,i) => <Action key={name} title={name}
+      selected={tab === i} onPress={() => open(i)}/>)}</View>
+  </SafeAreaView>;
+}
+
+const s = StyleSheet.create({
+  page: {padding: 21, width: '100%', maxWidth: 700, alignSelf: 'center'},
+  row: {flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8},
+  brand: {color: green, fontSize: 18, fontWeight: '900', letterSpacing: 3},
+  title: {color: ink, fontSize: 34, fontWeight: '800', marginVertical: 22},
+  hero: {backgroundColor: ink, padding: 20, borderRadius: 18, marginBottom: 20, alignItems: 'flex-start'},
+  caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
+  date: {color: 'white', fontVariant: ['tabular-nums'], fontSize: 21, marginVertical: 12},
+  nav: {flexDirection: 'row', gap: 5, padding: 12, borderTopWidth: 1, borderColor: '#d2dcd5'},
+  action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
+    paddingHorizontal: 12, backgroundColor: '#d9eee2', borderRadius: 12},
+  selected: {backgroundColor: green},
+  label: {color: ink, fontSize: 15, fontWeight: '700'},
+  section: {fontSize: 16, fontWeight: '700', color: green, marginTop: 25, marginBottom: 6},
+  entry: {borderBottomWidth: 1, borderColor: '#d2dcd5', paddingVertical: 16, gap: 6},
+  symbol: {color: ink, fontSize: 20, fontWeight: '800', flexShrink: 1},
+  value: {color: green, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums']},
+  track: {backgroundColor: '#d6e1dc', marginVertical: 6},
+  note: {fontSize: 14, lineHeight: 22, color: '#466562'},
+  warning: {fontSize: 14, lineHeight: 22, color: red, marginVertical: 4},
+  body: {fontSize: 16, lineHeight: 24, color: ink},
+  input: {borderColor: '#86a49c', borderWidth: 1, borderRadius: 10, color: ink,
+    fontSize: 16, padding: 14, marginBottom: 14},
+  footer: {color: '#466562', fontSize: 13, marginVertical: 25},
+});
+
+registerRootComponent(() => <SafeAreaProvider><Desk/></SafeAreaProvider>);
