@@ -1,0 +1,75 @@
+name: Static demo
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and start the isolated demo
+        run: docker compose up --build --wait --wait-timeout 90
+      - name: Verify the rendered page and private path isolation
+        run: |
+          bash scripts/check-demo.sh http://127.0.0.1:8080/
+          for path in .env config/watch.toml data/watch_state.json v1/summary api/dashboard; do
+            test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:8080/$path")" = 404
+          done
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down
+
+  pages-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PRISM_DEMO_BASE: /${{ github.event.repository.name }}
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts && npm run demo
+        working-directory: mobile/app
+      - name: Verify the project site subpath
+        run: |
+          site=$(mktemp -d)
+          cp -R mobile/app/dist/demo "$site$PRISM_DEMO_BASE"
+          python3 -m http.server 8081 --bind 127.0.0.1 --directory "$site" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          bash scripts/check-demo.sh "http://127.0.0.1:8081$PRISM_DEMO_BASE/"
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          path: mobile/app/dist/demo
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [pages-build, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency: prism-pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
