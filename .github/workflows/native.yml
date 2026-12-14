@@ -1,0 +1,124 @@
+name: Native previews
+on:
+  pull_request:
+    paths: ['mobile/app/**', '.github/workflows/native.yml']
+  push:
+    branches: [main]
+    paths: ['mobile/app/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create an unpublished GitHub prerelease draft from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  EXPO_PUBLIC_PRISM_PREVIEW: '1'
+  EXPO_NO_TELEMETRY: '1'
+  EXPO_NO_DOTENV: '1'
+  NODE_ENV: production
+
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-latest
+          - platform: ios
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: mobile/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Generate native project from the locked Expo template
+        run: |
+          npm ci --include=dev --ignore-scripts
+          npm test
+          npx --no-install expo prebuild --no-install --platform ${{ matrix.platform }}
+          mkdir -p artifacts
+      - name: Build standalone Android APK with a disposable signing key
+        if: matrix.platform == 'android'
+        run: |
+          store="$RUNNER_TEMP/preview.p12"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          keytool -genkeypair -keystore "$store" -storetype PKCS12 -storepass "$password" \
+            -alias preview -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Prism Preview"
+          bash android/gradlew -p android :app:assembleRelease --no-daemon --max-workers=2 \
+            -PreactNativeArchitectures=arm64-v8a,x86_64 \
+            -Pandroid.injected.signing.store.file="$store" \
+            -Pandroid.injected.signing.store.password="$password" \
+            -Pandroid.injected.signing.key.alias=preview \
+            -Pandroid.injected.signing.key.password="$password"
+          apk=artifacts/prism-preview.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
+          grep -F 'CN=Prism Preview' "$RUNNER_TEMP/certs.txt"
+          "${tools%/*}/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.codinglossy.prismtrader.preview'" "$RUNNER_TEMP/badging.txt"
+          unzip -t "$apk" assets/index.android.bundle
+      - name: Build Apple Silicon iOS simulator app
+        if: matrix.platform == 'ios'
+        run: |
+          cd ios
+          pod install
+          workspace=$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)
+          scheme=$(basename "$workspace" .xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -quiet build
+          app=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphonesimulator" -maxdepth 1 -name '*.app' -print -quit)
+          test -s "$app/main.jsbundle"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.codinglossy.prismtrader.preview
+          ditto -c -k --keepParent "$app" ../artifacts/prism-preview-ios-simulator.zip
+      - name: Compute SHA-256
+        run: |
+          cd artifacts
+          shasum -a 256 prism-preview* > ${{ matrix.platform }}.sha256
+          shasum -a 256 -c ${{ matrix.platform }}.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-preview-${{ matrix.platform }}
+          path: mobile/app/artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    needs: preview
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: prism-preview-*
+          merge-multiple: true
+      - name: Stage both verified previews without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check android.sha256 ios.sha256
+          gh release create "preview-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --prerelease --title "Prism Preview ${GITHUB_SHA:0:7}" \
+            --notes "Fictional data only. Uninstall any earlier Android preview before installing. The iOS archive requires an Apple Silicon Mac with Simulator." \
+            prism-preview.apk prism-preview-ios-simulator.zip android.sha256 ios.sha256
