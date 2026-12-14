@@ -1,12 +1,13 @@
 import { registerRootComponent } from 'expo';
 import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { connection, fresh, sample, validate } from './desk';
+import { breadth, connection, fresh, sample, validate } from './desk';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
-const tabs = ['研究', '盯盘', '状态', '连接'];
+const demoOnly = Platform.OS === 'web';
+const tabs = demoOnly ? ['研究', '盯盘', '状态'] : ['研究', '盯盘', '状态', '连接'];
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -20,11 +21,26 @@ function Action({ title, onPress, selected, disabled }) {
 
 function Research({ daily, now }) {
   const [market, setMarket] = useState('全部');
+  const counts = breadth(daily, now, market);
   if (!fresh(daily, now)) return <Text style={s.note}>日报缺失或过期，请检查采集状态。</Text>;
   return <>
     <View style={s.row}>{['全部', 'US', 'HK'].map((key, i) =>
       <Action key={key} title={['全部', '美股', '港股'][i]} selected={market === key}
         onPress={() => setMarket(key)}/>)}</View>
+    {counts && <View style={s.hero}>
+      <Text style={s.caption}>入榜标的  /  近 20 个交易日</Text>
+      <View style={s.distribution}>
+        {counts.map((n,i) => n > 0 && <View key={i} style={{
+          flex: n, backgroundColor: ['#73e5b1', '#c5d4d1', '#f5ba67'][i],
+        }}/>)}
+      </View>
+      <View style={s.row}>
+        {counts.map((n,i) => <Text key={i} style={[s.count,
+          {color: ['#73e5b1', '#c5d4d1', '#f5ba67'][i]}]}>
+          {['上涨', '持平', '下跌'][i]} {n}
+        </Text>)}
+      </View>
+    </View>}
     {daily.halted && <Text style={s.warning}>模拟盘已熔断，暂停候选。</Text>}
     {['US','HK'].filter(k => market === '全部' || market === k).map(k => {
       const group = daily.markets?.[k];
@@ -38,7 +54,8 @@ function Research({ daily, now }) {
             </View>
             <View style={s.track}><View style={{backgroundColor: green, height: 4,
               width: Math.min(100, Math.max(0, r.score)) + '%'}}/></View>
-            <Text style={s.note}>20 日涨跌  {pct(r.change_20_pct)}　{r.strengths.join(' · ')}</Text>
+            <Text style={s.note}>20 日涨跌  <Text style={{fontWeight: '700', color: r.change_20_pct < 0 ? red : ink}}>
+              {pct(r.change_20_pct)}</Text>　{r.strengths.join(' · ')}</Text>
             {!!r.risks.length && <Text style={s.warning}>留意  {r.risks.join(' · ')}</Text>}
             {!!r.event && <Text style={s.body}>{String(r.event)}</Text>}
           </View>)}
@@ -109,7 +126,7 @@ function Desk() {
     open(message ? 3 : 0);
   }
   async function refresh() {
-    if (pending.current) return;
+    if (demoOnly || pending.current) return;
     let auth;
     try { auth = session.current || connection(address, key); }
     catch { setError('请填写 HTTPS 根地址和 32 至 128 位有效令牌。'); return; }
@@ -153,20 +170,23 @@ function Desk() {
     <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets>
       <View style={s.row}>
-        <Text style={s.brand}>◢  PRISM</Text>
+        <View style={s.wordmark}>
+          <Image source={require('./icon.png')} style={s.logo}/>
+          <Text style={s.brand}>Prism Trader</Text>
+        </View>
         <Text style={s.label}>{live ? '●  私人快照' : '○  虚构演示'}</Text>
       </View>
       <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '私人服务'][tab]}</Text>
-      {tab !== 3 && <View style={s.hero}>
-        <Text style={s.caption}>{live ? '只读快照' : '演示快照'}  /  设备当地时间</Text>
-        <Text style={s.date}>{stamp(data.generated)}</Text>
-        <Action title={busy ? '正在连接…' : live ? '刷新快照' : '连接自己的服务'}
-          disabled={busy} onPress={live ? refresh : () => open(3)}/>
+      {tab !== 3 && <View style={s.meta}>
+        <Text style={s.note}>本机时间  {stamp(data.generated)}</Text>
+        {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
+        {!live && now >= Date.parse(data.daily.expires_at) &&
+          <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
       {tab === 0 && <Research daily={data.daily} now={now}/>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
       {tab === 2 && <Health data={data} now={now}/>}
-      {tab === 3 && <>
+      {!demoOnly && tab === 3 && <>
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
         <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
@@ -191,12 +211,17 @@ function Desk() {
 const s = StyleSheet.create({
   page: {padding: 21, width: '100%', maxWidth: 700, alignSelf: 'center'},
   row: {flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8},
-  brand: {color: green, fontSize: 18, fontWeight: '900', letterSpacing: 3},
-  title: {color: ink, fontSize: 34, fontWeight: '800', marginVertical: 22},
-  hero: {backgroundColor: ink, padding: 20, borderRadius: 18, marginBottom: 20, alignItems: 'flex-start'},
+  wordmark: {flexDirection: 'row', gap: 9, alignItems: 'center'},
+  logo: {width: 34, height: 34, borderRadius: 9},
+  brand: {color: ink, fontSize: 19, fontWeight: '800', letterSpacing: -0.5},
+  title: {color: ink, fontSize: 32, fontWeight: '800', marginTop: 23},
+  meta: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginVertical: 12},
+  hero: {backgroundColor: ink, padding: 18, borderRadius: 16, marginTop: 16},
+  distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
+  count: {fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
   caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
-  date: {color: 'white', fontVariant: ['tabular-nums'], fontSize: 21, marginVertical: 12},
-  nav: {flexDirection: 'row', gap: 5, padding: 12, borderTopWidth: 1, borderColor: '#d2dcd5'},
+  nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 5, padding: 12, borderTopWidth: 1,
+    width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: '#d2dcd5'},
   action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
     paddingHorizontal: 12, backgroundColor: '#d9eee2', borderRadius: 12},
   selected: {backgroundColor: green},

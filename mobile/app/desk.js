@@ -52,4 +52,16 @@ function validate(data) {
   return data;
 }
 
-module.exports = { sample, connection, fresh, validate };
+function breadth(daily, now, market) {
+  if (!fresh(daily, now)) return null;
+  const counts = [0, 0, 0];
+  for (const key of ['US', 'HK']) {
+    if (market !== '全部' && market !== key) continue;
+    const group = daily.markets?.[key];
+    if (group?.status !== 'ok') continue;
+    for (const row of group.rows) counts[1 - Math.sign(row.change_20_pct)]++;
+  }
+  return counts.some(Boolean) ? counts : null;
+}
+
+module.exports = { sample, connection, fresh, validate, breadth };
