@@ -58,7 +58,7 @@ PRISM_NEWS_ALL_PROXY=system
 | 环境、配置与各新闻/行情接口自检（JSON） | `PYTHONPATH=src python -m prism_trader.watch doctor --check-network --json` |
 | 查看当前 `config/watch.toml` 计划（JSON） | `PYTHONPATH=src python -m prism_trader.watch plan --json` |
 | 安全修改或新增个股短线计划（支持同步真实持仓股数与成本价） | `PYTHONPATH=src python -m prism_trader.watch plan-set --symbol DEMO.US --holding-shares 10 --avg-cost 100 --buy-zone 95,99 --take-profit 115 --stop-loss 90 --json` |
-| 安全移除个股短线计划 | `PYTHONPATH=src python -m prism_trader.watch plan-rm --symbol 2723.HK --json` |
+| 安全移除个股短线计划 | `PYTHONPATH=src python -m prism_trader.watch plan-rm --symbol DEMO.HK --json` |
 | 执行一次完整扫描并输出 JSON | `PYTHONPATH=src python -m prism_trader.watch scan --json` |
 | 执行一次完整扫描并输出 Markdown 简报 | `PYTHONPATH=src python -m prism_trader.watch scan --brief` |
 | 零凭证纯新闻扫描测试（JSON） | `PYTHONPATH=src python -m prism_trader.watch scan --news-only --json` |
@@ -86,7 +86,7 @@ PRISM_NEWS_ALL_PROXY=system
 
 ## 6. 建议的调度节奏与分级提醒规则
 
-针对港股标的（`100.HK`、`9863.HK`、`2723.HK`），建议按北京时间（UTC+8）安排后台任务：
+针对港股标的（例如 `DEMO.HK`、`SAMPLE.HK`），建议按北京时间（UTC+8）安排后台任务：
 
 - **港股盘中（周一至周五 09:30–12:00、13:00–16:00）**：每 5 至 10 分钟运行一次 `scan --json`，若 `new_alerts` 非空则立即汇总推送。
 - **盘前（08:45–09:25）与盘后（16:15–21:00）**：每 30 分钟运行一次，重点关注港交所盘后公告和突发 7×24 快讯。

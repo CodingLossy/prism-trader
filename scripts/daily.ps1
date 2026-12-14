@@ -6,7 +6,8 @@
 # 日志在 logs\，日报在 results\daily\。出错、触发熔断或有新成交时弹出 Windows 通知。
 
 param(
-    [string]$ProjectDir = (Split-Path -Parent $PSScriptRoot)
+    [string]$ProjectDir = (Split-Path -Parent $PSScriptRoot),
+    [string]$GDriveRemote = "gdrive:PrismPrivate"
 )
 
 $ErrorActionPreference = "Continue"
@@ -52,6 +53,48 @@ $code = $LASTEXITCODE
 $research = & $uv run --with exchange-calendars==4.13.4 python -m prism_trader.research_sync --verify-moves 2>&1 | Out-String
 if ($code -eq 0 -and $LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
 $output += [Environment]::NewLine + $research
+
+# 导出脱敏手机研究页与个人版离线快照，并按需上传到 Google Drive（未配置 rclone 远端时安全跳过）
+$mobileDir = Join-Path $ProjectDir "results\mobile"
+New-Item -ItemType Directory -Force -Path $mobileDir | Out-Null
+$phoneHtml = Join-Path $mobileDir "phone.html"
+$latestJson = Join-Path $mobileDir "latest.prism.json"
+if (Test-Path $phoneHtml) { Remove-Item -Force $phoneHtml }
+if (Test-Path $latestJson) { Remove-Item -Force $latestJson }
+$exportOut = & $uv run python -m prism_trader.mobile_api --export $phoneHtml 2>&1 | Out-String
+$exportCode = $LASTEXITCODE
+$output += [Environment]::NewLine + "[mobile_api export exit=$exportCode]" + [Environment]::NewLine + $exportOut
+
+$exportJsonOut = & $uv run python -m prism_trader.mobile_api --export-json $latestJson 2>&1 | Out-String
+$exportJsonCode = $LASTEXITCODE
+$output += [Environment]::NewLine + "[mobile_api export-json exit=$exportJsonCode]" + [Environment]::NewLine + $exportJsonOut
+
+if ($GDriveRemote) {
+    $rclone = (Get-Command rclone -ErrorAction SilentlyContinue).Source
+    if (-not $rclone) { $rclone = Join-Path $env:USERPROFILE "scoop\shims\rclone.exe" }
+    $remoteName = ($GDriveRemote -split ":")[0] + ":"
+    if (Test-Path $rclone) {
+        $remotes = & $rclone listremotes 2>$null
+        if ($remotes -contains $remoteName) {
+            foreach ($pair in @(
+                @{ File = $phoneHtml; Name = "phone.html"; Ok = ($exportCode -eq 0) },
+                @{ File = $latestJson; Name = "latest.prism.json"; Ok = ($exportJsonCode -eq 0) }
+            )) {
+                if ($pair.Ok -and (Test-Path $pair.File)) {
+                    $uploadOut = & $rclone copyto $pair.File "$GDriveRemote/$($pair.Name)" 2>&1 | Out-String
+                    $uploadCode = $LASTEXITCODE
+                    $output += [Environment]::NewLine + "[rclone upload $($pair.Name) exit=$uploadCode] $uploadOut"
+                    if ($code -eq 0 -and $uploadCode -ne 0) { $code = $uploadCode }
+                }
+            }
+        } else {
+            $output += [Environment]::NewLine + "[rclone] 未找到远端 $remoteName，跳过上传。请先运行 rclone config 授权。"
+        }
+    } else {
+        $output += [Environment]::NewLine + "[rclone] 未找到 rclone，跳过上传。"
+    }
+}
+
 $output | Out-File -FilePath $logFile -Encoding utf8
 Write-Output $output
 
