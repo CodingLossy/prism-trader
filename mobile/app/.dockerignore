@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!app.config.js
+!app.json
+!icon.png
+!index.js
+!assistant.js
+!desk.js
+!journal.js
+!JournalScreen.js
+!verify-demo.cjs
+!nginx.conf

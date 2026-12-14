@@ -38,6 +38,26 @@ npm start
 
 在安装依赖后运行 `npm run web`。浏览器预览仅展示演示数据，不提供私人连接入口。需要访问自己采集的数据时，请用原生客户端或[独立只读网页](../README.md)。
 
+## 部署静态演示
+
+公开演示仅提供虚构榜单、盯盘、问答和内存日记，不需要 API 密钥。不要将私人 HTML 导出、数据目录、令牌或采集机服务一起部署到演示站。
+
+### Docker
+
+在仓库根目录使用 Docker Compose v2 运行 `docker compose up --build -d --wait`。首次构建需要联网获取镜像和 npm 包。打开 [本机演示](http://127.0.0.1:8080/)。如端口冲突，在 compose.yaml 中将左侧的主机端口 8080 改成其他可用端口。用 `docker compose logs demo` 排查启动问题，运行 `docker compose down` 停止。
+
+构建上下文限于 mobile/app 中列出的客户端文件。运行时使用非 root Nginx 和只读文件系统，不挂载宿主目录，不代理私人接口。端口仅绑定本机回环地址。
+
+### GitHub Pages
+
+1. 先把工作流合并到 main。在仓库 Settings → Pages 中选择 GitHub Actions 作为发布源。此配置适用于默认的项目子路径，不适用于独立域名根路径。
+2. 在 Actions → Static demo 中点 Run workflow，选择 main。PR 和普通推送只测试，不发布。
+3. 两种部署检查都通过后，从 publish 任务的 github-pages 环境链接访问网站。更新站点时再次运行工作流。撤下网站需在 Pages 设置中取消发布。
+
+### 其他静态托管
+
+在 mobile/app 下使用 Node.js 24 执行 `npm ci --ignore-scripts` 和 `npm run demo`。仅发布 `dist/demo/` 内的文件，保留 `_expo` 目录。默认从域名根路径加载。若部署到项目目录，在构建前设置环境变量 `PRISM_DEMO_BASE=/prism-trader`，末尾不加斜杠。导出脚本会校验资源路径和文件清单，并限制页面发起网络连接。
+
 ## 连接自己的采集机
 
 1. 按[只读服务说明](../README.md)设置独立的 `PRISM_MOBILE_TOKEN` 并启动本地服务。它只监听采集机的回环地址。手机上的 localhost 指手机本身。
