@@ -1,12 +1,4 @@
-/* Prism Trader 风格：全幅海岸风景 + 深色毛玻璃 + 手写体标题 + 低饱和粉彩 */
-
-@font-face {
-  font-family: "Caveat";
-  src: url("/assets/caveat-latin.woff2") format("woff2");
-  font-weight: 500 700;
-  font-style: normal;
-  font-display: swap;
-}
+/* Prism Trader 本地看板 */
 
 :root {
   /* 语义色（低饱和粉彩，严禁高饱和红绿） */
@@ -49,8 +41,7 @@
   --r-pill: 999px;
 
   /* 字体 */
-  /* 本地打包 Caveat 手写体，离线可用；系统手写体作为兜底 */
-  --font-display: "Caveat", "Segoe Script", "Bradley Hand", cursive;
+  --font-display: var(--font-sans);
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", Roboto, sans-serif;
 }
 
@@ -83,30 +74,14 @@ body {
   touch-action: manipulation;
 }
 
-/* 全屏海岸背景 + 深色遮罩 */
 .bg-scene {
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-}
-
-.bg-photo {
-  position: absolute;
-  inset: 0;
-  background-image: url("/assets/coast-bg.jpg");
-  background-size: cover;
-  background-position: center 42%;
-  background-repeat: no-repeat;
-  transform: scale(1.02);
-}
-
-.bg-scrim {
-  position: absolute;
-  inset: 0;
   background:
-    radial-gradient(circle at 18% 12%, rgba(56, 86, 122, 0.18), transparent 48%),
-    linear-gradient(180deg, rgba(8, 13, 22, 0.56) 0%, rgba(8, 13, 22, 0.68) 45%, rgba(7, 11, 18, 0.84) 100%);
+    radial-gradient(ellipse at 18% 12%, #1a4347, transparent 52%),
+    linear-gradient(150deg, #152837, #0b111c 80%);
 }
 
 /* 毛玻璃基础表面 */

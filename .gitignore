@@ -17,6 +17,21 @@ wheels/
 
 # 凭证
 .env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.mobileprovision
+*.p8
+*.pem
+*.key
+/mobile/app/artifacts/
+/src/prism_trader/dashboard/static/assets/coast-bg.jpg
+/src/prism_trader/dashboard/static/assets/caveat-latin.woff2
 /config/watch.toml
 /config/watch.toml.tmp
 /mobile/app/node_modules/

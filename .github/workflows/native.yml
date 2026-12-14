@@ -16,7 +16,6 @@ permissions:
   contents: read
 
 env:
-  EXPO_PUBLIC_PRISM_PREVIEW: '1'
   EXPO_NO_TELEMETRY: '1'
   EXPO_NO_DOTENV: '1'
   NODE_ENV: production
@@ -29,8 +28,16 @@ jobs:
         include:
           - platform: android
             runner: ubuntu-latest
+            variant: preview
+          - platform: android
+            runner: ubuntu-latest
+            variant: personal
           - platform: ios
             runner: macos-26
+            variant: preview
+    env:
+      EXPO_PUBLIC_PRISM_PREVIEW: ${{ matrix.variant == 'preview' && '1' || '0' }}
+      PRISM_VARIANT: ${{ matrix.variant }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     defaults:
@@ -68,14 +75,21 @@ jobs:
             -Pandroid.injected.signing.store.password="$password" \
             -Pandroid.injected.signing.key.alias=preview \
             -Pandroid.injected.signing.key.password="$password"
-          apk=artifacts/prism-preview.apk
+          apk="artifacts/prism-$PRISM_VARIANT.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$apk"
           tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$tools" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
           grep -F 'CN=Prism Preview' "$RUNNER_TEMP/certs.txt"
           "${tools%/*}/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='com.codinglossy.prismtrader.preview'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.codinglossy.prismtrader.$PRISM_VARIANT'" "$RUNNER_TEMP/badging.txt"
           unzip -t "$apk" assets/index.android.bundle
+          python3 - "$apk" "$PRISM_VARIANT" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as package:
+              bundle = package.read('assets/index.android.bundle')
+          assert '虚构演示'.encode('utf-16le') in bundle
+          assert ('访问令牌'.encode('utf-16le') in bundle) == (sys.argv[2] == 'personal')
+          PY
       - name: Build Apple Silicon iOS simulator app
         if: matrix.platform == 'ios'
         run: |
@@ -93,11 +107,11 @@ jobs:
       - name: Compute SHA-256
         run: |
           cd artifacts
-          shasum -a 256 prism-preview* > ${{ matrix.platform }}.sha256
+          shasum -a 256 prism-* > ${{ matrix.platform }}.sha256
           shasum -a 256 -c ${{ matrix.platform }}.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: prism-preview-${{ matrix.platform }}
+          name: prism-${{ matrix.variant }}-${{ matrix.platform }}
           path: mobile/app/artifacts/
           if-no-files-found: error
           retention-days: 14

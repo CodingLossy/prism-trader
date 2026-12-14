@@ -27,6 +27,7 @@ from prism_trader.watch.journal import (
 from prism_trader.watch.monitor import load_watch_snapshot
 
 STATIC_DIR = Path(__file__).parent / "static"
+STATIC_FILES = {"index.html", "styles.css", "app.js", "assets/prism.png"}
 
 
 class DashboardState:
@@ -72,6 +73,13 @@ class DashboardState:
 
 def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
     class DashboardHandler(BaseHTTPRequestHandler):
+        def end_headers(self) -> None:
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             # 保持终端输出简洁
             return
@@ -88,7 +96,7 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
         def _send_static(self, rel_path: str) -> None:
             clean = rel_path.lstrip("/") or "index.html"
             target = (STATIC_DIR / clean).resolve()
-            if not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
+            if clean not in STATIC_FILES or not target.is_relative_to(STATIC_DIR.resolve()) or not target.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND, "File not found")
                 return
             content_type, _ = mimetypes.guess_type(str(target))
@@ -98,8 +106,8 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
                 content_type = "application/javascript; charset=utf-8"
             elif target.suffix == ".html":
                 content_type = "text/html; charset=utf-8"
-            elif target.suffix == ".woff2":
-                content_type = "font/woff2"
+            elif target.suffix == ".png":
+                content_type = "image/png"
             elif content_type is None:
                 content_type = "application/octet-stream"
             data = target.read_bytes()
@@ -110,28 +118,37 @@ def make_handler(state: DashboardState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802
+            address, port = self.server.server_address[:2]
+            if address.startswith("127."):
+                allowed = {f"{address}:{port}", f"localhost:{port}"}
+                if port == 80:
+                    allowed.update({address, "localhost"})
+                hosts = self.headers.get_all("Host", [])
+                if len(hosts) != 1 or hosts[0].lower() not in allowed:
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
             parsed = urlparse(self.path)
             if parsed.path == "/api/dashboard":
                 qs = parse_qs(parsed.query)
                 refresh = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
                 try:
                     self._send_json(state.snapshot(refresh=refresh))
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:  # noqa: BLE001
+                    self._send_json({"error": "无法读取研究快照"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
             if parsed.path == "/api/watch":
                 try:
                     self._send_json(state.watch_snapshot())
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:  # noqa: BLE001
+                    self._send_json({"error": "无法读取盯盘数据"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
             if parsed.path == "/api/watch/review":
                 try:
                     self._send_json(state.watch_review())
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                except Exception:  # noqa: BLE001
+                    self._send_json({"error": "无法读取事件复盘"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
 
             if parsed.path == "/api/health":

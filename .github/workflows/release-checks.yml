@@ -1,0 +1,31 @@
+name: Release checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: node --test tests/dashboard-links.test.cjs
+      - run: uv lock --check
+      - run: uv build --out-dir dist/release-check
+      - run: python scripts/check_release.py dist/release-check
+      - run: npm audit --audit-level=high
+        working-directory: mobile/app

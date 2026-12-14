@@ -1,11 +1,13 @@
 // GitHub project sites serve the web export under /<repository>.
 module.exports = ({ config }) => {
-  if (process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1') {
+  const preview = process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
+  if (preview || process.env.PRISM_VARIANT === 'personal') {
+    const suffix = preview ? '.preview' : '.personal';
     config = {
       ...config,
-      name: 'Prism Preview',
-      android: { ...config.android, package: config.android.package + '.preview' },
-      ios: { ...config.ios, bundleIdentifier: config.ios.bundleIdentifier + '.preview' },
+      name: preview ? 'Prism Preview' : 'Prism Personal',
+      android: { ...config.android, package: config.android.package + suffix, allowBackup: false },
+      ios: { ...config.ios, bundleIdentifier: config.ios.bundleIdentifier + suffix },
     };
   }
   const baseUrl = process.env.PRISM_DEMO_BASE;
