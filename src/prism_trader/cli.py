@@ -345,6 +345,32 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_portfolio_risk(args: argparse.Namespace) -> int:
+    from prism_trader.research.portfolio import run
+
+    def unique_pairs(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("输入文件含重复股票代码")
+        return dict(pairs)
+
+    def read_mapping(path):
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_pairs)
+
+    if args.weights:
+        weights = read_mapping(args.weights)
+    else:
+        symbols = load_pool(args.pool or "global_multi_asset", args.pools_file).symbols
+        if not symbols or len(symbols) != len(set(symbols)):
+            raise ValueError("股票池为空或含重复代码")
+        weights = {symbol: 1/len(symbols) for symbol in symbols}
+    shocks = read_mapping(args.shocks) if args.shocks else None
+    if args.shocks and shocks is None:
+        raise ValueError("情景输入不能为空")
+    result = run(args.db, weights, args.end, args.window, shocks)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "ok" else 1
+
+
 def cmd_dashboard(args: argparse.Namespace) -> int:
     from prism_trader.dashboard.server import run_dashboard_server
 
@@ -961,6 +987,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runs", help="查看历次回测记录")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("portfolio-risk", help="只读组合风险贡献、历史尾部损失和压力情景")
+    inputs = p.add_mutually_exclusive_group()
+    inputs.add_argument("--pool", help="等权池，默认 global_multi_asset")
+    inputs.add_argument("--weights", type=Path, help="股票代码到权重的本地 JSON 文件")
+    p.add_argument("--shocks", type=Path, help="所有股票代码到假设收益率的 JSON 文件")
+    p.add_argument("--window", type=int, default=252)
+    p.add_argument("--end", type=_date)
+    p.set_defaults(func=cmd_portfolio_risk)
 
     p = sub.add_parser("dashboard", help="启动 Prism Trader 本地网页看板")
     p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
