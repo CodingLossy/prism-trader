@@ -24,6 +24,8 @@ npm run web
 
 **iOS 和 Android** 在上面的命令中将最后一行换为 `npm start`，用兼容 Expo SDK 58 的客户端扫码。详见[手机安装与私人连接](mobile/app/README.md)。
 
+**独立预览包** 无需启动开发服务器。[下载 Android APK 或 iOS 模拟器应用](docs/native-preview.md)。预览版只展示虚构数据。
+
 **电脑端** 在仓库根目录按[快速开始](#快速开始)运行演示回测。使用盯盘或研究同步前，将 [watch.example.toml](config/watch.example.toml) 复制为 `config/watch.toml` 并替换虚构标的。已有私人配置请保留。
 
 [手机网页与只读 API](mobile/README.md) · [Muse 轻量部署](muse/README.md) · [研究假设](research/hypotheses)
