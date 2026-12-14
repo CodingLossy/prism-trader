@@ -8,7 +8,7 @@ import { answer, examples } from './assistant';
 import Journal from './JournalScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
-const demoOnly = Platform.OS === 'web';
+const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const tabs = ['研究', '盯盘', '状态', '问答', '日记'];
 const connectionTab = 5;
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
