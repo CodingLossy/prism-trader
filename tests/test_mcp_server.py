@@ -74,9 +74,40 @@ def test_all_tools_are_read_only_and_none_can_trade(project):
     assert names == {
         "overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
         "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest",
-        "macro_indicators", "watch_snapshot", "watch_review", "event_insights",
+        "macro_indicators", "watch_snapshot", "watch_review", "event_insights", "research_brief",
     }
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+
+
+def test_research_brief_filters_private_and_expired_data(tmp_path):
+    from datetime import datetime, timedelta
+    from prism_trader.mcp_server import build_server
+    from prism_trader.mobile import BJ
+
+    server = build_server(tmp_path)
+    assert _call(server, "research_brief")["status"] == "missing"
+    now = datetime.now(BJ)
+    folder = tmp_path / "results/daily"
+    folder.mkdir(parents=True)
+    path = folder / f"{now.date()}.json"
+    brief = dict(as_of=(now-timedelta(minutes=5)).isoformat(), halted=True,
+                 expires_at=(now+timedelta(hours=1)).isoformat(), markets={})
+    for market, symbol in (("US", "ABC.US"), ("HK", "700.HK")):
+        row = dict(symbol=symbol, score=80, rank=1, factors={"momentum_20": 0.03},
+                   candidate=True, strengths=[], risks=["risk"], event="event", account="secret")
+        brief["markets"][market] = dict(status="ok", session=str(now.date()), rows=[row])
+    path.write_text(json.dumps(dict(brief=brief, paper="secret")))
+    data = _call(server, "research_brief", {"market": "HK"})
+    assert set(data["markets"]) == {"HK"} and "secret" not in json.dumps(data)
+    assert not data["markets"]["HK"]["rows"][0]["candidate"]
+    brief["expires_at"] = (now-timedelta(minutes=1)).isoformat()
+    path.write_text(json.dumps(dict(brief=brief)))
+    expired = _call(server, "research_brief")
+    assert expired["status"] == "expired" and "markets" not in expired
+    path.write_text("bad json")
+    assert _call(server, "research_brief")["status"] == "invalid"
+    prompt = asyncio.run(server.get_prompt("review_research", {"market": "HK"}))
+    assert "research_brief" in prompt.messages[0].content.text
 
 
 def test_tools_return_data_without_touching_the_database(project):
@@ -156,7 +187,7 @@ def test_stdio_session_end_to_end(project):
 
     tools, res, bt, err = asyncio.run(run())
     assert err.is_error and "库里没有 NOPE.US" in err.content[0].text
-    assert len(tools.tools) == 14
+    assert len(tools.tools) == 15
     assert any(t.name == "event_insights" and t.annotations.read_only_hint for t in tools.tools)
     assert not res.is_error and "P001" in res.content[0].text
     assert not bt.is_error and "探索性回测" in bt.content[0].text

@@ -4,10 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample, validate } from './desk';
+import { answer, examples } from './assistant';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web';
-const tabs = demoOnly ? ['研究', '盯盘', '状态'] : ['研究', '盯盘', '状态', '连接'];
+const tabs = ['研究', '盯盘', '状态', '问答'];
+if (!demoOnly) tabs.push('连接');
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -101,6 +103,30 @@ function Health({ data, now }) {
   });
 }
 
+function Assistant({ data, now }) {
+  const [input, setInput] = useState('');
+  const [question, setQuestion] = useState('');
+  function ask(value) {
+    setInput(value);
+    setQuestion(value.trim());
+  }
+  return <>
+    <Text style={s.note}>本地规则查询，仅使用当前快照。可输入完整股票代码查询风险或资讯。</Text>
+    <TextInput accessibilityLabel="研究问题" style={[s.input, {marginTop: 12}]}
+      value={input} maxLength={150} autoCorrect={false} returnKeyType="search"
+      placeholder="例如，港股有哪些风险？" placeholderTextColor="#597572"
+      onChangeText={setInput} onSubmitEditing={() => ask(input)}/>
+    <Action title="查询快照" selected disabled={!input.trim()} onPress={() => ask(input)}/>
+    {!!question && <View style={s.entry}>
+      <Text style={s.label}>{question}</Text>
+      <Text accessibilityLiveRegion="polite" selectable style={s.body}>{answer(question, data, now)}</Text>
+      <Action title="清空" onPress={() => ask('')}/>
+    </View>}
+    <Text style={s.section}>常用问题</Text>
+    <View style={s.row}>{examples.map(q => <Action key={q} title={q} onPress={() => ask(q)}/>)}</View>
+  </>;
+}
+
 function Desk() {
   const [tab, setTab] = useState(0);
   const [data, setData] = useState(sample);
@@ -123,7 +149,7 @@ function Desk() {
     setBusy(false);
     setData(sample());
     setError(message);
-    open(message ? 3 : 0);
+    open(message ? 4 : 0);
   }
   async function refresh() {
     if (demoOnly || pending.current) return;
@@ -176,8 +202,8 @@ function Desk() {
         </View>
         <Text style={s.label}>{live ? '●  私人快照' : '○  虚构演示'}</Text>
       </View>
-      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '私人服务'][tab]}</Text>
-      {tab !== 3 && <View style={s.meta}>
+      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '私人服务'][tab]}</Text>
+      {tab !== 4 && <View style={s.meta}>
         <Text style={s.note}>本机时间  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
         {!live && now >= Date.parse(data.daily.expires_at) &&
@@ -186,7 +212,8 @@ function Desk() {
       {tab === 0 && <Research daily={data.daily} now={now}/>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
       {tab === 2 && <Health data={data} now={now}/>}
-      {!demoOnly && tab === 3 && <>
+      {tab === 3 && <Assistant data={data} now={now}/>}
+      {!demoOnly && tab === 4 && <>
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
         <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
@@ -220,7 +247,7 @@ const s = StyleSheet.create({
   distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
   count: {fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
   caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
-  nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 5, padding: 12, borderTopWidth: 1,
+  nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 8, borderTopWidth: 1,
     width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: '#d2dcd5'},
   action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
     paddingHorizontal: 12, backgroundColor: '#d9eee2', borderRadius: 12},
