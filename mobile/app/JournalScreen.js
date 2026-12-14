@@ -6,7 +6,7 @@ import { createEntry, journalStore, limit, outcomes, report, reviewEntry } from 
 const labels = ['待复盘', ...outcomes];
 const palette = ['#c5d4d1', '#73e5b1', '#f5ba67', '#b4cff9'];
 
-export default function Journal({ endpoint, demo, seed, Action, s, stamp, scroll }) {
+export default function Journal({ endpoint, offline, demo, seed, Action, s, stamp, scroll }) {
   const store = useMemo(() => journalStore(endpoint ? AsyncStorage : {
     getItem: () => demo.current,
     setItem: (_, value) => { demo.current = value; },
@@ -92,6 +92,7 @@ export default function Journal({ endpoint, demo, seed, Action, s, stamp, scroll
   return <View style={{gap: 12, paddingTop: 12}}>
     <Text style={s.note}>{endpoint
       ? '本机日记 · 按服务地址区分，断开后保留。未加密，请勿记录账户或密钥。'
+      : offline ? '临时日记 · 退出离线文件或重启应用后清空。'
       : '演示日记 · 刷新网页或重启应用后清空，请勿填写私人信息。'}</Text>
     {!mode && <>
       <View style={s.hero}>

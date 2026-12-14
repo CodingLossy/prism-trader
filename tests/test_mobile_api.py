@@ -1,6 +1,8 @@
 import json
+import os
 import shutil
 import sqlite3
+import ssl
 import subprocess
 import threading
 from datetime import datetime, timedelta
@@ -59,6 +61,72 @@ def test_private_and_export(root):
     assert "</script><script>alert" not in page
     assert "connect-src 'none'" in page
     assert "secret" not in page
+
+
+def test_transfer_no_overwrite_and_missing_brief(root, monkeypatch):
+    target = root / "phone.prism.json"
+    state = api.export_json(root, target, NOW)
+    assert state["ready"]
+    raw = target.read_text(encoding="utf8")
+    assert "secret" not in raw and json.loads(raw) == api.summary(root, NOW)
+    with pytest.raises(FileExistsError):
+        api.export_json(root, target, NOW + timedelta(days=1))
+    assert target.read_text(encoding="utf8") == raw
+    with pytest.raises(ValueError):
+        api.export_json(root, root / "watch_state.json", NOW)
+    (root / "results/daily/2026-12-12.json").write_text("{}")
+    assert api.health(api.summary(root, NOW))["daily"]["reason"] == "brief_missing"
+    monkeypatch.setattr(api, "MAX_TRANSFER", 100)
+    with pytest.raises(ValueError):
+        api.export_json(root, root / "large.prism.json", NOW)
+    assert not (root / "large.prism.json").exists()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="mobile client requires Node.js")
+def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
+    trustme = pytest.importorskip("trustme")
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    ca.cert_pem.write_to_path(root / "ca.pem")
+    target = root / "phone.prism.json"
+    api.export_json(root, target, NOW)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(api, "datetime", Clock)
+    script = """
+    const assert = require('node:assert/strict');
+    const { connection } = require('./desk');
+    const { snapshot, requestSummary, landingTab } = require('./bridge');
+    (async () => {
+      const raw = require('node:fs').readFileSync(0, 'utf8');
+      const now = Date.parse(JSON.parse(raw).generated);
+      Date.now = () => now;
+      const file = snapshot(raw);
+      const auth = connection(process.argv[1], 'a'.repeat(40));
+      const result = await requestSummary(fetch, auth);
+      assert.deepEqual(result, file);
+      assert.equal(landingTab(result, now), 0);
+      assert.equal(landingTab(file, now + 3600000), 2);
+      await assert.rejects(requestSummary(fetch, {...auth, key: 'b'.repeat(40)}), {message: 'auth'});
+    })().catch(err => { console.error(err); process.exitCode = 1; });
+    """
+    with ThreadingHTTPServer(("127.0.0.1", 0), api.handler(root, TOKEN)) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            subprocess.run([shutil.which("node"), "-e", script, f"https://127.0.0.1:{server.server_port}"],
+                           check=True, timeout=20, input=target.read_bytes(),
+                           cwd=Path(__file__).resolve().parents[1] / "mobile/app",
+                           env={**os.environ, "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_stale_and_corrupt(root):

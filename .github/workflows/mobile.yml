@@ -23,7 +23,7 @@ jobs:
         run: |
           test ! -e config/watch.toml
           git check-ignore config/watch.toml
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest trustme==1.2.1
       - run: python -m pytest -q tests/test_mobile_api.py tests/test_watch_example.py
         env:
           PYTHONPATH: src

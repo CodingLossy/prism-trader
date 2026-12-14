@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 PRIVATE_SUFFIXES = (".key", ".pem", ".p8", ".p12", ".pfx", ".jks", ".keystore", ".mobileprovision",
-                    ".duckdb", ".duckdb.wal", ".apk", ".ipa")
+                    ".duckdb", ".duckdb.wal", ".apk", ".ipa", ".prism.json")
 RETIRED = {"coast-bg.jpg", "caveat-latin.woff2"}
 
 

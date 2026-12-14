@@ -21,6 +21,7 @@ wheels/
 !.env.example
 *.sqlite
 *.sqlite-*
+*.prism.json
 *.p12
 *.pfx
 *.keystore

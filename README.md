@@ -24,7 +24,7 @@ npm run web
 
 **iOS 和 Android** 在上面的命令中将最后一行换为 `npm start`，用兼容 Expo SDK 58 的客户端扫码。详见[手机安装与私人连接](mobile/app/README.md)。
 
-**Android 安装包** [下载与安装说明](docs/native-preview.md)。Prism Preview 只提供虚构数据。Prism Personal 首次打开也是演示，点右上角「演示 · 连接」接入自己的 HTTPS 采集服务。iOS 现有下载包仅供模拟器演示。
+**Android 安装包** [下载与安装说明](docs/native-preview.md)。Prism Preview 只提供虚构数据。Prism Personal 首次打开也是演示，点右上角「演示 · 连接」，可[离线导入采集机快照](mobile/README.md#离线传到手机)或连接自己的 HTTPS 服务。iOS 现有下载包仅供模拟器演示。
 
 ## 授权与发布状态
 
