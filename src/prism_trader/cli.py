@@ -345,6 +345,17 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_radar(args: argparse.Namespace) -> int:
+    from prism_trader.research.radar import BENCHMARKS, run
+
+    markets = list(BENCHMARKS) if args.market == "ALL" else [args.market]
+    pool = load_pool(args.pool, args.pools_file)
+    report = run(args.db, pool.symbols, markets, args.end, args.validate)
+    report["pool"] = pool.name
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+    return int(all(group["status"] == "unavailable" for group in report["markets"].values()))
+
+
 def cmd_portfolio_risk(args: argparse.Namespace) -> int:
     from prism_trader.research.portfolio import run
 
@@ -987,6 +998,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runs", help="查看历次回测记录")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("radar", help="只读市场趋势、广度与波动状态")
+    p.add_argument("--pool", default="broad")
+    p.add_argument("--market", type=str.upper, choices=["US", "HK", "ALL"], default="ALL")
+    p.add_argument("--end", type=_date)
+    p.add_argument("--validate", action="store_true", help="按 20 日滚动比较波动率估计误差")
+    p.set_defaults(func=cmd_radar)
 
     p = sub.add_parser("portfolio-risk", help="只读组合风险贡献、历史尾部损失和压力情景")
     inputs = p.add_mutually_exclusive_group()
