@@ -12,8 +12,8 @@ function sample(now = Date.now()) {
   return {
     schema: 'prism.desk.v1', generated: at,
     daily: { ...base, halted: false, markets: {
-      US: { status: 'ok', rows: rows.slice(0, 2) },
-      HK: { status: 'ok', rows: rows.slice(2) },
+      US: { status: 'ok', rows: rows.slice(0, 2).map((r, i) => ({...r, rank: i + 1})) },
+      HK: { status: 'ok', rows: [{...rows[2], rank: 1}] },
     } },
     watch: { ...base, stocks: rows.map(r => ({ ...r, expires_at, quote_at: at })),
       news: rows.map(r => ({ symbol: r.symbol, title: r.event, source: '虚构公告' })) },
