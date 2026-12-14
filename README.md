@@ -48,6 +48,10 @@ npm run web
 
 演示日记仅在当前会话保留。私人服务日记保存在手机本地，未加密，不会发给 MCP 或采集机。详见[保存与删除规则](mobile/app/README.md#决策日记)。
 
+## 市场环境雷达
+
+运行 `uv run prism-trader radar` 查看美股和港股各自的趋势、波动分位、回撤和样本池广度。用 `--market HK` 或 `--market US` 单独查询。需要比较波动模型时再加 `--validate`。详见[雷达计算与验证](research/radar_validation.md)。
+
 ## 查看组合风险
 
 运行 `uv run prism-trader portfolio-risk` 查看默认八资产等权组合的风险贡献、相关性与尾部损失。也可传入本地权重和假设冲击，详见[使用说明与验证](research/portfolio_risk_validation.md)。
