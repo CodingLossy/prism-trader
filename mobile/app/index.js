@@ -7,11 +7,13 @@ import { breadth, connection, fresh, sample } from './desk';
 import { diagnosis, landingTab, requestSummary } from './bridge';
 import { answer, examples } from './assistant';
 import Journal from './JournalScreen';
+import PlanScreen from './PlanScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const tabs = ['研究', '盯盘', '状态', '问答', '日记'];
 const connectionTab = 5;
+const plansTab = 6;
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -241,7 +243,7 @@ function Desk() {
             <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
           </Pressable>}
       </View>
-      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '数据来源'][tab]}</Text>
+      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '数据来源', '版本与权益'][tab]}</Text>
       {tab < 4 && <View style={s.meta}>
         <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
@@ -250,7 +252,11 @@ function Desk() {
       </View>}
       {tab === 0 && <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
-      {tab === 2 && <Health data={data} now={now}/>}
+      {tab === 2 && <>
+        <Action title="免费版 · 查看套餐权益" onPress={() => open(plansTab)}/>
+        <Health data={data} now={now}/>
+      </>}
+      {tab === plansTab && <PlanScreen Action={Action} s={s} back={() => open(2)}/>}
       {tab === 3 && <Assistant data={data} now={now}/>}
       {tab === 4 && <Journal key={offline ? 'file' : session.current?.endpoint || 'demo'} endpoint={session.current?.endpoint}
         offline={offline} demo={offline ? fileJournal : demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
@@ -279,10 +285,10 @@ function Desk() {
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
       </>}
-      {tab !== 4 && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
+      {tab !== 4 && tab !== plansTab && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
     <View style={s.nav}>{tabs.map((name,i) => <Action key={name} title={name}
-      selected={tab === i} onPress={() => open(i)}/>)}</View>
+      selected={tab === i || (tab === plansTab && i === 2)} onPress={() => open(i)}/>)}</View>
   </SafeAreaView>;
 }
 
