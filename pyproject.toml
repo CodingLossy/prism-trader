@@ -3,6 +3,8 @@ name = "prism-trader"
 version = "0.1.0"
 description = "美股和港股量化研究系统（NautilusTrader 底座 + 长桥数据）"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
 authors = [
     { name = "Theodore Yin", email = "x19169738916@163.com" }
 ]
@@ -22,6 +24,10 @@ prism-trader = "prism_trader:main"
 [build-system]
 requires = ["uv_build>=0.11.32,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-exclude = ["**/coast-bg.jpg", "**/caveat-latin.woff2"]
+wheel-exclude = ["**/coast-bg.jpg", "**/caveat-latin.woff2"]
 
 [dependency-groups]
 dev = [

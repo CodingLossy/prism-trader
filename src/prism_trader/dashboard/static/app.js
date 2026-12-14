@@ -9,6 +9,16 @@ let watchSort = { key: null, dir: -1 };
 const MARKET_LABEL = { US: "美股", HK: "港股" };
 const CURVE_COLORS = { strategy: "#a7f3d0", bh: "#bae6fd" };
 
+function newsUrl(value) {
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return "";
+  try {
+    const url = new URL(value);
+    return url.username || url.password ? "" : url.href;
+  } catch {
+    return "";
+  }
+}
+
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -1021,8 +1031,9 @@ function renderWatchNewsList(w) {
       const tags = (n.tags || [])
         .map((t) => `<span class="news-tag">#${esc(t)}</span>`)
         .join("");
-      const titleHtml = n.url
-        ? `<a class="news-headline" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`
+      const url = newsUrl(n.url);
+      const titleHtml = url
+        ? `<a class="news-headline" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`
         : `<span class="news-headline">${esc(n.title)}</span>`;
       return `
         <article class="watch-news-item">
@@ -1086,7 +1097,8 @@ function renderLiveWatch(w) {
         .slice(0, 8)
         .map((a) => {
           const cls = a.level === "紧急" ? "is-danger" : a.level === "机会" ? "is-good" : "is-warn";
-          const link = a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">原文 ↗</a>` : "";
+          const url = newsUrl(a.url);
+          const link = url ? ` <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">原文 ↗</a>` : "";
           return `<div class="watch-alert-row"><span class="w-badge ${cls}">${esc(a.level)}</span> <b>${esc(a.symbol)}</b> ${esc(a.message)}${link}</div>`;
         })
         .join("");

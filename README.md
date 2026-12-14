@@ -24,7 +24,11 @@ npm run web
 
 **iOS 和 Android** 在上面的命令中将最后一行换为 `npm start`，用兼容 Expo SDK 58 的客户端扫码。详见[手机安装与私人连接](mobile/app/README.md)。
 
-**独立预览包** 无需启动开发服务器。[下载 Android APK 或 iOS 模拟器应用](docs/native-preview.md)。预览版只展示虚构数据。
+**Android 安装包** [下载与安装说明](docs/native-preview.md)。Prism Preview 只提供虚构数据。Prism Personal 首次打开也是演示，点右上角「演示 · 连接」接入自己的 HTTPS 采集服务。iOS 现有下载包仅供模拟器演示。
+
+## 授权与发布状态
+
+原创软件代码采用 [Apache License 2.0](LICENSE)。行情、公告、新闻、研究样本及依赖的授权单独核实，详见[第三方说明](THIRD_PARTY.md)。当前仍为开发版本。正式分发前请阅读[发布检查和已知问题](SECURITY.md)及[隐私说明](PRIVACY.md)。
 
 **电脑端** 在仓库根目录按[快速开始](#快速开始)运行演示回测。使用盯盘或研究同步前，将 [watch.example.toml](config/watch.example.toml) 复制为 `config/watch.toml` 并替换虚构标的。已有私人配置请保留。
 

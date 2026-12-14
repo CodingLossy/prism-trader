@@ -133,7 +133,26 @@ def test_server_is_read_only(env):
     try:
         data = json.load(urllib.request.urlopen(f"{base}/api/dashboard"))
         assert data["meta"]["pool"] == "t"
-        assert urllib.request.urlopen(f"{base}/").status == 200
+        with urllib.request.urlopen(f"{base}/") as home:
+            assert home.status == 200
+            assert "frame-ancestors 'none'" in home.headers["Content-Security-Policy"]
+            assert home.headers["Referrer-Policy"] == "no-referrer"
+        for asset in ("assets/prism.png", "styles.css", "app.js"):
+            with urllib.request.urlopen(f"{base}/{asset}") as response:
+                assert response.status == 200
+        with pytest.raises(urllib.error.HTTPError) as wrong_host:
+            urllib.request.urlopen(urllib.request.Request(base, headers={"Host": "unrelated.invalid"}))
+        assert wrong_host.value.code == 403
+        for asset in ("assets/coast-bg.jpg", "assets/caveat-latin.woff2"):
+            with pytest.raises(urllib.error.HTTPError) as hidden:
+                urllib.request.urlopen(f"{base}/{asset}")
+            assert hidden.value.code == 404
+        def broken_snapshot(refresh=False):
+            raise ValueError("private-path")
+        state.snapshot = broken_snapshot
+        with pytest.raises(urllib.error.HTTPError) as failed:
+            urllib.request.urlopen(f"{base}/api/dashboard")
+        assert failed.value.code == 500 and b"private-path" not in failed.value.read()
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(urllib.request.Request(f"{base}/api/recommendations/generate", data=b"{}"))
         assert e.value.code == 501  # 没有任何写接口
