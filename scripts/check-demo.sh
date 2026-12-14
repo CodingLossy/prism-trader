@@ -7,6 +7,7 @@ for page in index.html en.html demo.html; do
   if [[ "$page" != demo.html ]]; then
     grep -q 'href="demo.html"' <<< "$html"
     grep -q 'issues/new?' <<< "$html"
+    grep -q 'id="plans"' <<< "$html"
   fi
 done
 curl -fsS -o /dev/null "${url}site.css"

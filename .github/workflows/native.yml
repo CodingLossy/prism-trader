@@ -88,6 +88,7 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as package:
               bundle = package.read('assets/index.android.bundle')
           assert '虚构演示'.encode('utf-16le') in bundle
+          assert '查看套餐权益'.encode('utf-16le') in bundle
           assert ('访问令牌'.encode('utf-16le') in bundle) == (sys.argv[2] == 'personal')
           assert ('选择快照文件'.encode('utf-16le') in bundle) == (sys.argv[2] == 'personal')
           PY

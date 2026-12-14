@@ -67,7 +67,18 @@ meter::-webkit-meter-bar {background: #42615e; border: none}
 meter::-webkit-meter-optimum-value {background: var(--mint)}
 meter::-moz-meter-bar {background: var(--mint)}
 .note p {color: var(--paper); margin-top: .35rem}
-#workflow, .bottom, footer {border-top: 1px solid var(--rule)}
+#workflow, #plans, .bottom, footer {border-top: 1px solid var(--rule)}
+#plans {padding: 3rem 0}
+#plans p {margin: .6rem 0 1rem}
+.tiers {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; margin-top: 2rem}
+.tier {border-top: 1px solid var(--rule); padding-top: 1rem}
+.tier h3 {display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; margin: 0 0 .5rem}
+.tier strong {font-size: 1.5rem; font-variant-numeric: tabular-nums; margin-right: .6rem}
+.tier small {display: inline-block; font-weight: 500}
+.tier summary {padding: .75rem 0; cursor: pointer; font-weight: 600}
+.tier summary:focus-visible {outline: 3px solid #aa4c0c}
+.tier ul {padding-left: 1.25rem; margin: 0 0 .7rem}
+.tier li {margin: .3rem 0}
 #workflow, .bottom {align-items: start; padding: 3.4rem 0}
 #workflow {grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.5rem}
 #workflow h2 {margin-top: .6rem}
@@ -77,7 +88,7 @@ code {display: block; background: #e4ede5; padding: 1rem; margin: 1rem 0; overfl
 footer {padding: 1.6rem 0; font-size: .87rem}
 @media (max-width: 880px) {
   body {max-width: 620px}
-  .hero, #workflow, .bottom {grid-template-columns: 100%; gap: 2rem}
+  .hero, #workflow, .bottom, .tiers {grid-template-columns: 100%; gap: 2rem}
   h1 {font-size: clamp(2.55rem, 9vw, 4.15rem)}
   .hero {padding: 2.6rem 0}
 }

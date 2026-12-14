@@ -1,4 +1,5 @@
 const { sample } = require('./desk');
+const { tiers, plans, price, additions } = require('./plans');
 
 const repo = 'https://github.com/CodingLossy/prism-trader';
 const content = {
@@ -44,6 +45,37 @@ const content = {
   },
 };
 
+function renderPlans(lang) {
+  const en = lang === 'en';
+  const locale = en ? 'en' : 'zh';
+  const notes = en
+    ? ['Available across the project. Some tools require desktop or Personal.', 'Includes Free. Additional tools are planned.', 'Includes Pro. Bespoke development quoted separately.']
+    : ['覆盖整个项目，部分功能需电脑端或个人版。', '包含免费版，以下为新增功能规划。', '包含基础版，独立定制开发另行报价。'];
+  return `<section id="plans" aria-labelledby="plans-heading">
+    <h2 id="plans-heading">${en ? 'Compare plans' : '版本与权益'}</h2>
+    <p>${en ? 'Local tools remain free. Pro and Custom prices are indicative only. No subscriptions or payments are available.'
+      : '现有本地功能继续免费。基础版与定制版仅展示参考价格，暂未开放订阅和支付。'}</p>
+    <div class="tiers">${tiers.map((id, i) => {
+      const free = id === 'free';
+      const items = additions(id);
+      const label = free ? (en ? 'Available' : '当前可用') : (en ? 'Planned' : '规划中');
+      return `<div class="tier">
+        <h3>${plans[id][locale]} <small>${label}</small></h3>
+        <strong>${price(id, 'monthly', locale)}</strong>
+        ${free ? '' : `<small>${price(id, 'yearly', locale)}</small>`}
+        <p>${notes[i]}</p>
+        <details>
+          <summary>${en ? 'View features' : '查看权益'} (${items.length})</summary>
+          <ul>${items.map(item => `<li>${item[locale]}${free && !item.available ?
+            (en ? ' (planned)' : '（规划中）') : ''}</li>`).join('')}</ul>
+        </details>
+        ${free ? `<a href="demo.html">${content[lang].demo} →</a>` :
+          `<a href="#services">${en ? 'Share a request' : '反馈需求'} ↓</a>`}
+      </div>`;
+    }).join('')}</div>
+  </section>`;
+}
+
 function renderSite(lang, icon) {
   const t = content[lang];
   const other = lang === 'en' ? 'index.html' : 'en.html';
@@ -70,7 +102,7 @@ function renderSite(lang, icon) {
 </head>
 <body>
   <header><strong><img src="${icon}" width="36" height="36" alt="">Prism Trader</strong>
-    <nav><a href="#workflow">${t.workflow}</a><a href="#services">${t.support}</a>
+    <nav><a href="#workflow">${t.workflow}</a><a href="#plans">${lang === 'en' ? 'Plans' : '套餐'}</a><a href="#services">${t.support}</a>
       <a href="${other}" lang="${lang === 'en' ? 'zh-CN' : 'en'}">${t.other}</a></nav>
   </header>
   <main>
@@ -93,6 +125,7 @@ function renderSite(lang, icon) {
     <section id="workflow" aria-label="${t.workflow}">
       ${t.steps.map(([title, description], i) => `<div><b>0${i+1}</b><h2>${title}</h2><p>${description}</p></div>`).join('')}
     </section>
+    ${renderPlans(lang)}
     <section class="bottom">
       <div><h2>${t.setup}</h2><p>${t.setupText}</p>
         <code>docker compose up --build -d --wait</code>
