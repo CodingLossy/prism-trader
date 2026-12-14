@@ -5,11 +5,12 @@ import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample, validate } from './desk';
 import { answer, examples } from './assistant';
+import Journal from './JournalScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web';
-const tabs = ['研究', '盯盘', '状态', '问答'];
-if (!demoOnly) tabs.push('连接');
+const tabs = ['研究', '盯盘', '状态', '问答', '日记'];
+const connectionTab = 5;
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -21,7 +22,7 @@ function Action({ title, onPress, selected, disabled }) {
   </Pressable>;
 }
 
-function Research({ daily, now }) {
+function Research({ daily, now, write }) {
   const [market, setMarket] = useState('全部');
   const counts = breadth(daily, now, market);
   if (!fresh(daily, now)) return <Text style={s.note}>日报缺失或过期，请检查采集状态。</Text>;
@@ -60,6 +61,10 @@ function Research({ daily, now }) {
               {pct(r.change_20_pct)}</Text>　{r.strengths.join(' · ')}</Text>
             {!!r.risks.length && <Text style={s.warning}>留意  {r.risks.join(' · ')}</Text>}
             {!!r.event && <Text style={s.body}>{String(r.event)}</Text>}
+            <Pressable accessibilityRole="button" accessibilityLabel={'记录判断 ' + r.symbol}
+              style={s.link} onPress={() => write(r.symbol)}>
+              <Text style={s.linkText}>记录判断  ＋</Text>
+            </Pressable>
           </View>)}
       </View>;
     })}
@@ -135,10 +140,13 @@ function Desk() {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [seed, setSeed] = useState('');
+  const demoJournal = useRef(null);
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
   const live = !!session.current;
 
-  function open(i) {
+  function open(i, symbol = '') {
+    setSeed(symbol);
     setTab(i);
     setKey('');
     scroll.current?.scrollTo({y: 0, animated: false});
@@ -149,7 +157,7 @@ function Desk() {
     setBusy(false);
     setData(sample());
     setError(message);
-    open(message ? 4 : 0);
+    open(message ? connectionTab : 0);
   }
   async function refresh() {
     if (demoOnly || pending.current) return;
@@ -200,20 +208,25 @@ function Desk() {
           <Image source={require('./icon.png')} style={s.logo}/>
           <Text style={s.brand}>Prism Trader</Text>
         </View>
-        <Text style={s.label}>{live ? '●  私人快照' : '○  虚构演示'}</Text>
+        {demoOnly ? <Text style={s.label}>○ 虚构演示</Text> :
+          <Pressable accessibilityRole="button" style={s.link} onPress={() => open(connectionTab)}>
+            <Text style={s.linkText}>{live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
+          </Pressable>}
       </View>
-      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '私人服务'][tab]}</Text>
-      {tab !== 4 && <View style={s.meta}>
+      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '私人服务'][tab]}</Text>
+      {tab < 4 && <View style={s.meta}>
         <Text style={s.note}>本机时间  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
         {!live && now >= Date.parse(data.daily.expires_at) &&
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
-      {tab === 0 && <Research daily={data.daily} now={now}/>}
+      {tab === 0 && <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
       {tab === 2 && <Health data={data} now={now}/>}
       {tab === 3 && <Assistant data={data} now={now}/>}
-      {!demoOnly && tab === 4 && <>
+      {tab === 4 && <Journal key={session.current?.endpoint || 'demo'} endpoint={session.current?.endpoint}
+        demo={demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
+      {!demoOnly && tab === connectionTab && <>
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
         <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
@@ -228,7 +241,7 @@ function Desk() {
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
       </>}
-      <Text style={s.footer}>{live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>
+      {tab !== 4 && <Text style={s.footer}>{live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
     <View style={s.nav}>{tabs.map((name,i) => <Action key={name} title={name}
       selected={tab === i} onPress={() => open(i)}/>)}</View>
@@ -253,6 +266,8 @@ const s = StyleSheet.create({
     paddingHorizontal: 12, backgroundColor: '#d9eee2', borderRadius: 12},
   selected: {backgroundColor: green},
   label: {color: ink, fontSize: 15, fontWeight: '700'},
+  link: {minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start'},
+  linkText: {color: green, fontSize: 15, fontWeight: '700'},
   section: {fontSize: 16, fontWeight: '700', color: green, marginTop: 25, marginBottom: 6},
   entry: {borderBottomWidth: 1, borderColor: '#d2dcd5', paddingVertical: 16, gap: 6},
   symbol: {color: ink, fontSize: 20, fontWeight: '800', flexShrink: 1},
