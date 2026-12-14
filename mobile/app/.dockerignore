@@ -10,4 +10,6 @@
 !journal.js
 !JournalScreen.js
 !verify-demo.cjs
+!site.cjs
+!site.css
 !nginx.conf

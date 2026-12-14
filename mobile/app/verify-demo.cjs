@@ -24,5 +24,9 @@ const demo = html.replace('lang="en"', 'lang="zh-CN"')
   .replace('<title>Prism Trader</title>', '<title>Prism Trader · 虚构数据演示</title>')
   .replace('You need to enable JavaScript to run this app.', '请启用 JavaScript 查看演示。');
 assert(demo.includes(policy));
-fs.writeFileSync(page, demo);
+const { renderSite } = require('./site.cjs');
+fs.writeFileSync(path.join(dir, 'demo.html'), demo);
+fs.copyFileSync(path.join(__dirname, 'site.css'), path.join(dir, 'site.css'));
+fs.writeFileSync(page, renderSite('zh-CN', icon));
+fs.writeFileSync(path.join(dir, 'en.html'), renderSite('en', icon));
 console.log('Checked static demo at ' + (base || '/'));

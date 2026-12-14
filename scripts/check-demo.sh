@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 url=$1
-curl --retry 5 --retry-connrefused -fsS "$url" | grep -q "connect-src 'none'"
+for page in index.html en.html demo.html; do
+  html=$(curl --retry 5 --retry-connrefused -fsS "$url$page")
+  grep -q "connect-src 'none'" <<< "$html"
+  if [[ "$page" != demo.html ]]; then
+    grep -q 'href="demo.html"' <<< "$html"
+    grep -q 'issues/new?' <<< "$html"
+  fi
+done
+curl -fsS -o /dev/null "${url}site.css"
 dom=$(mktemp)
 trap 'rm -f "$dom"' EXIT
 google-chrome --headless --disable-gpu --window-size=390,844 --virtual-time-budget=2500 \
-  --dump-dom "$url" > "$dom"
+  --dump-dom "${url}demo.html" > "$dom"
 grep -q '虚构演示' "$dom"
 grep -q 'ORBIT.US' "$dom"
 grep -q '记录判断' "$dom"
