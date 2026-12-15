@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from prism_trader.data.store import BarStore
+from prism_trader.data.daily import DailySource
 from prism_trader.markets import split_symbol
 
 
@@ -121,22 +121,20 @@ def analyze(prices, mapping, window=252, shocks=None):
                 validation=validation(daily, weights, window))
 
 
-def run(db, mapping, end=None, window=252, shocks=None):
+def run(db, mapping, end=None, window=252, shocks=None, *, daily=DailySource()):
     market, _ = portfolio_weights(mapping)
     benchmark = {"US": "SPY.US", "HK": "2800.HK"}[market]
     symbols = sorted(set(mapping) | {benchmark})
-    with BarStore(db, read_only=True) as store:
-        frames = store.load(symbols, adjust="ratio", source="derived", end=end, as_of=pd.Timestamp.now(tz="UTC"))
-        flags = store.flags(list(mapping), end=end)
+    frames, flags, info = daily.load(db, symbols, as_of=pd.Timestamp.now(tz="UTC"), end=end)
     closes = {}
     for symbol, frame in frames.items():
         if frame.empty:
-            raise ValueError(f"{symbol} 缺少等比复权日线")
+            raise ValueError(f"{symbol} 缺少指定来源的复权日线")
         frame.index = frame.index.tz_convert(split_symbol(symbol)[1].tz).tz_localize(None).normalize()
         closes[symbol] = frame.close
     prices = pd.DataFrame(closes).sort_index()
     prices.loc[prices[benchmark].isna(), :] = np.nan
-    for symbol, group in flags.groupby("symbol"):
+    for symbol, group in flags[flags.symbol.isin(mapping)].groupby("symbol"):
         prices.loc[prices.index.isin(pd.to_datetime(group.trade_date)), symbol] = np.nan
     result = analyze(prices, mapping, window, shocks)
-    return dict(result, calendar_proxy=benchmark, data_mode="latest_revisions")
+    return dict(result, calendar_proxy=benchmark, data_mode="latest_revisions", daily=info)

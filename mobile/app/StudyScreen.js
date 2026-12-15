@@ -153,6 +153,9 @@ export default function StudyScreen({study, now, s, Action, children, initialPag
   const ready = usable(study, now);
   const symbols = ready ? Object.keys(study.stocks) : [];
   const symbol = selected || symbols[0];
+  const stock = ready && study.stocks[symbol];
+  const coverage = ready && study.daily &&
+    [null, study.radar, stock?.analog, study.risk, stock?.events, study.journal][page]?.daily;
   return <>
     <View style={styles.tabs}>{sections.map((label,i) =>
       <Pressable key={label} accessibilityRole="button" accessibilityState={{selected:i===page}}
@@ -164,6 +167,12 @@ export default function StudyScreen({study, now, s, Action, children, initialPag
         study.status==='invalid' ? '研究数据格式异常，其他栏目仍可查看。' : '研究快照已过期，请重新生成。'}</Text> :
       <View style={styles.content}>
         <Text style={s.note}>计算于 {new Date(study.at).toLocaleString('zh-CN')} · 请核对行情截止日</Text>
+        {study.daily && <Text style={s.note}>日线 · {study.daily.kind} / {study.daily.source} ·
+          {study.daily.adjust === 'ratio' ? ' 等比复权' : ' 前复权（可能影响收益率）'}
+          {study.daily.source === 'demo' ? ' · 虚构数据' : ''}</Text>}
+        {coverage?.requested != null && <Text style={s.note}>
+          有日线的标的 {coverage.available} / {coverage.requested} · 相对同市场日期并集缺 {coverage.missing_vs_market_union} 行
+        </Text>}
         {(page===2 || page===4) && <ScrollView horizontal contentContainerStyle={{gap:8}}>
           {symbols.map(k => <Action key={k} title={k} selected={symbol===k} onPress={() => setSelected(k)}/>)}
         </ScrollView>}

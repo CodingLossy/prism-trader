@@ -10,7 +10,7 @@ from statistics import median
 import numpy as np
 import pandas as pd
 
-from prism_trader.data.store import BarStore
+from prism_trader.data.daily import DailySource
 from prism_trader.markets import open_timestamp, split_symbol
 
 BENCHMARK = {"US": "SPY.US", "HK": "2800.HK"}
@@ -134,21 +134,19 @@ def review(rows, frames, now_ms, details=False):
     return result
 
 
-def run(db, backup, details=False):
+def run(db, backup, details=False, *, daily=DailySource()):
     now = pd.Timestamp.now(tz="UTC")
     now_ms = now.value // 1_000_000
     rows = read_backup(backup, now_ms)
     if not rows:
-        return review([], {}, now_ms, details)
-    if not db.is_file():
+        return dict(review([], {}, now_ms, details), daily=daily.describe())
+    if not daily.available(db):
         raise ValueError("本地行情库不存在")
     symbols = {row[2] for row in rows}
     symbols.update(BENCHMARK[s.rsplit(".", 1)[1]] for s in list(symbols))
-    with BarStore(db, read_only=True) as store:
-        frames = store.load(sorted(symbols), adjust="ratio", source="derived", as_of=now)
-        flags = store.flags(sorted(symbols))
+    frames, flags, info = daily.load(db, sorted(symbols), as_of=now)
     for symbol, frame in frames.items():
         frame.index = pd.Index(frame.index.tz_convert(split_symbol(symbol)[1].tz).date)
         marked = pd.to_datetime(flags.loc[flags.symbol == symbol, "trade_date"]).dt.date
         frame.loc[frame.index.isin(marked), :] = math.nan
-    return review(rows, frames, now_ms, details)
+    return dict(review(rows, frames, now_ms, details), daily=info)

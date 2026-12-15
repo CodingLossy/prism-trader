@@ -6,6 +6,8 @@
 
 ## 研究面板
 
+个人版导出或启动服务时，可在 `--study` 后加 `--daily-file data/bars.csv` 或 `--daily-file data/bars.parquet`。电脑读取日线，手机仅接收研究快照。更换文件后重新导出或重启服务。[日线格式与校验](../docs/daily-research.md)
+
 新版 App 在「首页 → 每日简报」中提供六个栏目。旧版快照仍可查看日报。启用研究面板时，在项目根目录执行以下命令之一。
 
 ```sh
