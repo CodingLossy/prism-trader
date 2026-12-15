@@ -5,6 +5,8 @@ import sqlite3
 import ssl
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -101,7 +103,7 @@ def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
     script = """
     const assert = require('node:assert/strict');
     const { connection } = require('./desk');
-    const { snapshot, requestSummary, landingTab } = require('./bridge');
+    const { snapshot, requestSummary, landingTab, pair, revoke } = require('./bridge');
     (async () => {
       const raw = require('node:fs').readFileSync(0, 'utf8');
       const now = Date.parse(JSON.parse(raw).generated);
@@ -113,9 +115,17 @@ def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
       assert.equal(landingTab(result, now), 0);
       assert.equal(landingTab(file, now + 3600000), 'health');
       await assert.rejects(requestSummary(fetch, {...auth, key: 'b'.repeat(40)}), {message: 'auth'});
+      const invitation = connection(process.argv[1], process.env.TEST_INVITE);
+      const session = await pair(fetch, invitation);
+      assert.deepEqual(await requestSummary(fetch, session), file);
+      await assert.rejects(pair(fetch, invitation), {message:'pair'});
+      await revoke(fetch, session);
+      await assert.rejects(requestSummary(fetch, session), {message:'auth'});
+      assert.deepEqual(await requestSummary(fetch, auth), file);
     })().catch(err => { console.error(err); process.exitCode = 1; });
     """
-    with ThreadingHTTPServer(("127.0.0.1", 0), api.handler(root, TOKEN)) as server:
+    pairing = api.Pairing()
+    with ThreadingHTTPServer(("127.0.0.1", 0), api.handler(root, TOKEN, pairing=pairing)) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -123,7 +133,7 @@ def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
             subprocess.run([shutil.which("node"), "-e", script, f"https://127.0.0.1:{server.server_port}"],
                            check=True, timeout=20, input=target.read_bytes(),
                            cwd=Path(__file__).resolve().parents[1] / "mobile/app",
-                           env={**os.environ, "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
+                           env={**os.environ, "TEST_INVITE": pairing.code, "NODE_EXTRA_CA_CERTS": str(root / "ca.pem")})
         finally:
             server.shutdown()
             thread.join()
@@ -148,6 +158,57 @@ def test_coverage(root):
     db.close()
     counts = api.coverage(root)
     assert counts["signals"] == counts["settled_20d"] == 1
+
+
+def test_pairing_expiry_and_single_use(monkeypatch):
+    now = [0]
+    monkeypatch.setattr(api.time, "monotonic", lambda: now[0])
+    invitation = api.Pairing()
+    header = ("Pair " + invitation.code).encode()
+    now[0] = 300
+    assert invitation.exchange(header) is None
+    invitation = api.Pairing()
+    header = ("Pair " + invitation.code).encode()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        sessions = list(filter(None, pool.map(invitation.exchange, [header] * 4)))
+    assert len(sessions) == 1
+    auth = ("Bearer " + sessions[0]).encode()
+    assert invitation.authorized(auth)
+    now[0] += 12 * 3600
+    assert not invitation.authorized(auth)
+
+
+def test_pair_only_server_revocation_and_scope(root):
+    pairing = api.Pairing()
+    code = pairing.code
+    with ThreadingHTTPServer(("127.0.0.1", 0), api.handler(root, "", pairing=pairing)) as http:
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def call(method, path, auth, status):
+                with closing(HTTPConnection("127.0.0.1", http.server_port, timeout=4)) as conn:
+                    conn.request(method, path, headers={"Authorization": auth})
+                    response = conn.getresponse()
+                    body = response.read()
+                    assert response.status == status
+                    assert response.getheader("Cache-Control") == "no-store"
+                    assert code.encode() not in body
+                    return json.loads(body)
+
+            call("GET", "/v1/summary", "Bearer ", 401)
+            call("GET", "/v1/summary", "Pair " + code, 401)
+            call("POST", "/v1/pair?code=bad", "Pair " + code, 404)
+            call("POST", "/v1/pair", "Pair wrong", 401)
+            session = call("POST", "/v1/pair", "Pair " + code, 200)["session"]
+            call("POST", "/v1/pair", "Pair " + code, 401)
+            auth = "Bearer " + session
+            assert session not in json.dumps(call("GET", "/v1/summary", auth, 200))
+            call("DELETE", "/v1/pair", "Bearer wrong", 401)
+            call("DELETE", "/v1/pair", auth, 200)
+            call("GET", "/v1/summary", auth, 401)
+        finally:
+            http.shutdown()
+            thread.join()
 
 
 def test_server(tmp_path):

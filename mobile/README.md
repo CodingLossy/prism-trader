@@ -6,7 +6,7 @@
 
 ## 研究面板
 
-个人版导出或启动服务时，可在 `--study` 后加 `--daily-file data/bars.csv` 或 `--daily-file data/bars.parquet`。电脑读取日线，手机仅接收研究快照。更换文件后重新导出或重启服务。[日线格式与校验](../docs/daily-research.md)
+个人版导出或启动服务时，可在 `--study` 后加 `--daily-file data/bars.csv` 或 `--daily-file data/bars.parquet`。电脑读取日线，手机仅接收研究快照。更新文件后重新导出，在线服务会在下一次授权请求时检测更新。[日线格式与校验](../docs/daily-research.md)
 
 新版 App 在「首页 → 每日简报」中提供六个栏目。旧版快照仍可查看日报。启用研究面板时，在项目根目录执行以下命令之一。
 
@@ -16,7 +16,7 @@ uv run python -m prism_trader.mobile_api --study AAPL.US --weights data/weights.
 uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --serve
 ```
 
-在线模式需先按下文设置 PRISM_MOBILE_TOKEN 和私人 HTTPS 入口。研究汇总只在已授权的 summary 请求时计算，缓存 15 分钟，首个请求或缓存失效时可能较慢。health 和 check 仍只判断原有采集状态。即使日报未就绪，独立研究面板也可能可用。命令不会刷新行情。
+在线模式需要私人 HTTPS 入口。可以使用一次性配对码，也可保留原有 PRISM_MOBILE_TOKEN。研究汇总只在已授权的 summary 请求时计算，缓存 15 分钟，首个请求或缓存失效时可能较慢。health 和 check 仍只判断原有采集状态。即使日报未就绪，独立研究面板也可能可用。命令不会刷新行情。
 
 - `--study` 可重复指定 1 到 6 个标的。雷达使用 broad 池。走势默认展示本股历史，允许对照相似片段。每个交易日分别计算分位数，浅色范围并不保证未来收益落在其中。风控、交易和订阅状态不会因此改变。
 - 风险默认展示 global_multi_asset 等权示例，和个人持仓无关。指定 `--weights` 后显示[自定义组合](../research/portfolio_risk_validation.md)的风险摘要，含代码和风险贡献。只向可信设备提供。
@@ -56,6 +56,10 @@ uv run python -m prism_trader.mobile_api --export-json $file
 | `watch.status = expired` | 核对盯盘进程、交易时段和最后采集时间。导出文件不会延长 15 分钟的时效。 |
 | `research.status = missing` | 核对研究同步是否生成 results/research_sync.json。该栏允许缺省。 |
 | 在线服务提示令牌无效 | 核对代理是否传递 Authorization，以及当前进程使用的移动令牌。 |
+
+### 手机配对与同步
+
+使用个人版时，可在采集机交互终端运行 `uv run python -m prism_trader.mobile_api --serve --pair`，在「我的 → 数据来源」输入私人 HTTPS 根地址和终端显示的配对码。仅配对模式额外开放 POST 和 DELETE /v1/pair。详情见[个人行情源与手机配对](../docs/private-sync.md)。
 
 ### 本机预览
 

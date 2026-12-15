@@ -8,6 +8,8 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
+import time
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -208,8 +210,38 @@ def render(snapshot=None):
     return page.replace("SNAPSHOT_JSON", encode(snapshot).replace("<", "\\u003c"))
 
 
-def handler(root, token, study_provider=None):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+class Pairing:
+    """One short-lived invitation and one revocable read-only session per process."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.code = "pt1_" + secrets.token_urlsafe(16)
+        self.deadline = time.monotonic() + 300
+        self.digest = None
+
+    def exchange(self, header):
+        with self.lock:
+            if (not self.code or time.monotonic() >= self.deadline or
+                    not secrets.compare_digest(header, ("Pair " + self.code).encode())):
+                return None
+            self.code = None
+            key = secrets.token_urlsafe(32)
+            self.digest = hashlib.sha256(("Bearer " + key).encode()).digest()
+            self.deadline = time.monotonic() + 12 * 3600
+            return key
+
+    def authorized(self, header, *, revoke=False):
+        with self.lock:
+            if (self.digest is None or time.monotonic() >= self.deadline or
+                    not secrets.compare_digest(self.digest, hashlib.sha256(header).digest())):
+                return False
+            if revoke:
+                self.digest = None
+            return True
+
+
+def handler(root, token, study_provider=None, pairing=None):
+    if (token or pairing is None) and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("PRISM_MOBILE_TOKEN must be 32-128 URL-safe characters")
     home = render().encode()
 
@@ -229,25 +261,52 @@ def handler(root, token, study_provider=None):
             self.end_headers()
             self.wfile.write(body)
 
+        def authorization(self):
+            auth = self.headers.get_all("Authorization", [])
+            return auth[0].encode() if len(auth) == 1 else b""
+
         def do_GET(self):
             if self.path == "/":
                 return self.reply(200)
             if self.path not in ("/v1/summary", "/v1/health"):
                 return self.reply(404, {"error": "not_found"})
-            auth = self.headers.get_all("Authorization", [])
-            if len(auth) != 1 or not secrets.compare_digest(auth[0].encode(), ("Bearer " + token).encode()):
+            auth = self.authorization()
+            if not ((token and secrets.compare_digest(auth, ("Bearer " + token).encode())) or
+                    (pairing and pairing.authorized(auth))):
                 return self.reply(401, {"error": "unauthorized"})
             data = summary(root, datetime.now(mobile.BJ))
             if self.path == "/v1/health":
                 state = health(data)
                 return self.reply(200 if state["ready"] else 503, state)
             if study_provider is not None:
-                study = study_provider()
+                try:
+                    study = study_provider()
+                except (ValueError, OSError):
+                    return self.reply(503, {"error": "study_unavailable"})
                 data["study"] = {k: v for k, v in study.items() if k != "journal"}
                 data["generated"] = datetime.now(mobile.BJ).isoformat()
             return self.reply(200, data)
 
-    return Handler
+    if pairing is None:
+        return Handler
+
+    class PairedHandler(Handler):
+        def do_POST(self):
+            if self.path != "/v1/pair":
+                return self.reply(404, {"error": "not_found"})
+            key = pairing.exchange(self.authorization())
+            if key is None:
+                return self.reply(401, {"error": "unauthorized"})
+            return self.reply(200, {"session": key})
+
+        def do_DELETE(self):
+            if self.path != "/v1/pair":
+                return self.reply(404, {"error": "not_found"})
+            if not pairing.authorized(self.authorization(), revoke=True):
+                return self.reply(401, {"error": "unauthorized"})
+            return self.reply(200, {"revoked": True})
+
+    return PairedHandler
 
 
 def main():
@@ -260,6 +319,7 @@ def main():
                          help="导出个人版离线快照，不覆盖已有文件")
     actions.add_argument("--serve", action="store_true")
     parser.add_argument("--port", type=int, default=8877)
+    parser.add_argument("--pair", action="store_true", help="仅在交互终端生成一次性手机配对码")
     parser.add_argument("--study", action="append", metavar="SYMBOL", help="增加研究面板，最多 6 个标的")
     parser.add_argument("--daily-file", type=Path, help="研究面板只读导入本地 CSV / Parquet 日线")
     parser.add_argument("--daily-source", help="研究面板行情库来源")
@@ -268,6 +328,8 @@ def main():
     parser.add_argument("--weights", type=Path, help="指定本地组合权重，摘要会包含组合标的")
     parser.add_argument("--journal", type=Path, help="仅离线导出时加入日记复盘汇总")
     args = parser.parse_args()
+    if args.pair and (not args.serve or not sys.stderr.isatty()):
+        parser.error("--pair 需要在交互终端配合 --serve 使用")
     provider = None
     if args.journal and not args.export_json:
         parser.error("--journal 仅可用于 --export-json")
@@ -282,6 +344,7 @@ def main():
         try:
             daily = daily_source(args.daily_file, args.daily_source, args.daily_adjust)
             provider = make_provider(args.root, args.study, daily=daily, form=args.form,
+                                     daily_file=args.daily_file if args.serve else None,
                                      weights=args.weights, journal=args.journal)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
@@ -297,11 +360,14 @@ def main():
         if not state["ready"]:
             print("快照已导出，部分数据不可用，请在手机「我的 → 采集状态」中检查。", file=sys.stderr)
     elif args.serve:
+        pairing = Pairing() if args.pair else None
         try:
-            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider)
+            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider, pairing)
         except ValueError as exc:
             parser.error(str(exc))
         with ThreadingHTTPServer(("127.0.0.1", args.port), service) as http:
+            if pairing:
+                print("一次性配对码（5 分钟有效，请勿转发）", pairing.code, file=sys.stderr)
             print(f"http://127.0.0.1:{http.server_port}/", flush=True)
             http.serve_forever()
     else:

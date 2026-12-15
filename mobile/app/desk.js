@@ -26,6 +26,9 @@ function connection(address, key) {
   if (url.protocol !== 'https:' || url.username || url.password || url.href !== url.origin + '/') {
     throw Error('origin');
   }
+  if (/^pt1_[A-Za-z0-9_-]{22}$/.test(key.trim())) {
+    return {endpoint: url.origin + '/v1/summary', invite: key.trim()};
+  }
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(key.trim())) throw Error('token');
   return { endpoint: url.origin + '/v1/summary', key: key.trim() };
 }

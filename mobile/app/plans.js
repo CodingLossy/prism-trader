@@ -18,6 +18,7 @@ const features = [
   ['journal.basic', 'free', 'available', '投资日记与手动复盘', 'Journal and manual reviews'],
   ['journal.backup', 'free', 'available', '日记备份与恢复', 'Journal backup and restore'],
   ['mobile.personal', 'free', 'available', '个人版离线导入与私人服务连接', 'Offline imports and private connections in Personal'],
+  ['data.byok', 'free', 'available', '自带行情密钥、私人配对与快照同步', 'Bring your own data key, private pairing and snapshot sync'],
   ['deploy.local', 'free', 'available', 'Docker 演示与本地部署', 'Docker demo and local setup'],
   ['analog.basic', 'free', 'available', '相似走势与基础概率扇形图', 'Historical matches and basic fan charts'],
   ['market.regime', 'free', 'available', '基础市场环境指标', 'Basic market regime indicators'],
