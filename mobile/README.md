@@ -2,7 +2,25 @@
 
 [iOS 和 Android 客户端](app/README.md) 支持虚构演示与私人服务。下面是服务端、网页和离线文件的使用说明。
 
-采集机继续运行原来的 watch，按需在它旁边运行导出器。以下 Python 工具只需要 Python 3.12 标准库。未绑定任何账户，未安装后台服务。
+采集机继续运行原来的 watch，按需在它旁边运行导出器。默认导出与服务只需要 Python 3.12 标准库，启用 `--study` 时需要项目研究依赖。未绑定任何账户，未安装后台服务。
+
+## 研究面板
+
+新版 App 在「研究」中提供六个栏目。旧版快照仍可查看日报。启用研究面板时，在项目根目录执行以下命令之一。
+
+```sh
+uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --form 10-Q --export-json research.prism.json
+uv run python -m prism_trader.mobile_api --study AAPL.US --weights data/weights.json --journal data/prism-journal-backup.json --export-json personal.prism.json
+uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --serve
+```
+
+在线模式需先按下文设置 PRISM_MOBILE_TOKEN 和私人 HTTPS 入口。研究汇总只在已授权的 summary 请求时计算，缓存 15 分钟，首个请求或缓存失效时可能较慢。health 和 check 仍只判断原有采集状态。即使日报未就绪，独立研究面板也可能可用。命令不会刷新行情。
+
+- `--study` 可重复指定 1 到 6 个标的。雷达使用 broad 池。走势默认展示本股历史，允许对照相似片段。每个交易日分别计算分位数，浅色范围并不保证未来收益落在其中。风控、交易和订阅状态不会因此改变。
+- 风险默认展示 global_multi_asset 等权示例，和个人持仓无关。指定 `--weights` 后显示[自定义组合](../research/portfolio_risk_validation.md)的风险摘要，含代码和风险贡献。只向可信设备提供。
+- 事件默认按归档首次发现统计。指定 `--form 10-Q`、`10-K` 或 `8-K` 时美股改用 SEC 接受时间重建，港股仍用本地事件归档。样本不足不计算比例。
+- `--journal` 只能与离线导出一起使用。复盘汇总含原备份的待办序号、结论计数及各市场统计，不含日记正文、证据、逐条代码或访问令牌。手机「研究 → 复盘」显示备份导出时的统计，与手机当前「日记」独立。勿向他人分享。
+- 研究快照从计算时刻起 36 小时内可展示，查看时请核对各模块的行情截止日期。重新计算不意味着历史行情已更新。导入文件不具备来源认证，只使用自己生成的文件。旧快照、过期和无效研究模块会分别提示，不会以虚构数据替代。
 
 ## 手机研究页与只读 API
 

@@ -8,6 +8,7 @@ import { diagnosis, landingTab, requestSummary } from './bridge';
 import { answer, examples } from './assistant';
 import Journal from './JournalScreen';
 import PlanScreen from './PlanScreen';
+import StudyScreen from './StudyScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
@@ -250,7 +251,10 @@ function Desk() {
         {!live && !offline && now >= Date.parse(data.daily.expires_at) &&
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
-      {tab === 0 && <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>}
+      {tab === 0 && <StudyScreen s={s} Action={Action} now={now} study={data.study}
+        key={offline ? 'file' : live ? 'live' : 'demo'} initialRadar={!fresh(data.daily, now) && !!data.study}>
+        <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>
+      </StudyScreen>}
       {tab === 1 && <Watch watch={data.watch} now={now}/>}
       {tab === 2 && <>
         <Action title="免费版 · 查看套餐权益" onPress={() => open(plansTab)}/>

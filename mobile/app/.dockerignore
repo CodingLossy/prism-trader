@@ -7,6 +7,8 @@
 !index.js
 !assistant.js
 !desk.js
+!study.js
+!StudyScreen.js
 !bridge.js
 !pickSnapshot.js
 !journal.js

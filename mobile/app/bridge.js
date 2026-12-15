@@ -1,4 +1,5 @@
 const { validate, fresh } = require('./desk');
+const { validateStudy, usable } = require('./study');
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -17,6 +18,10 @@ function snapshot(raw, now = Date.now()) {
   const generated = timestamp(data.generated);
   check(Number.isFinite(generated));
   if (generated > now + 60000) throw Error('clock');
+  if (data.study != null) {
+    try { validateStudy(data.study, generated); }
+    catch { data.study = {status: 'invalid'}; }
+  }
   for (const key of ['daily', 'watch', 'research']) {
     const part = data[key];
     check(isObject(part) && ['ok', 'partial', 'missing', 'expired', 'invalid', 'unverified'].includes(part.status));
@@ -67,7 +72,9 @@ async function requestSummary(fetch, auth, signal) {
   if ([401, 403].includes(response.status)) throw Error('auth');
   if (!response.ok) throw Error('http');
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
-  return snapshot(await response.text());
+  const data = snapshot(await response.text());
+  if (data.study) delete data.study.journal;
+  return data;
 }
 
 async function readPickedFile(file, cache, name) {
@@ -86,7 +93,7 @@ async function readPickedFile(file, cache, name) {
 }
 
 function landingTab(data, now) {
-  if (fresh(data.daily, now)) return 0;
+  if (fresh(data.daily, now) || usable(data.study, now)) return 0;
   if (fresh(data.watch, now)) return 1;
   return 2;
 }

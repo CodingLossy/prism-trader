@@ -10,6 +10,12 @@
 
 ## 免账户体验
 
+**手机研究面板** 在 App 的「研究」中切换日报、雷达、走势、风险、事件和复盘。Web 及 Preview 使用虚构样本。个人版可用下方命令在采集机导出研究快照，再从「演示 · 连接」选择文件。请使用新的目标文件名，保管好明文文件。[更多选项及隐私范围](mobile/README.md#研究面板)
+
+```sh
+uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --form 10-Q --export-json research.prism.json
+```
+
 已有本地行情库时，可用 `uv run prism-trader analog AAPL.US` 查看本股历史基准、15 个相似片段、20 日收益分布与滚动误差。详见[计算口径和验证结果](research/analog_validation.md)。
 
 **在线体验（免下载）** 直接在浏览器打开 [中文首页](https://prism.lossy.top/)、[English homepage](https://prism.lossy.top/en.html) 或 [交互演示](https://prism.lossy.top/demo)，无需安装环境或配置券商账户。

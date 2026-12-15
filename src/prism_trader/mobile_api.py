@@ -1,4 +1,4 @@
-"""手机端只读服务与离线导出。仅依赖标准库。"""
+"""手机端只读服务与离线导出。默认仅依赖标准库，--study 需要项目研究依赖。"""
 import argparse
 import base64
 import hashlib
@@ -185,11 +185,13 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def export_json(root, target, now):
+def export_json(root, target, now, study=None):
     """Export only the filtered mobile summary, preserving source timestamps."""
     if not target.name.endswith(".prism.json"):
         raise ValueError("请使用 .prism.json 文件名")
     data = summary(root, now)
+    if study is not None:
+        data["study"] = study
     payload = encode(data).encode("utf-8")
     if len(payload) > MAX_TRANSFER:
         raise ValueError("快照超过 2 MiB，请缩小自选范围")
@@ -206,7 +208,7 @@ def render(snapshot=None):
     return page.replace("SNAPSHOT_JSON", encode(snapshot).replace("<", "\\u003c"))
 
 
-def handler(root, token):
+def handler(root, token, study_provider=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("PRISM_MOBILE_TOKEN must be 32-128 URL-safe characters")
     home = render().encode()
@@ -239,6 +241,10 @@ def handler(root, token):
             if self.path == "/v1/health":
                 state = health(data)
                 return self.reply(200 if state["ready"] else 503, state)
+            if study_provider is not None:
+                study = study_provider()
+                data["study"] = {k: v for k, v in study.items() if k != "journal"}
+                data["generated"] = datetime.now(mobile.BJ).isoformat()
             return self.reply(200, data)
 
     return Handler
@@ -254,10 +260,28 @@ def main():
                          help="导出个人版离线快照，不覆盖已有文件")
     actions.add_argument("--serve", action="store_true")
     parser.add_argument("--port", type=int, default=8877)
+    parser.add_argument("--study", action="append", metavar="SYMBOL", help="增加研究面板，最多 6 个标的")
+    parser.add_argument("--form", choices=["10-Q", "10-K", "8-K"], help="美股事件使用 SEC 历史申报")
+    parser.add_argument("--weights", type=Path, help="指定本地组合权重，摘要会包含组合标的")
+    parser.add_argument("--journal", type=Path, help="仅离线导出时加入日记复盘汇总")
     args = parser.parse_args()
+    provider = None
+    if args.journal and not args.export_json:
+        parser.error("--journal 仅可用于 --export-json")
+    if (args.weights or args.journal or args.form) and not args.study:
+        parser.error("研究选项需要 --study")
+    if args.study:
+        if not (args.export_json or args.serve):
+            parser.error("--study 仅支持 --serve 或 --export-json")
+        from prism_trader.mobile_study import provider as make_provider
+        try:
+            provider = make_provider(args.root, args.study, form=args.form, weights=args.weights, journal=args.journal)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.export_json:
         try:
-            state = export_json(args.root, args.export_json, datetime.now(mobile.BJ))
+            study = provider() if provider else None
+            state = export_json(args.root, args.export_json, datetime.now(mobile.BJ), study)
         except FileExistsError:
             parser.error("目标已存在，请更换文件名")
         except (OSError, ValueError) as exc:
@@ -267,7 +291,7 @@ def main():
             print("快照已导出，部分数据不可用，请在手机「状态」中检查。", file=sys.stderr)
     elif args.serve:
         try:
-            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""))
+            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider)
         except ValueError as exc:
             parser.error(str(exc))
         with ThreadingHTTPServer(("127.0.0.1", args.port), service) as http:

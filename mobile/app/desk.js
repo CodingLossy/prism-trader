@@ -10,7 +10,7 @@ function sample(now = Date.now()) {
   ].map(([symbol, score, change_20_pct, price, change_pct, strength, risk, event]) =>
     ({ symbol, score, change_20_pct, price, change_pct, strengths: [strength], risks: [risk], event }));
   return {
-    schema: 'prism.desk.v1', generated: at,
+    schema: 'prism.desk.v1', generated: at, study: require('./study').demoStudy(at, expires_at),
     daily: { ...base, halted: false, markets: {
       US: { status: 'ok', rows: rows.slice(0, 2).map((r, i) => ({...r, rank: i + 1})) },
       HK: { status: 'ok', rows: [{...rows[2], rank: 1}] },

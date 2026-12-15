@@ -27,7 +27,9 @@ test('existing features always remain available, including for unknown plans', (
 test('tier inheritance never unlocks planned or unknown features', () => {
   const denied = {included: false, available: false};
   const planned = {included: true, available: false};
-  assert.deepEqual(entitlement('analog.basic'), planned);
+  for (const id of ['analog.basic', 'market.regime', 'study.local']) {
+    assert.deepEqual(entitlement(id), {included:true, available:true});
+  }
   assert.deepEqual(entitlement('risk.stress', 'free'), denied);
   assert.deepEqual(entitlement('risk.stress', 'pro'), planned);
   assert.deepEqual(entitlement('risk.stress', 'custom'), planned);
