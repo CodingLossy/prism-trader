@@ -18,6 +18,8 @@ google-chrome --headless --disable-gpu --window-size=390,844 --virtual-time-budg
 grep -q '虚构演示' "$dom"
 grep -q 'ORBIT.US' "$dom"
 grep -q '记录判断' "$dom"
+grep -q '雷达' "$dom"
+grep -q '走势' "$dom"
 if grep -qE '访问令牌|私人服务|演示 · 连接' "$dom"; then
   echo 'Unexpected private UI in web demo' >&2
   exit 1

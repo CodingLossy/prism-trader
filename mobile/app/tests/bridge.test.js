@@ -5,6 +5,7 @@ const { snapshot, landingTab, diagnosis, requestSummary, readPickedFile, MAX_BYT
 
 function source() {
   const data = sample(0);
+  delete data.study; // Legacy snapshot without the optional research panels.
   data.watch.expires_at = new Date(900000).toISOString();
   for (const row of data.watch.stocks) row.expires_at = data.watch.expires_at;
   return data;
