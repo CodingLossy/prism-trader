@@ -44,6 +44,8 @@ npm run web
 
 ## 记录并复盘判断
 
+将手机导出的日记备份保存在本地 `data/` 目录，执行 `uv run prism-trader journal-review data/prism-journal-backup.json` 查看已到 20 日复盘期的记录序号和市场汇总。详见[本地复盘口径与隐私限制](research/journal_review_validation.md)。
+
 在手机或 Web 演示的「研究」榜单点「记录判断」，写下依据和能推翻判断的条件。回到「日记」选择「复盘」，补充实际证据。分布图会分别统计待复盘、支持、反驳和证据不足的条数。
 
 演示日记仅在当前会话保留。私人服务日记保存在手机本地，未加密，不会发给 MCP 或采集机。详见[保存与删除规则](mobile/app/README.md#决策日记)。
