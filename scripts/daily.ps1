@@ -7,7 +7,9 @@
 
 param(
     [string]$ProjectDir = (Split-Path -Parent $PSScriptRoot),
-    [string]$GDriveRemote = "gdrive:PrismPrivate"
+    [string]$GDriveRemote = "gdrive:PrismPrivate",
+    [string[]]$StudySymbols = @("AAPL.US", "700.HK"),
+    [string]$StudyForm = "10-Q"
 )
 
 $ErrorActionPreference = "Continue"
@@ -65,8 +67,26 @@ $exportOut = & $uv run python -m prism_trader.mobile_api --export $phoneHtml 2>&
 $exportCode = $LASTEXITCODE
 $output += [Environment]::NewLine + "[mobile_api export exit=$exportCode]" + [Environment]::NewLine + $exportOut
 
-$exportJsonOut = & $uv run python -m prism_trader.mobile_api --export-json $latestJson 2>&1 | Out-String
+$jsonArgs = @("run", "python", "-m", "prism_trader.mobile_api")
+foreach ($sym in $StudySymbols) {
+    if ($sym -and $sym.Trim()) { $jsonArgs += @("--study", $sym.Trim()) }
+}
+if ($StudySymbols.Count -gt 0 -and $StudyForm) {
+    $jsonArgs += @("--form", $StudyForm)
+}
+$journalBackup = Join-Path $ProjectDir "data\prism-journal-backup.json"
+if ($StudySymbols.Count -gt 0 -and (Test-Path $journalBackup)) {
+    $jsonArgs += @("--journal", $journalBackup)
+}
+$jsonArgs += @("--export-json", $latestJson)
+$exportJsonOut = & $uv @jsonArgs 2>&1 | Out-String
 $exportJsonCode = $LASTEXITCODE
+if ($exportJsonCode -ne 0 -and $StudySymbols.Count -gt 0) {
+    if (Test-Path $latestJson) { Remove-Item -Force $latestJson }
+    $fallbackOut = & $uv run python -m prism_trader.mobile_api --export-json $latestJson 2>&1 | Out-String
+    $exportJsonCode = $LASTEXITCODE
+    $exportJsonOut += [Environment]::NewLine + "[fallback base export-json exit=$exportJsonCode]" + [Environment]::NewLine + $fallbackOut
+}
 $output += [Environment]::NewLine + "[mobile_api export-json exit=$exportJsonCode]" + [Environment]::NewLine + $exportJsonOut
 
 if ($GDriveRemote) {

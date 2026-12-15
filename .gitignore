@@ -45,3 +45,6 @@ prism-journal-backup*.json
 
 # 每日任务日志
 /logs/
+
+# 本地 IDE 配置
+.openidea/
