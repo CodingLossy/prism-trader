@@ -1,7 +1,40 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { sample } = require('../desk');
-const { snapshot, landingTab, diagnosis, requestSummary, readPickedFile, MAX_BYTES } = require('../bridge');
+const { sample, connection } = require('../desk');
+const { snapshot, landingTab, diagnosis, requestSummary, readPickedFile, MAX_BYTES, pair, revoke, syncDue } = require('../bridge');
+
+test('exchange invitation once, keep session in memory, and revoke without sending local data', async () => {
+  const invite = 'pt1_' + 'a'.repeat(22), key = 'b'.repeat(43);
+  const auth = connection('https://fixture.invalid', invite);
+  const calls = [];
+  const fetch = async (url, options) => {
+    assert.equal(url, 'https://fixture.invalid/v1/pair');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.body, undefined);
+    calls.push([options.method, options.headers.Authorization]);
+    return new Response(JSON.stringify({session:key}));
+  };
+  const session = await pair(fetch, auth);
+  assert.deepEqual(session, {endpoint:auth.endpoint, paired:true, key});
+  await revoke(fetch, session);
+  await revoke(fetch, connection('https://fixture.invalid', key));
+  assert.deepEqual(calls, [['POST','Pair '+invite], ['DELETE','Bearer '+key]]);
+  for (const response of [new Response('', {status:401}), new Response('{"session":"bad"}')]) {
+    await assert.rejects(pair(async () => response, auth), /pair/);
+  }
+});
+
+test('only connected foreground sessions opt into five minute polling', () => {
+  const session = {key:'fixture', syncedAt:1};
+  assert.equal(syncDue(session,true,true,300001), true);
+  assert.equal(syncDue(session,true,true,300000), false);
+  assert.equal(syncDue(session,false,true,300001), false);
+  assert.equal(syncDue(session,true,false,300001), false);
+  for (const state of [null, {offline:true}, {...session,offline:true}]) {
+    assert.equal(syncDue(state,true,true,300001), false);
+  }
+});
 
 function source() {
   const data = sample(0);

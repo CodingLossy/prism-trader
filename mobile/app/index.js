@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
-import { diagnosis, landingTab, requestSummary } from './bridge';
+import { diagnosis, landingTab, pair, requestSummary, revoke, syncDue } from './bridge';
 import { answer, examples } from './assistant';
 import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
@@ -147,6 +147,7 @@ function Desk() {
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [autoSync, setAutoSync] = useState(false);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
   const [section, setSection] = useState(0);
@@ -171,7 +172,9 @@ function Desk() {
   }
   function reset(message = '') {
     pending.current?.abort();
+    revoke(fetch, session.current);
     pending.current = session.current = null;
+    setAutoSync(false);
     setBusy(false);
     setData(sample());
     setError(message);
@@ -207,7 +210,7 @@ function Desk() {
     if (demoOnly || offline || pending.current) return;
     let auth;
     try { auth = session.current || connection(address, key); }
-    catch { setError('请填写 HTTPS 根地址和 32 至 128 位有效令牌。'); return; }
+    catch { setError('请填写 HTTPS 根地址和有效的配对码或移动令牌。'); return; }
     const controller = new AbortController();
     pending.current = controller;
     const timeout = setTimeout(() => controller.abort(), 10000);
@@ -215,17 +218,30 @@ function Desk() {
     setKey('');
     setError('');
     try {
+      if (auth.invite) {
+        auth = await pair(fetch, auth, controller.signal);
+        if (pending.current !== controller) return;
+      }
       const result = await requestSummary(fetch, auth, controller.signal);
       if (pending.current !== controller) return;
       if (!session.current) open(landingTab(result, Date.now()));
-      session.current = auth;
+      session.current = {...auth, syncedAt:Date.now()};
       setNow(Date.now());
       setData(result);
     } catch (err) {
-      const messages = {auth: '令牌无效或访问被拒绝。', http: '服务未返回快照，请检查代理路径。',
+      const messages = {pair: '配对码无效、已使用或已过期，请检查服务配对设置。', auth: '令牌无效或会话已过期。',
+        http: '服务未返回快照，请检查代理路径。',
         snapshot: '服务返回的快照格式异常。', clock: '请核对两台设备的时间。', size: '快照超过 2 MiB。'};
-      if (pending.current === controller) reset((messages[err.message] || '请检查网络、证书和服务地址。') + '已回到演示。');
+      if (pending.current !== controller) return;
+      const reason = messages[err.message] || '请检查网络、证书和服务地址。';
+      if (live && err.message !== 'auth') {
+        setAutoSync(false);
+        setError(reason + '同步已暂停，旧快照按原有效期显示。请到数据来源重试。');
+      } else {
+        reset(reason + '已回到演示。');
+      }
     } finally {
+      if (auth.paired && !auth.syncedAt && session.current?.key !== auth.key) revoke(fetch, auth);
       clearTimeout(timeout);
       if (pending.current === controller) {
         pending.current = null;
@@ -239,6 +255,9 @@ function Desk() {
     const listener = AppState.addEventListener('change', tick);
     return () => { clearInterval(timer); listener.remove(); pending.current?.abort(); };
   }, []);
+  useEffect(() => {
+    if (!demoOnly && syncDue(session.current, autoSync, AppState.currentState === 'active', now)) refresh();
+  }, [autoSync, now]);
 
   return <SafeAreaView style={{flex: 1, backgroundColor: paper}}>
     <StatusBar barStyle="dark-content"/>
@@ -255,6 +274,7 @@ function Desk() {
           </Pressable>}
       </View>
       <Text style={s.title}>{titles[tab] || tabs[tab]}</Text>
+      {live && !!error && tab !== 'connection' && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {(tab < 4 || ['study','watch','health'].includes(tab)) && <View style={s.meta}>
         <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
@@ -314,15 +334,22 @@ function Desk() {
           onChangeText={setAddress} autoCapitalize="none" autoCorrect={false} keyboardType="url"
           placeholder="https://prism.example.com" placeholderTextColor="#597572"/>
         {!live && <>
-          <Text style={s.section}>访问令牌</Text>
+          <Text style={s.section}>一次性配对码或访问令牌</Text>
+          <Text style={s.note}>在采集机用 --serve --pair 生成。请勿输入行情 API Key 或券商密钥。</Text>
           <TextInput style={s.input} accessibilityLabel="访问令牌" value={key} onChangeText={setKey}
             secureTextEntry autoCorrect={false} autoCapitalize="none" autoComplete="off" editable={!busy}/>
         </>}
+        {live && <View style={{gap:10}}>
+          <Text style={s.note}>{session.current.paired ? '临时配对 · 最长 12 小时' : '移动令牌连接'} · 最近同步 {stamp(session.current.syncedAt)}</Text>
+          <Text style={s.note}>只读取研究快照。自选、持仓和日记不会上传。前台自动同步每 5 分钟检查一次。</Text>
+          <Action title={autoSync ? '关闭前台自动同步' : '开启前台自动同步'} onPress={() => setAutoSync(!autoSync)}/>
+          <Action title="立即同步" disabled={busy} onPress={refresh}/>
+        </View>}
         {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
       </>}
-      {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
+      {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
     <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
       selected={active === i} onPress={() => open(i)}/>)}</View>

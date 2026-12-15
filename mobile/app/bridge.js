@@ -64,6 +64,36 @@ function snapshot(raw, now = Date.now()) {
   return data;
 }
 
+async function pair(fetch, auth, signal) {
+  const response = await fetch(new URL('/v1/pair', auth.endpoint).href, {
+    method:'POST', headers:{Authorization:'Pair ' + auth.invite},
+    redirect:'error', credentials:'omit', cache:'no-store', signal,
+  });
+  if (response.status !== 200 || Number(response.headers.get('content-length')) > 512) throw Error('pair');
+  const text = await response.text();
+  if (text.length > 512) throw Error('pair');
+  const key = JSON.parse(text)?.session;
+  if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key)) throw Error('pair');
+  return {endpoint:auth.endpoint, key, paired:true};
+}
+
+async function revoke(fetch, auth) {
+  if (!auth?.paired) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    await fetch(new URL('/v1/pair', auth.endpoint).href, {
+      method:'DELETE', headers:{Authorization:'Bearer ' + auth.key},
+      redirect:'error', credentials:'omit', cache:'no-store', signal:controller.signal,
+    });
+  } catch { /* Disconnect locally even when the private server is unreachable. */ }
+  finally { clearTimeout(timer); }
+}
+
+function syncDue(session, enabled, active, now) {
+  return !!(enabled && active && session?.key && !session.offline && now - session.syncedAt >= 300000);
+}
+
 async function requestSummary(fetch, auth, signal) {
   const response = await fetch(auth.endpoint, {
     headers: { Authorization: 'Bearer ' + auth.key },
@@ -107,4 +137,4 @@ function diagnosis(part, now) {
   return part.status === 'partial' ? '部分记录不可用。' : '';
 }
 
-module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis };
+module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue };

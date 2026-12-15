@@ -81,7 +81,7 @@ def build(root, symbols, *, daily=DailySource(), weights=None, journal=None, for
     return result
 
 
-def provider(root, symbols, *, daily=DailySource(), weights=None, form=None, journal=None):
+def provider(root, symbols, *, daily=DailySource(), daily_file=None, weights=None, form=None, journal=None):
     names = list(dict.fromkeys(s.strip().upper() for s in symbols))
     if not 1 <= len(names) <= 6:
         raise ValueError("研究快照需要 1 至 6 只股票")
@@ -91,11 +91,23 @@ def provider(root, symbols, *, daily=DailySource(), weights=None, form=None, jou
         raise ValueError("SEC 申报仅适用于美股")
     lock = threading.Lock()
     cached = None
+    revision = None
 
     def current():
-        nonlocal cached
+        nonlocal cached, daily, revision
         with lock:
             now = datetime.now(mobile.BJ)
+            if daily_file is not None:
+                stat = daily_file.stat()
+                version = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                if version != revision:
+                    try:
+                        updated = DailySource.from_file(daily_file)
+                    except Exception:
+                        raise ValueError("无法读取最新日线") from None
+                    if updated.describe() != daily.describe():
+                        raise ValueError("日线来源或复权口径已变更，请重新启动服务")
+                    daily, revision, cached = updated, version, None
             if cached is None or not timedelta() <= now - datetime.fromisoformat(cached["at"]) < REFRESH:
                 cached = build(root, names, daily=daily, weights=weights, form=form, journal=journal)
             return cached

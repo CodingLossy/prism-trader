@@ -351,6 +351,14 @@ def _daily(args):
     return daily_source(args.daily_file, args.daily_source, args.daily_adjust)
 
 
+def cmd_daily_sync(args):
+    from prism_trader.data.byok import sync
+
+    info = sync(args.provider, args.symbol, args.start, args.end, args.output, args.replace)
+    print(json.dumps(info, ensure_ascii=False))
+    return 0
+
+
 def cmd_daily_check(args):
     import pandas as pd
 
@@ -954,6 +962,15 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--daily-file", type=Path, required=required, help="只读导入本地 CSV / Parquet 日线")
         p.add_argument("--daily-source", help="指定行情库来源，默认 derived")
         p.add_argument("--daily-adjust", choices=["ratio", "forward"], help="行情库复权口径，默认 ratio")
+
+    p = sub.add_parser("daily-sync", help="用个人行情凭据同步已收盘等比复权日线")
+    p.add_argument("--provider", choices=["api", "longbridge"], required=True)
+    p.add_argument("--symbol", action="append", required=True, help="可重复，自动加入同市场基准")
+    p.add_argument("--start", type=_date, required=True)
+    p.add_argument("--end", type=_date, default=date.today())
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
+    p.set_defaults(func=cmd_daily_sync)
 
     p = sub.add_parser("daily-check", help="校验本地复权日线并显示可用覆盖范围")
     daily_args(p, required=True)

@@ -39,7 +39,7 @@ uv run prism-trader journal-review data/prism-journal-backup.json --daily-file d
 uv run python -m prism_trader.mobile_api --study ABC.US --daily-file data/bars.csv --export-json results/daily.prism.json
 ```
 
-不传文件时，默认读取 DuckDB 的 derived / ratio。可通过 --daily-source 和 --daily-adjust 指定唯一的库内来源与口径。文件模式禁止用这两个参数覆盖文件声明。手机私人服务在启动时读取文件，更换文件后需要重启。研究快照保留来源和口径，日报与盯盘仍各自判断时效。手机端导入 .prism.json，原始日线留在电脑上。
+不传文件时，默认读取 DuckDB 的 derived / ratio。可通过 --daily-source 和 --daily-adjust 指定唯一的库内来源与口径。文件模式禁止用这两个参数覆盖文件声明。手机私人服务会在授权请求时检测文件更新，更换来源或复权口径后需要重启。[个人行情源与手机配对](private-sync.md)研究快照保留来源和口径，日报与盯盘仍各自判断时效。手机端导入 .prism.json，原始日线留在电脑上。
 
 ## 解读报告
 
