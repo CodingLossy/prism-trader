@@ -13,10 +13,10 @@ test('study-only files land on research until expiry, old files remain readable'
   const data = snapshot(JSON.stringify(fixture()), 0);
   assert.equal(landingTab(data, 0), 0);
   assert.equal(usable(data.study, 3600000), false);
-  assert.equal(landingTab(data, 3600000), 2);
+  assert.equal(landingTab(data, 3600000), 'health');
   assert.equal(data.study.journal.total, 8);
   delete data.study;
-  assert.equal(landingTab(snapshot(JSON.stringify(data), 0), 0), 2);
+  assert.equal(landingTab(snapshot(JSON.stringify(data), 0), 0), 'health');
 });
 
 test('reject inconsistent research data without discarding the base snapshot', () => {

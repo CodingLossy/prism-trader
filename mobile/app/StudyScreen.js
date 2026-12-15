@@ -147,12 +147,12 @@ function Review({data,s}) {
   </>;
 }
 
-export default function StudyScreen({study, now, s, Action, children, initialRadar}) {
-  const [page, setPage] = useState(initialRadar ? 1 : 0);
-  const [selected, setSelected] = useState('');
+export default function StudyScreen({study, now, s, Action, children, initialPage = 0, initialSymbol = ''}) {
+  const [page, setPage] = useState(initialPage);
+  const [selected, setSelected] = useState(initialSymbol);
   const ready = usable(study, now);
   const symbols = ready ? Object.keys(study.stocks) : [];
-  const symbol = symbols.includes(selected) ? selected : symbols[0];
+  const symbol = selected || symbols[0];
   return <>
     <View style={styles.tabs}>{sections.map((label,i) =>
       <Pressable key={label} accessibilityRole="button" accessibilityState={{selected:i===page}}
@@ -168,9 +168,11 @@ export default function StudyScreen({study, now, s, Action, children, initialRad
           {symbols.map(k => <Action key={k} title={k} selected={symbol===k} onPress={() => setSelected(k)}/>)}
         </ScrollView>}
         {page===1 && <Radar data={study.radar} s={s}/>}
-        {page===2 && <Analog key={symbol} data={study.stocks[symbol].analog} s={s} Action={Action}/>}
+        {page===2 && symbols.includes(symbol) && <Analog key={symbol} data={study.stocks[symbol].analog} s={s} Action={Action}/>}
+        {page===3 && <Text style={s.note}>报告对应采集机组合，不包含本机持仓修改。</Text>}
         {page===3 && <Risk data={study.risk} s={s}/>}
-        {page===4 && <Events data={study.stocks[symbol].events} s={s}/>}
+        {(page===2 || page===4) && !symbols.includes(symbol) && <Text style={s.warning}>{symbol} 已不在当前研究快照中。</Text>}
+        {page===4 && symbols.includes(symbol) && <Events data={study.stocks[symbol].events} s={s}/>}
         {page===5 && <Review data={study.journal} s={s}/>}
       </View>}
   </>;
