@@ -19,6 +19,20 @@ test('study-only files land on research until expiry, old files remain readable'
   assert.equal(landingTab(snapshot(JSON.stringify(data), 0), 0), 'health');
 });
 
+test('daily provenance is optional but must describe one adjusted daily source', () => {
+  const data = fixture();
+  const daily = {frequency:'1d', kind:'csv', source:'fixture', adjust:'ratio'};
+  data.study.daily = daily;
+  assert.deepEqual(snapshot(JSON.stringify(data), 0).study.daily, daily);
+  for (const invalid of [{adjust:'none'}, {frequency:'1m'}, {source:{}}, {kind:'unknown'}]) {
+    data.study.daily = {...daily, ...invalid};
+    assert.equal(snapshot(JSON.stringify(data), 0).study.status, 'invalid');
+  }
+  data.study.daily = daily;
+  data.study.risk.daily = {...daily, adjust:'forward'};
+  assert.equal(snapshot(JSON.stringify(data), 0).study.status, 'invalid');
+});
+
 test('reject inconsistent research data without discarding the base snapshot', () => {
   for (const change of [
     d => { d.stocks['ORBIT.US'].analog.analogs.fan.p10[4] = 1; },

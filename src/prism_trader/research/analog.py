@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from prism_trader.data.store import BarStore
+from prism_trader.data.daily import DailySource
 from prism_trader.markets import split_symbol
 from prism_trader.research.probability import (
     OUTCOMES, block_interval, crps, disjoint, first_touch, frequencies, interval_margin,
@@ -156,24 +156,22 @@ def analyze(frame, *, take=.05, stop=.05):
                 analogs=summarize(history, nearest, errors[1]), cases=cases)
 
 
-def run(db, symbol, end=None, take=.05, stop=.05):
+def run(db, symbol, end=None, take=.05, stop=.05, *, daily=DailySource()):
     symbol = symbol.strip().upper()
     _, market = split_symbol(symbol)
     benchmark = {"US": "SPY.US", "HK": "2800.HK"}[market.code]
     symbols = sorted({benchmark, symbol})
     now = pd.Timestamp.now(tz="UTC")
-    with BarStore(db, read_only=True) as store:
-        frames = store.load(symbols, adjust="ratio", source="derived", end=end, as_of=now)
-        flags = store.flags([symbol], end=end)
+    frames, flags, info = daily.load(db, symbols, as_of=now, end=end)
     for frame in frames.values():
         frame.index = frame.index.tz_convert(market.tz).tz_localize(None).normalize()
     calendar = frames[benchmark].index
     if calendar.empty or frames[symbol].empty:
-        raise ValueError(f"需要 {symbol} 和 {benchmark} 的等比复权日线")
+        raise ValueError(f"需要 {symbol} 和 {benchmark} 的指定来源的复权日线")
     # Neither proxy nor stock can silently compress a missing trading session.
     dates = calendar.union(frames[symbol].index)
     prices = frames[symbol].reindex(dates)
     prices.loc[~dates.isin(calendar), :] = np.nan
-    prices.loc[prices.index.isin(pd.to_datetime(flags.trade_date)), :] = np.nan
+    prices.loc[prices.index.isin(pd.to_datetime(flags.loc[flags.symbol == symbol, "trade_date"])), :] = np.nan
     return dict(schema="prism.analog.v1", symbol=symbol, calendar_proxy=benchmark,
-                data_mode="latest_revisions", **analyze(prices, take=take, stop=stop))
+                data_mode="latest_revisions", daily=info, **analyze(prices, take=take, stop=stop))

@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from prism_trader.data.store import BarStore
+from prism_trader.data.daily import DailySource
 from prism_trader.markets import split_symbol
 from prism_trader.research.probability import block_interval
 
@@ -145,7 +145,7 @@ def analyze(prices, market, validate=False):
     return dict(result, status="ok" if complete else "partial")
 
 
-def run(db, symbols, markets, end=None, validate=False):
+def run(db, symbols, markets, end=None, validate=False, *, daily=DailySource()):
     groups = {}
     for market in markets:
         bench = BENCHMARKS[market]
@@ -153,9 +153,7 @@ def run(db, symbols, markets, end=None, validate=False):
         groups[market] = [bench, *sorted(members - {bench, "QQQ.US"})]
     requested = [s for group in groups.values() for s in group]
     now = pd.Timestamp.now(tz="UTC")
-    with BarStore(db, read_only=True) as store:
-        frames = store.load(requested, adjust="ratio", source="derived", end=end, as_of=now)
-        flags = store.flags(requested, end=end)
+    frames, flags, info = daily.load(db, requested, as_of=now, end=end)
     for symbol, frame in frames.items():
         frame.index = frame.index.tz_convert(split_symbol(symbol)[1].tz).tz_localize(None).normalize()
     reports = {}
@@ -167,4 +165,4 @@ def run(db, symbols, markets, end=None, validate=False):
         for symbol, rows in flags[flags.symbol.isin(group)].groupby("symbol"):
             panel.loc[panel.index.isin(pd.to_datetime(rows.trade_date)), symbol] = np.nan
         reports[market] = analyze(panel, market, validate)
-    return dict(schema="prism.radar.v1", data_mode="latest_revisions", unit="decimal", markets=reports)
+    return dict(schema="prism.radar.v1", data_mode="latest_revisions", daily=info, unit="decimal", markets=reports)

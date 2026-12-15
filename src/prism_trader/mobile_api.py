@@ -261,6 +261,9 @@ def main():
     actions.add_argument("--serve", action="store_true")
     parser.add_argument("--port", type=int, default=8877)
     parser.add_argument("--study", action="append", metavar="SYMBOL", help="增加研究面板，最多 6 个标的")
+    parser.add_argument("--daily-file", type=Path, help="研究面板只读导入本地 CSV / Parquet 日线")
+    parser.add_argument("--daily-source", help="研究面板行情库来源")
+    parser.add_argument("--daily-adjust", choices=["ratio", "forward"], help="研究面板复权口径")
     parser.add_argument("--form", choices=["10-Q", "10-K", "8-K"], help="美股事件使用 SEC 历史申报")
     parser.add_argument("--weights", type=Path, help="指定本地组合权重，摘要会包含组合标的")
     parser.add_argument("--journal", type=Path, help="仅离线导出时加入日记复盘汇总")
@@ -268,15 +271,19 @@ def main():
     provider = None
     if args.journal and not args.export_json:
         parser.error("--journal 仅可用于 --export-json")
-    if (args.weights or args.journal or args.form) and not args.study:
+    if (args.weights or args.journal or args.form or args.daily_file or
+            args.daily_source is not None or args.daily_adjust) and not args.study:
         parser.error("研究选项需要 --study")
     if args.study:
         if not (args.export_json or args.serve):
             parser.error("--study 仅支持 --serve 或 --export-json")
+        from prism_trader.data.daily import daily_source
         from prism_trader.mobile_study import provider as make_provider
         try:
-            provider = make_provider(args.root, args.study, form=args.form, weights=args.weights, journal=args.journal)
-        except ValueError as exc:
+            daily = daily_source(args.daily_file, args.daily_source, args.daily_adjust)
+            provider = make_provider(args.root, args.study, daily=daily, form=args.form,
+                                     weights=args.weights, journal=args.journal)
+        except (OSError, ValueError) as exc:
             parser.error(str(exc))
     if args.export_json:
         try:
@@ -288,7 +295,7 @@ def main():
             parser.error(str(exc))
         print(encode(state))
         if not state["ready"]:
-            print("快照已导出，部分数据不可用，请在手机「状态」中检查。", file=sys.stderr)
+            print("快照已导出，部分数据不可用，请在手机「我的 → 采集状态」中检查。", file=sys.stderr)
     elif args.serve:
         try:
             service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider)

@@ -10,6 +10,8 @@
 
 ## 免账户体验
 
+**本地日频研究** 可用虚构数据试跑，也可用 `uv run prism-trader daily-check --daily-file data/bars.csv` 检查自己的复权日线。走势、雷达、组合风险、事件研究和日记复盘支持同一份 CSV 或 Parquet 文件。[文件格式、示例命令与数据完整性](docs/daily-research.md)
+
 **手机研究面板** 在 App 的「首页 → 每日简报」中切换日报、雷达、走势、风险、事件和复盘。Web 及 Preview 使用虚构样本。个人版可用下方命令在采集机导出研究快照，再从「演示 · 连接」选择文件。请使用新的目标文件名，保管好明文文件。[更多选项及隐私范围](mobile/README.md#研究面板)
 
 ```sh

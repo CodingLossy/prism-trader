@@ -12,6 +12,23 @@ function validateStudy(study, generated) {
   const at = Date.parse(study.at), until = Date.parse(study.expires_at);
   check(at <= generated && until > at && until-at <= 36*3600000);
   check(object(study.stocks) && object(study.radar) && object(study.risk));
+  if (study.daily != null) {
+    const d = study.daily;
+    check(d.frequency === '1d' && ['csv','parquet','duckdb'].includes(d.kind));
+    check(typeof d.source === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(d.source));
+    check(['ratio','forward'].includes(d.adjust));
+    const sections = [study.radar, study.risk, study.journal,
+      ...Object.values(study.stocks).flatMap(stock => [stock.analog, stock.events])];
+    for (const section of sections) {
+      const meta = section?.daily;
+      if (meta == null) continue;
+      check(['frequency','kind','source','adjust'].every(key => meta[key] === d[key]));
+      if (meta.requested != null) {
+        check(count(meta.requested) && count(meta.available) && meta.available <= meta.requested);
+        check(count(meta.missing_vs_market_union));
+      }
+    }
+  }
   const names = Object.keys(study.stocks);
   check(names.length >= 1 && names.length <= 6 && names.every(k => symbol.test(k)));
   for (const {analog, events: news} of Object.values(study.stocks)) {

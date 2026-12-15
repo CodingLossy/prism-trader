@@ -345,10 +345,25 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _daily(args):
+    from prism_trader.data.daily import daily_source
+
+    return daily_source(args.daily_file, args.daily_source, args.daily_adjust)
+
+
+def cmd_daily_check(args):
+    import pandas as pd
+
+    daily = _daily(args)
+    _, _, info = daily.load(args.db, list(daily.bars), as_of=pd.Timestamp.now(tz="UTC"))
+    print(json.dumps(info, ensure_ascii=False))
+    return int(info["available"] != info["requested"])
+
+
 def cmd_event_study(args: argparse.Namespace) -> int:
     from prism_trader.research.event_study import run
 
-    result = run(args.db, args.symbol, args.form, mapping=args.mapping)
+    result = run(args.db, args.symbol, args.form, mapping=args.mapping, daily=_daily(args))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 0 if result["status"] == "available" else 1
 
@@ -358,7 +373,7 @@ def cmd_radar(args: argparse.Namespace) -> int:
 
     markets = list(BENCHMARKS) if args.market == "ALL" else [args.market]
     pool = load_pool(args.pool, args.pools_file)
-    report = run(args.db, pool.symbols, markets, args.end, args.validate)
+    report = run(args.db, pool.symbols, markets, args.end, args.validate, daily=_daily(args))
     report["pool"] = pool.name
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
     return int(all(group["status"] == "unavailable" for group in report["markets"].values()))
@@ -385,7 +400,7 @@ def cmd_portfolio_risk(args: argparse.Namespace) -> int:
     shocks = read_mapping(args.shocks) if args.shocks else None
     if args.shocks and shocks is None:
         raise ValueError("情景输入不能为空")
-    result = run(args.db, weights, args.end, args.window, shocks)
+    result = run(args.db, weights, args.end, args.window, shocks, daily=_daily(args))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 0 if result["status"] == "ok" else 1
 
@@ -641,7 +656,7 @@ def cmd_paper_reconcile(args: argparse.Namespace) -> int:
 def cmd_analog(args: argparse.Namespace) -> int:
     from prism_trader.research.analog import run
 
-    result = run(args.db, args.symbol, args.end, args.take, args.stop)
+    result = run(args.db, args.symbol, args.end, args.take, args.stop, daily=_daily(args))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 0 if result["status"] == "ok" else 1
 
@@ -649,7 +664,7 @@ def cmd_analog(args: argparse.Namespace) -> int:
 def cmd_journal_review(args: argparse.Namespace) -> int:
     from prism_trader.research.journal_review import run
 
-    print(json.dumps(run(args.db, args.backup, args.details), ensure_ascii=False, allow_nan=False))
+    print(json.dumps(run(args.db, args.backup, args.details, daily=_daily(args)), ensure_ascii=False, allow_nan=False))
     return 0
 
 
@@ -935,6 +950,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pools-file", type=Path, default=DEFAULT_POOLS_FILE)
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def daily_args(p, required=False):
+        p.add_argument("--daily-file", type=Path, required=required, help="只读导入本地 CSV / Parquet 日线")
+        p.add_argument("--daily-source", help="指定行情库来源，默认 derived")
+        p.add_argument("--daily-adjust", choices=["ratio", "forward"], help="行情库复权口径，默认 ratio")
+
+    p = sub.add_parser("daily-check", help="校验本地复权日线并显示可用覆盖范围")
+    daily_args(p, required=True)
+    p.set_defaults(func=cmd_daily_check)
+
     def pool_args(p: argparse.ArgumentParser, need_start: bool, adjusts=("ratio", "forward", "none"),
                   default_adjust: str = "ratio") -> None:
         p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
@@ -1018,6 +1042,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("symbol")
     p.add_argument("--form", choices=["10-Q", "10-K", "8-K"], help="仅使用指定 SEC 表单做历史重建")
     p.add_argument("--mapping", type=Path, default=Path("config/research_us.json"))
+    daily_args(p)
     p.set_defaults(func=cmd_event_study)
 
     p = sub.add_parser("radar", help="只读市场趋势、广度与波动状态")
@@ -1025,6 +1050,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--market", type=str.upper, choices=["US", "HK", "ALL"], default="ALL")
     p.add_argument("--end", type=_date)
     p.add_argument("--validate", action="store_true", help="按 20 日滚动比较波动率估计误差")
+    daily_args(p)
     p.set_defaults(func=cmd_radar)
 
     p = sub.add_parser("portfolio-risk", help="只读组合风险贡献、历史尾部损失和压力情景")
@@ -1034,6 +1060,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--shocks", type=Path, help="所有股票代码到假设收益率的 JSON 文件")
     p.add_argument("--window", type=int, default=252)
     p.add_argument("--end", type=_date)
+    daily_args(p)
     p.set_defaults(func=cmd_portfolio_risk)
 
     p = sub.add_parser("dashboard", help="启动 Prism Trader 本地网页看板")
@@ -1085,11 +1112,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--end", type=_date, help="行情截止日 YYYY-MM-DD，使用当前库的最新修订版")
     p.add_argument("--take", type=float, default=.05, help="上界幅度，0.05 表示 5%%")
     p.add_argument("--stop", type=float, default=.05, help="下界幅度，0.05 表示 5%%")
+    daily_args(p)
     p.set_defaults(func=cmd_analog)
 
     p = sub.add_parser("journal-review", help="仅在本地核对手机日记与后续行情，不写回备份")
     p.add_argument("backup", type=Path, help="手机导出的 prism.journal.backup.v1 JSON 文件")
     p.add_argument("--details", action="store_true", help="额外显示股票代码、日期和各期行情")
+    daily_args(p)
     p.set_defaults(func=cmd_journal_review)
 
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from prism_trader import sec
-from prism_trader.data.store import BarStore
+from prism_trader.data.daily import DailySource
 from prism_trader.markets import open_timestamp, split_symbol
 from prism_trader.minutes import market_zone
 from prism_trader.research.probability import block_interval
@@ -138,7 +138,7 @@ def study(records, opens, closes, opening_times):
     return result
 
 
-def run(db, symbol, form=None, *, mapping=None):
+def run(db, symbol, form=None, *, mapping=None, daily=DailySource()):
     symbol = symbol.strip().upper()
     market_zone(symbol)
     _, market = split_symbol(symbol)
@@ -162,15 +162,14 @@ def run(db, symbol, form=None, *, mapping=None):
     report = dict(schema="prism.event-study.v1", symbol=symbol, benchmark=benchmark, form=form,
                   source="sec_accepted_retrospective" if form else "archive_first_seen",
                   unit="decimal", data_mode="latest_revisions", checked_at=now.isoformat(),
-                  excluded=excluded, eligible_events=len(records), instructions=GUIDE, groups={})
+                  daily=daily.describe(), excluded=excluded, eligible_events=len(records), instructions=GUIDE, groups={})
     if not records:
         return dict(report, status="insufficient")
-    if not db.is_file():
+    if not daily.available(db):
         return dict(report, status="missing_prices")
     symbols = [symbol, benchmark]
-    with BarStore(db, read_only=True) as store:
-        frames = store.load(symbols, adjust="ratio", source="derived", as_of=pd.Timestamp(now))
-        flags = store.flags(symbols)
+    frames, flags, info = daily.load(db, symbols, as_of=pd.Timestamp(now))
+    report["daily"] = info
     if any(frame.empty for frame in frames.values()):
         return dict(report, status="missing_prices")
     for name, frame in frames.items():
