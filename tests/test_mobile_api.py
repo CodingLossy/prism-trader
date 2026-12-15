@@ -111,7 +111,7 @@ def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
       const result = await requestSummary(fetch, auth);
       assert.deepEqual(result, file);
       assert.equal(landingTab(result, now), 0);
-      assert.equal(landingTab(file, now + 3600000), 2);
+      assert.equal(landingTab(file, now + 3600000), 'health');
       await assert.rejects(requestSummary(fetch, {...auth, key: 'b'.repeat(40)}), {message: 'auth'});
     })().catch(err => { console.error(err); process.exitCode = 1; });
     """
