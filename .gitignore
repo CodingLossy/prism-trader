@@ -22,6 +22,7 @@ wheels/
 *.sqlite
 *.sqlite-*
 *.prism.json
+prism-journal-backup*.json
 *.p12
 *.pfx
 *.keystore

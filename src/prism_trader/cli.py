@@ -646,6 +646,13 @@ def cmd_analog(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "ok" else 1
 
 
+def cmd_journal_review(args: argparse.Namespace) -> int:
+    from prism_trader.research.journal_review import run
+
+    print(json.dumps(run(args.db, args.backup, args.details), ensure_ascii=False, allow_nan=False))
+    return 0
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     from prism_trader.mcp_server import main as mcp_main
 
@@ -1079,6 +1086,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--take", type=float, default=.05, help="上界幅度，0.05 表示 5%%")
     p.add_argument("--stop", type=float, default=.05, help="下界幅度，0.05 表示 5%%")
     p.set_defaults(func=cmd_analog)
+
+    p = sub.add_parser("journal-review", help="仅在本地核对手机日记与后续行情，不写回备份")
+    p.add_argument("backup", type=Path, help="手机导出的 prism.journal.backup.v1 JSON 文件")
+    p.add_argument("--details", action="store_true", help="额外显示股票代码、日期和各期行情")
+    p.set_defaults(func=cmd_journal_review)
 
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
     p.set_defaults(func=cmd_mcp)

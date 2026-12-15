@@ -17,6 +17,7 @@ def excluded(name):
     file = path.name
     return (str(path).startswith(("data/", "results/", "logs/"))
             or file in RETIRED or file in {"watch.toml", "watch.toml.tmp", ".env"}
+            or (file.startswith("prism-journal-backup") and file.endswith(".json"))
             or (file.startswith(".env.") and file != ".env.example")
             or file.endswith(PRIVATE_SUFFIXES) or ".sqlite" in file)
 
@@ -45,6 +46,8 @@ def main():
         if path.suffix.lower() in {".png", ".jpg", ".woff2"}:
             continue
         raw = path.read_bytes()
+        if path.suffix.lower() == ".json" and b"prism.journal.backup.v1" in raw:
+            raise SystemExit(f"Journal backup in {name}")
         if re.search(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", raw):
             raise SystemExit(f"Private key marker in {name}")
         if re.search(rb"(?m)^\s*(?:LONGBRIDGE_(?:PAPER_)?(?:APP_KEY|APP_SECRET|ACCESS_TOKEN)|"
