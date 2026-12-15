@@ -345,6 +345,14 @@ def cmd_hypo_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_event_study(args: argparse.Namespace) -> int:
+    from prism_trader.research.event_study import run
+
+    result = run(args.db, args.symbol, args.form, mapping=args.mapping)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "available" else 1
+
+
 def cmd_radar(args: argparse.Namespace) -> int:
     from prism_trader.research.radar import BENCHMARKS, run
 
@@ -998,6 +1006,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("runs", help="查看历次回测记录")
     p.add_argument("--last", type=int, default=20)
     p.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("event-study", help="按首次发现或 SEC 接受时间复盘日线异常收益")
+    p.add_argument("symbol")
+    p.add_argument("--form", choices=["10-Q", "10-K", "8-K"], help="仅使用指定 SEC 表单做历史重建")
+    p.add_argument("--mapping", type=Path, default=Path("config/research_us.json"))
+    p.set_defaults(func=cmd_event_study)
 
     p = sub.add_parser("radar", help="只读市场趋势、广度与波动状态")
     p.add_argument("--pool", default="broad")
