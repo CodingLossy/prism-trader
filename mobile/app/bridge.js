@@ -94,8 +94,8 @@ async function readPickedFile(file, cache, name) {
 
 function landingTab(data, now) {
   if (fresh(data.daily, now) || usable(data.study, now)) return 0;
-  if (fresh(data.watch, now)) return 1;
-  return 2;
+  if (fresh(data.watch, now)) return 'watch';
+  return 'health';
 }
 
 function diagnosis(part, now) {

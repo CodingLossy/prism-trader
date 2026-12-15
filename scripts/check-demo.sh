@@ -19,7 +19,9 @@ grep -q '虚构演示' "$dom"
 grep -q 'ORBIT.US' "$dom"
 grep -q '记录判断' "$dom"
 grep -q '雷达' "$dom"
-grep -q '走势' "$dom"
+for label in 首页 发现 持仓 'AI 助手' 我的 每日简报 快照风险; do
+  grep -Fq "$label" "$dom"
+done
 if grep -qE '访问令牌|私人服务|演示 · 连接' "$dom"; then
   echo 'Unexpected private UI in web demo' >&2
   exit 1

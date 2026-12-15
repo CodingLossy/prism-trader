@@ -27,6 +27,16 @@ function answer(question, data, now) {
   if (/新闻|公告|资讯/.test(q)) {
     if (!fresh(watch, now)) return '盯盘快照缺失或过期，无法展示资讯。';
     const items = (watch.news || []).filter(item => matches(item.symbol)).slice(0, 3);
+    if (items.length && /解读/.test(q)) {
+      const prompts = items.map(item => {
+        const focus = /订单|合同/.test(item.title) ? '核对合同金额、履约时间和收入确认条件' :
+          /资本预算|投资|扩产/.test(item.title) ? '核对资金来源、支出计划和现金流影响' :
+          /业绩|财报|季度/.test(item.title) ? '区分经常性利润与一次性项目，核对同比口径' :
+          '核对公告原文、生效日期和影响范围';
+        return [item.symbol, item.source, item.title, '核查提示 · ' + focus].filter(Boolean).join(' · ');
+      });
+      return ['盯盘快照 · ' + watch.at, '仅按标题匹配，未读取公告原文。', ...prompts].join('\n');
+    }
     return ['盯盘快照 · ' + watch.at, ...(items.length ? items.map(item =>
       [item.symbol, item.source, item.published_at, item.title].filter(Boolean).join(' · ')) :
       ['快照中未找到匹配资讯。'])].join('\n');

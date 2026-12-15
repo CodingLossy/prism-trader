@@ -5,6 +5,8 @@
 !app.json
 !icon.png
 !index.js
+!portfolio.js
+!PortfolioScreen.js
 !assistant.js
 !desk.js
 !study.js

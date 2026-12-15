@@ -10,6 +10,7 @@ const plans = {
 const features = [
   ['market.daily', 'free', 'available', '研究日报与榜单', 'Research summaries and rankings'],
   ['market.watch', 'free', 'available', '自选盯盘与公告', 'Watchlists and filings'],
+  ['portfolio.local', 'free', 'available', '本机持仓、估值与组合备份', 'Local holdings, valuations and portfolio backups'],
   ['risk.local', 'free', 'available', '本地风险预算与熔断', 'Local risk budgets and safety limits'],
   ['research.backtest', 'free', 'available', '本地回测、模拟盘与样本外验证', 'Local backtests, paper trading and validation'],
   ['research.screen', 'free', 'available', '六因子筛选', 'Six-factor screening'],

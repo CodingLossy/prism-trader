@@ -16,8 +16,8 @@ test('prefer fresh daily, then watch, otherwise route to source diagnostics', ()
   assert.equal(landingTab(data, 0), 0);
   data.daily = {status: 'invalid', reason: 'brief_missing'};
   assert.match(diagnosis(data.daily, 0), /简报/);
-  assert.equal(landingTab(data, 0), 1);
-  assert.equal(landingTab(data, 900000), 2);
+  assert.equal(landingTab(data, 0), 'watch');
+  assert.equal(landingTab(data, 900000), 'health');
   assert.match(diagnosis(data.watch, 900000), /过期/);
 });
 

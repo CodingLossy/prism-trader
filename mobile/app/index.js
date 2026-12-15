@@ -6,22 +6,24 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
 import { diagnosis, landingTab, requestSummary } from './bridge';
 import { answer, examples } from './assistant';
+import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
+import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
-const tabs = ['研究', '盯盘', '状态', '问答', '日记'];
-const connectionTab = 5;
-const plansTab = 6;
+const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
+const titles = {connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
+  backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
-function Action({ title, onPress, selected, disabled }) {
+function Action({ title, onPress, selected, disabled, compact }) {
   return <Pressable accessibilityRole="button" accessibilityState={{selected, disabled}}
     onPress={onPress} disabled={disabled} style={({pressed}) =>
-      [s.action, selected && s.selected, (pressed || disabled) && {opacity: 0.55}]}>
+      [s.action, compact && {paddingHorizontal:5}, selected && s.selected, (pressed || disabled) && {opacity: 0.55}]}>
     <Text style={[s.label, selected && {color: 'white'}]}>{title}</Text>
   </Pressable>;
 }
@@ -121,7 +123,7 @@ function Assistant({ data, now }) {
     setQuestion(value.trim());
   }
   return <>
-    <Text style={s.note}>本地规则查询，仅使用当前快照。可输入完整股票代码查询风险或资讯。</Text>
+    <Text style={s.note}>本地规则查询，仅使用当前快照。可输入完整股票代码查询风险或资讯。公告解读按标题给出核查提示。</Text>
     <TextInput accessibilityLabel="研究问题" style={[s.input, {marginTop: 12}]}
       value={input} maxLength={150} autoCorrect={false} returnKeyType="search"
       placeholder="例如，港股有哪些风险？" placeholderTextColor="#597572"
@@ -133,7 +135,7 @@ function Assistant({ data, now }) {
       <Action title="清空" onPress={() => ask('')}/>
     </View>}
     <Text style={s.section}>常用问题</Text>
-    <View style={s.row}>{examples.map(q => <Action key={q} title={q} onPress={() => ask(q)}/>)}</View>
+    <View style={s.row}>{['公告解读', ...examples].map(q => <Action key={q} title={q} onPress={() => ask(q)}/>)}</View>
   </>;
 }
 
@@ -147,12 +149,21 @@ function Desk() {
   const [busy, setBusy] = useState(false);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
-  const fileJournal = useRef(null);
+  const [section, setSection] = useState(0);
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
   const offline = session.current?.offline === true;
   const live = !!session.current && !offline;
 
-  function open(i, symbol = '') {
+  const local = useBook(session.current?.endpoint, session.current?.book);
+  const ctx = {...local, s, Action, data, now,
+    detail: symbol => open(1, symbol), discover: () => open(1),
+    position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
+    research: (page, symbol) => open('study', symbol, page)};
+  const active = typeof tab === 'number' ? tab : tab === 'study' && seed ? 1 :
+    tab === 'watch' || tab === 'study' && section !== 5 ? 0 : 4;
+
+  function open(i, symbol = '', page = 0) {
+    setSection(page);
     setSeed(symbol);
     setTab(i);
     setKey('');
@@ -161,11 +172,10 @@ function Desk() {
   function reset(message = '') {
     pending.current?.abort();
     pending.current = session.current = null;
-    fileJournal.current = null;
     setBusy(false);
     setData(sample());
     setError(message);
-    open(message ? connectionTab : 0);
+    open(message ? 'connection' : 0);
   }
   async function importFile() {
     if (demoOnly || pending.current || session.current) return;
@@ -177,7 +187,7 @@ function Desk() {
     try {
       const result = await require('./pickSnapshot').pickSnapshot();
       if (!result || pending.current !== controller) return;
-      session.current = {offline: true};
+      session.current = {offline: true, book: {current:null}, journal: {current:null}};
       setNow(Date.now());
       setData(result);
       open(landingTab(result, Date.now()));
@@ -240,35 +250,58 @@ function Desk() {
           <Text style={s.brand}>Prism Trader</Text>
         </View>
         {demoOnly ? <Text style={s.label}>○ 虚构演示</Text> :
-          <Pressable accessibilityRole="button" style={s.link} onPress={() => open(connectionTab)}>
+          <Pressable accessibilityRole="button" style={s.link} onPress={() => open('connection')}>
             <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
           </Pressable>}
       </View>
-      <Text style={s.title}>{['市场手记', '自选动态', '采集状态', '投研问答', '决策日记', '数据来源', '版本与权益'][tab]}</Text>
-      {tab < 4 && <View style={s.meta}>
+      <Text style={s.title}>{titles[tab] || tabs[tab]}</Text>
+      {(tab < 4 || ['study','watch','health'].includes(tab)) && <View style={s.meta}>
         <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
         {!live && !offline && now >= Date.parse(data.daily.expires_at) &&
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
-      {tab === 0 && <StudyScreen s={s} Action={Action} now={now} study={data.study}
-        key={offline ? 'file' : live ? 'live' : 'demo'} initialRadar={!fresh(data.daily, now) && !!data.study}>
-        <Research daily={data.daily} now={now} write={symbol => open(4, symbol)}/>
-      </StudyScreen>}
-      {tab === 1 && <Watch watch={data.watch} now={now}/>}
-      {tab === 2 && <>
-        <Action title="免费版 · 查看套餐权益" onPress={() => open(plansTab)}/>
-        <Health data={data} now={now}/>
+      {[0,1,2,'backup'].includes(tab) && <>
+        <Text style={s.note}>{local.persistent ? '自选与持仓仅保存在本机 · 按服务地址区分' :
+          offline ? '临时自选与持仓 · 退出文件即清空' : '演示记录仅本次会话有效 · 请勿输入私人数据'}</Text>
+        {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
-      {tab === plansTab && <PlanScreen Action={Action} s={s} back={() => open(2)}/>}
+      {tab === 0 && <>
+        <Home ctx={ctx}/>
+        <View style={s.row}>
+          <Action title="每日简报" onPress={() => ctx.research(0)}/>
+          <Action title="盯盘与公告" onPress={() => open('watch')}/>
+          <Action title="快照风险" onPress={() => ctx.research(3)}/>
+        </View>
+        <Research daily={data.daily} now={now} write={ctx.write}/>
+      </>}
+      {tab === 1 && <Discover ctx={ctx} selected={seed}/>}
+      {tab === 2 && <Portfolio key={seed} ctx={ctx} selected={seed}/>}
       {tab === 3 && <Assistant data={data} now={now}/>}
-      {tab === 4 && <Journal key={offline ? 'file' : session.current?.endpoint || 'demo'} endpoint={session.current?.endpoint}
-        offline={offline} demo={offline ? fileJournal : demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
-      {!demoOnly && offline && tab === connectionTab && <>
-        <Text style={s.note}>离线快照 · {stamp(data.generated)}。仅供本次查看，退出后清空离线日记。原文件仍由你保管。</Text>
+      {tab === 4 && <View style={{gap:10,marginTop:16}}>
+        <Action title="投资日记" onPress={() => open('journal')}/>
+        <Action title="智能复盘" onPress={() => ctx.research(5)}/>
+        {['backup','plans','health',...(demoOnly ? [] : ['connection'])].map(route =>
+          <Action key={route} title={titles[route]} onPress={() => open(route)}/>)}
+      </View>}
+      {tab === 'study' && <>
+        {!!seed && <Action title={'返回 '+seed} onPress={() => ctx.detail(canonical(seed))}/>}
+        <StudyScreen s={s} Action={Action} now={now} study={data.study}
+          initialPage={section} initialSymbol={seed}>
+          <Research daily={data.daily} now={now} write={ctx.write}/>
+        </StudyScreen>
+      </>}
+      {tab === 'watch' && <Watch watch={data.watch} now={now}/>}
+      {tab === 'health' && <Health data={data} now={now}/>}
+      {tab === 'backup' && <Backup ctx={ctx}/>}
+      {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)}/>}
+      {tab === 'journal' && <Journal endpoint={session.current?.endpoint}
+        offline={offline} demo={offline ? session.current.journal : demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
+      {!demoOnly && offline && tab === 'connection' && <>
+        <Text style={s.note}>离线快照 · {stamp(data.generated)}。仅供本次查看，退出后清空离线日记、自选与持仓。原文件仍由你保管。</Text>
         <Action title="退出离线文件" selected onPress={() => reset()}/>
       </>}
-      {!demoOnly && !offline && tab === connectionTab && <>
+      {!demoOnly && !offline && tab === 'connection' && <>
         {!live && <>
           <Text style={s.section}>离线文件</Text>
           <Text style={s.note}>只导入自己采集机生成的 .prism.json。不会联网刷新，文件来源未经认证。</Text>
@@ -289,10 +322,10 @@ function Desk() {
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
       </>}
-      {tab !== 4 && tab !== plansTab && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
+      {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? '手动刷新 · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
-    <View style={s.nav}>{tabs.map((name,i) => <Action key={name} title={name}
-      selected={tab === i || (tab === plansTab && i === 2)} onPress={() => open(i)}/>)}</View>
+    <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
+      selected={active === i} onPress={() => open(i)}/>)}</View>
   </SafeAreaView>;
 }
 
@@ -306,7 +339,7 @@ const s = StyleSheet.create({
   meta: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginVertical: 12},
   hero: {backgroundColor: ink, padding: 18, borderRadius: 16, marginTop: 16},
   distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
-  count: {fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
+  count: {color: 'white', fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
   caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
   nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 8, borderTopWidth: 1,
     width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: '#d2dcd5'},

@@ -16,7 +16,7 @@ test('catalogue contains unique stable IDs, valid tiers and bilingual labels', (
 });
 
 test('existing features always remain available, including for unknown plans', () => {
-  for (const id of ['market.daily', 'market.watch', 'risk.local', 'research.backtest',
+  for (const id of ['market.daily', 'market.watch', 'portfolio.local', 'risk.local', 'research.backtest',
     'research.screen', 'ai.local', 'journal.basic', 'journal.backup', 'mobile.personal', 'deploy.local']) {
     for (const tier of [...tiers, 'expired', null]) {
       assert.deepEqual(entitlement(id, tier), {included: true, available: true});
