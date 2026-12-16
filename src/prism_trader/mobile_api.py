@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from prism_trader import mobile
+from prism_trader.mobile_accounts import Accounts, DEVICE_ID
 
 SCHEMA = "prism.desk.v1"
 TEMPLATE = Path(__file__).with_name("mobile_desk.html")
@@ -240,8 +241,8 @@ class Pairing:
             return True
 
 
-def handler(root, token, study_provider=None, pairing=None):
-    if (token or pairing is None) and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+def handler(root, token, study_provider=None, pairing=None, accounts=None):
+    if (token or (pairing is None and accounts is None)) and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("PRISM_MOBILE_TOKEN must be 32-128 URL-safe characters")
     home = render().encode()
 
@@ -268,11 +269,23 @@ def handler(root, token, study_provider=None, pairing=None):
         def do_GET(self):
             if self.path == "/":
                 return self.reply(200)
+            if accounts is not None and self.path == "/v1/account/devices":
+                try:
+                    result = accounts.devices(self.authorization())
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "account_store_unavailable"})
+                return self.reply(200, result) if result is not None else self.reply(401, {"error": "unauthorized"})
             if self.path not in ("/v1/summary", "/v1/health"):
                 return self.reply(404, {"error": "not_found"})
             auth = self.authorization()
-            if not ((token and secrets.compare_digest(auth, ("Bearer " + token).encode())) or
-                    (pairing and pairing.authorized(auth))):
+            allowed = ((token and secrets.compare_digest(auth, ("Bearer " + token).encode()))
+                       or (pairing and pairing.authorized(auth)))
+            if not allowed and accounts is not None:
+                try:
+                    allowed = accounts.authorized(auth)
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "account_store_unavailable"})
+            if not allowed:
                 return self.reply(401, {"error": "unauthorized"})
             data = summary(root, datetime.now(mobile.BJ))
             if self.path == "/v1/health":
@@ -287,12 +300,25 @@ def handler(root, token, study_provider=None, pairing=None):
                 data["generated"] = datetime.now(mobile.BJ).isoformat()
             return self.reply(200, data)
 
-    if pairing is None:
-        return Handler
-
-    class PairedHandler(Handler):
+    class PairingHandler(Handler):
         def do_POST(self):
-            if self.path != "/v1/pair":
+            if accounts is not None and self.path == "/v1/account/pair":
+                lengths = self.headers.get_all("Content-Length", [])
+                if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
+                        or not re.fullmatch(r"[0-9]{1,3}", lengths[0]) or not 0 < int(lengths[0]) <= 512):
+                    return self.reply(400, {"error": "invalid_device"})
+                try:
+                    self.connection.settimeout(5)
+                    payload = json.loads(self.rfile.read(int(lengths[0])).decode("utf-8"))
+                    if not isinstance(payload, dict) or set(payload) != {"device"}:
+                        raise ValueError("invalid device")
+                    result = accounts.exchange(self.authorization(), payload["device"])
+                except (ValueError, OSError, RecursionError):
+                    return self.reply(400, {"error": "invalid_device"})
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "account_store_unavailable"})
+                return self.reply(200, result) if result is not None else self.reply(401, {"error": "unauthorized"})
+            if pairing is None or self.path != "/v1/pair":
                 return self.reply(404, {"error": "not_found"})
             key = pairing.exchange(self.authorization())
             if key is None:
@@ -300,13 +326,25 @@ def handler(root, token, study_provider=None, pairing=None):
             return self.reply(200, {"session": key})
 
         def do_DELETE(self):
-            if self.path != "/v1/pair":
+            prefix = "/v1/account/devices/"
+            if accounts is not None and self.path.startswith(prefix):
+                target = self.path[len(prefix):]
+                if not DEVICE_ID.fullmatch(target):
+                    return self.reply(404, {"error": "not_found"})
+                try:
+                    result = accounts.revoke(self.authorization(), target)
+                except sqlite3.Error:
+                    return self.reply(503, {"error": "account_store_unavailable"})
+                if result is None:
+                    return self.reply(401, {"error": "unauthorized"})
+                return self.reply(200, {"revoked": True}) if result else self.reply(404, {"error": "not_found"})
+            if pairing is None or self.path != "/v1/pair":
                 return self.reply(404, {"error": "not_found"})
             if not pairing.authorized(self.authorization(), revoke=True):
                 return self.reply(401, {"error": "unauthorized"})
             return self.reply(200, {"revoked": True})
 
-    return PairedHandler
+    return PairingHandler if pairing is not None or accounts is not None else Handler
 
 
 def main():
@@ -318,6 +356,8 @@ def main():
     actions.add_argument("--export-json", type=Path, metavar="FILE.prism.json",
                          help="导出个人版离线快照，不覆盖已有文件")
     actions.add_argument("--serve", action="store_true")
+    actions.add_argument("--invite-account", metavar="NAME", help="为自托管账户生成一个新设备配对码")
+    parser.add_argument("--account-db", type=Path, help="私有 SQLite 账户库路径")
     parser.add_argument("--port", type=int, default=8877)
     parser.add_argument("--pair", action="store_true", help="仅在交互终端生成一次性手机配对码")
     parser.add_argument("--study", action="append", metavar="SYMBOL", help="增加研究面板，最多 6 个标的")
@@ -330,6 +370,19 @@ def main():
     args = parser.parse_args()
     if args.pair and (not args.serve or not sys.stderr.isatty()):
         parser.error("--pair 需要在交互终端配合 --serve 使用")
+    if args.account_db is not None and not (args.serve or args.invite_account is not None):
+        parser.error("--account-db 仅支持 --serve 或 --invite-account")
+    if args.invite_account is not None:
+        if args.account_db is None or not sys.stderr.isatty() or args.study or any(
+                value is not None for value in (args.weights, args.journal, args.daily_file,
+                                                 args.daily_source, args.daily_adjust, args.form)):
+            parser.error("--invite-account 需要在交互终端配合 --account-db 使用，不可与研究选项一起使用")
+        try:
+            code = Accounts(args.account_db).invite(args.invite_account)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(str(exc))
+        print("账户配对码（5 分钟有效，请勿转发）", code, file=sys.stderr)
+        return 0
     provider = None
     if args.journal and not args.export_json:
         parser.error("--journal 仅可用于 --export-json")
@@ -362,8 +415,9 @@ def main():
     elif args.serve:
         pairing = Pairing() if args.pair else None
         try:
-            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider, pairing)
-        except ValueError as exc:
+            accounts = Accounts(args.account_db) if args.account_db is not None else None
+            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider, pairing, accounts)
+        except (ValueError, OSError, sqlite3.Error) as exc:
             parser.error(str(exc))
         with ThreadingHTTPServer(("127.0.0.1", args.port), service) as http:
             if pairing:

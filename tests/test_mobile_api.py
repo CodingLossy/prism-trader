@@ -238,3 +238,97 @@ def test_server(tmp_path):
         finally:
             http.shutdown()
             thread.join()
+
+
+def test_account_devices_are_persistent_scoped_and_revocable(root, tmp_path):
+    from prism_trader.mobile_accounts import Accounts
+
+    db_path = tmp_path / "mobile-accounts.sqlite"
+    accounts = Accounts(db_path)
+    old_pairing = api.Pairing()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), api.handler(root, TOKEN, pairing=old_pairing, accounts=accounts))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(method, path, authorization="", data=None):
+        headers = {"Authorization": authorization}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+            client.request(method, path, json.dumps(data).encode() if data is not None else None, headers)
+            res = client.getresponse()
+            return res.status, json.loads(res.read())
+
+    def pair(name, device):
+        code = "Pair " + accounts.invite(name)
+        status, session = request("POST", "/v1/account/pair", code, {"device": device})
+        assert status == 200
+        assert request("POST", "/v1/account/pair", code, {"device": device})[0] == 401
+        assert code.removeprefix("Pair ").encode() not in db_path.read_bytes()
+        assert session["session"].encode() not in db_path.read_bytes()
+        return session, "Bearer " + session["session"]
+
+    try:
+        a, ak = pair("alice", "iPhone")
+        b, bk = pair("alice", "备用 Android")
+        outsider, other = pair("bob", "Android")
+        assert a["account_id"] == b["account_id"] != outsider["account_id"]
+        assert a["device_id"] != b["device_id"]
+        assert Accounts(db_path).authorized(ak.encode())
+        assert request("GET", "/v1/summary", ak)[0] == 200
+        assert request("GET", "/v1/summary", "Bearer " + TOKEN)[0] == 200
+        assert request("GET", "/v1/account/devices", "Bearer " + TOKEN)[0] == 401
+        legacy = request("POST", "/v1/pair", "Pair " + old_pairing.code)[1]["session"]
+        assert request("GET", "/v1/summary", "Bearer " + legacy)[0] == 200
+        assert request("GET", "/v1/account/devices", "Bearer " + legacy)[0] == 401
+        status, group = request("GET", "/v1/account/devices", ak)
+        assert status == 200 and group["current_device"] == a["device_id"]
+        assert {device["id"] for device in group["devices"]} == {a["device_id"], b["device_id"]}
+        assert {device["name"] for device in group["devices"]} == {"iPhone", "备用 Android"}
+        target = "/v1/account/devices/" + b["device_id"]
+        assert request("DELETE", target, other)[0] == 404
+        assert request("GET", "/v1/summary", bk)[0] == 200
+        assert request("DELETE", target, ak) == (200, {"revoked": True})
+        assert request("GET", "/v1/summary", bk)[0] == 401
+        assert not Accounts(db_path).authorized(bk.encode())
+        assert request("DELETE", "/v1/account/devices/" + a["device_id"], ak)[0] == 200
+        assert request("GET", "/v1/account/devices", ak)[0] == 401
+        assert request("GET", "/v1/summary", other)[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_account_expiration_and_atomic_invite(tmp_path):
+    from prism_trader.mobile_accounts import Accounts, INVITE_TTL, SESSION_TTL
+
+    now = 1_700_000_000
+    path = tmp_path / "accounts.sqlite"
+    accounts = Accounts(path, clock=lambda: now)
+    expired = ("Pair " + accounts.invite("alice")).encode()
+    now += INVITE_TTL
+    assert accounts.exchange(expired, "phone") is None
+    fresh = ("Pair " + accounts.invite("alice")).encode()
+    with pytest.raises(ValueError):
+        accounts.exchange(fresh, "invalid\nlabel")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        sessions = list(pool.map(lambda i: Accounts(path, clock=lambda: now).exchange(fresh, f"phone{i}"), range(4)))
+    active, = [record for record in sessions if record is not None]
+    header = ("Bearer " + active["session"]).encode()
+    assert accounts.authorized(header)
+    now += SESSION_TTL
+    assert not Accounts(path, clock=lambda: now).authorized(header)
+    assert accounts.devices(header) is None
+
+
+def test_account_database_rejects_public_permissions(tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    from prism_trader.mobile_accounts import Accounts
+
+    db = tmp_path / "public.sqlite"
+    db.touch()
+    db.chmod(0o644)
+    with pytest.raises(ValueError, match="private regular file"):
+        Accounts(db)
