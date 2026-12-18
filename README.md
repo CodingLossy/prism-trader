@@ -4,6 +4,8 @@
 
 **每日研究代理** 用 `uv run prism-trader daily-agent --pool default --market US --preview` 预览本地研究库的候选清单、观望原因和历史验证结果。支持 CSV 和 Parquet，正式记录按市场和收盘日保存，不下单。[运行方法、筛选规则与局限](docs/daily-agent.md)
 
+**代理模拟账户** 用 `uv run prism-trader agent-paper --market US` 只读查看模拟资金、持仓、交易和基准收益。显式加 `--settle` 才结算正式研究记录。美股与港股各自使用 100 万当地货币，支持导出离线 SVG 图表。[结算步骤、费用和限制](docs/agent-paper.md)
+
 > **采集机升级前请备份**。本版停止跟踪 `config/watch.toml`。在每台旧机器拉取或切换分支前，先把该文件复制到仓库外的私人目录。更新后恢复到原路径，再启动盯盘和研究同步。旧版本切换回来时可能覆盖本地文件。历史提交仍包含旧配置。
 
 ## 版本与权益
