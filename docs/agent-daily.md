@@ -1,0 +1,73 @@
+# 收盘研究任务与消息提醒
+
+每个市场单独运行。在项目根目录使用已安装依赖的环境。收盘任务复用每日决策和模拟账户，只运行本地统计复盘，不调用外部 AI 或提交券商订单。它与旧的 `daily`、`watch` 任务独立。
+
+## 1. 选择一种行情输入
+
+在本机创建 `data/agent-us.toml`。以下例子读取由你自行维护的 CSV，文件中还要有 SPY.US。港股使用 `data/agent-hk.toml`、港股代码和 2800.HK，命令中的 US 改成 HK。基准由任务自动加入，不要写进 symbols。港股可用 `pool = "default"` 指定每手股数配置。
+
+```toml
+symbols = ["AAPL.US", "MSFT.US"]
+file = "data/personal.csv"
+channels = []
+```
+
+也可把 file 替换为 `source = "derived"` 和 `adjust = "ratio"` 读取已有行情库。相对路径按项目根目录解析。本地文件和行情库模式不自动下载。
+
+如果希望任务使用[自带行情凭据](private-sync.md)刷新数据，改用下面的完整配置。日期使用 TOML 日期格式，不加引号。凭据只放在采集机环境变量或项目根目录的私人 `.env` 文件中。
+
+```toml
+symbols = ["AAPL.US", "MSFT.US"]
+provider = "api"
+start = 2018-01-01
+channels = []
+```
+
+provider 可选 api 或 longbridge。每次需要刷新时会请求从 start 到目标交易日的历史，包含基准。请先核对提供商权限、请求限额和费用。专用快照为 `data/agent-us.parquet` 或 `data/agent-hk.parquet`，首次启用前请确认该路径没有其他用途。后续刷新要求来源、复权方式、标的和已有日期覆盖保持兼容。若已使用模拟账本，请沿用原数据口径并保留所有曾入选标的。
+
+## 2. 预览、执行和查状态
+
+```sh
+uv run prism-trader agent-daily --market US
+uv run prism-trader agent-daily --market US --execute
+uv run prism-trader agent-daily --market US --status
+```
+
+默认预览仅解析配置、显示标的数量和运行窗口，不测试凭据、下载行情、写入任务状态或发送消息。显式执行一次检查后，按以下顺序运行。
+
+1. 检查交易所当地工作日和全局熔断。常规收盘 15 分钟后开始，到下次常规开盘或收盘满 18 小时为止，以先到者为准。按当地时区处理夏令时。窗口外返回 `outside_window`。
+2. 读取或刷新复权日线。基准或任一标的没有目标日收盘数据、当日有质量标记时返回 `waiting`。不发布决策、不发消息，下一轮再检查。使用工作日近似，节假日或停牌也可能等待。若错过整个窗口，不会事后补造决策。
+3. 发布[每日决策](daily-agent.md)，已有同日记录时核对标的并复用，接着[模拟结算](agent-paper.md)。首日尚无已结算交易日，之后自动计算[绩效](agent-validation.md)和[复盘](agent-review.md)。查看完整报告可用 `agent-performance` 和 `agent-review`。
+4. 结果保存在 `data/agent-us.sqlite` 或 `data/agent-hk.sqlite`。同一天成功后再次检查会复用结果。失败会记录阶段并在后续轮次重新尝试。配置错误或任务无法启动时可能没有新记录，请同时检查系统调度日志。
+
+## 3. 可选推送
+
+只有配置中明确选中的通道会接收收盘提醒。例如 `channels = ["wecom", "pushplus"]`。以下变量通过环境或 `.env` 提供，已有盯盘凭据可以复用。
+
+| 渠道 | 凭据变量 |
+| --- | --- |
+| wecom | PRISM_WECOM_WEBHOOK |
+| serverchan | PRISM_SERVERCHAN_KEY |
+| pushplus | PRISM_PUSHPLUS_TOKEN |
+
+成功消息包含市场、日期和候选数量。失败消息包含市场、日期和失败阶段。不会发送股票代码、账户金额、预测原文、凭据或异常详情。各渠道按市场、日期、成功或失败分别登记。失败后恢复时可能收到一条成功提醒。
+
+发送前先登记 `reserved`，得到成功响应后记为 `sent`，发送失败记为 `failed`。普通轮询不会重复发送已登记的消息。进程中断或请求超时后，消息可能已经送达。请先核对收件箱，确认需要重发时，在当前窗口内运行 `uv run prism-trader agent-daily --market US --retry-notifications`。只重试最近结果中仍启用的未确认渠道，不重新结算。外部服务无法保证恰好送达一次。
+
+## 4. 可选定时运行
+
+Windows 在项目目录先运行 `uv sync`，再用 PowerShell 预览。第二条才会注册当前用户的独立任务，每 30 分钟静默检查一次，不替换旧任务。默认使用虚拟环境中的 pythonw.exe，要求当前用户已登录。请确认调度用户能读取数据、环境变量和配置文件。
+
+```powershell
+.\scripts\register-agent-task.ps1 -Market US
+.\scripts\register-agent-task.ps1 -Market US -Install
+Get-ScheduledTaskInfo -TaskName Prism-Agent-US
+```
+
+要暂停时运行 `Disable-ScheduledTask -TaskName Prism-Agent-US`。Linux 可在自己的 crontab 中使用下例，先替换项目绝对路径。
+
+```cron
+*/30 * * * * cd /path/to/prism-trader && .venv/bin/python -m prism_trader.cli agent-daily --market US --execute >/dev/null 2>&1
+```
+
+任务需要电脑在运行窗口内开机。不要同时用其他脚本改写相同的日线快照。任务配置、数据库、凭据及本地研究结果均应保存在私人目录，勿提交版本库。

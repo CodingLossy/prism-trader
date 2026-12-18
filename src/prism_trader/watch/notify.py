@@ -108,28 +108,29 @@ def _send_pushplus(token: str, title: str, markdown: str, post: Poster) -> Notif
         return NotifyResult("pushplus", False, f"非 JSON 返回: {resp[:120]}")
 
 
-def send_wechat(title: str, markdown: str, *, post: Poster | None = None) -> list[NotifyResult]:
-    """向所有已配置的微信推送渠道发送消息。未配置任何渠道时返回空列表。"""
+def send_wechat(title: str, markdown: str, *, post: Poster | None = None,
+                channels: set[str] | None = None) -> list[NotifyResult]:
+    """向选定的已配置渠道发送消息。省略 channels 时使用所有已配置渠道。"""
     load_env_file()
     fn = post or _direct_post
     results: list[NotifyResult] = []
 
     wecom = os.environ.get("PRISM_WECOM_WEBHOOK", "").strip()
-    if wecom:
+    if wecom and (channels is None or "wecom" in channels):
         try:
             results.append(_send_wecom(wecom, title, markdown, fn))
         except Exception as exc:  # noqa: BLE001
             results.append(NotifyResult("wecom", False, f"{type(exc).__name__}: {exc}"))
 
     sc_key = os.environ.get("PRISM_SERVERCHAN_KEY", "").strip()
-    if sc_key:
+    if sc_key and (channels is None or "serverchan" in channels):
         try:
             results.append(_send_serverchan(sc_key, title, markdown, fn))
         except Exception as exc:  # noqa: BLE001
             results.append(NotifyResult("serverchan", False, f"{type(exc).__name__}: {exc}"))
 
     pp_token = os.environ.get("PRISM_PUSHPLUS_TOKEN", "").strip()
-    if pp_token:
+    if pp_token and (channels is None or "pushplus" in channels):
         try:
             results.append(_send_pushplus(pp_token, title, markdown, fn))
         except Exception as exc:  # noqa: BLE001

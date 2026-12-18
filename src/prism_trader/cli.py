@@ -359,6 +359,20 @@ def cmd_daily_sync(args):
     return 0
 
 
+def cmd_agent_daily(args):
+    import sqlite3
+
+    from prism_trader.ops.agent_daily import poll
+
+    try:
+        report = poll(args.market, args.db, args.pools_file, args.mode)
+    except sqlite3.Error as exc:
+        raise ValueError("任务状态库繁忙或不可用，请稍后检查") from exc
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
+    return int(report["status"] == "failed" or
+               any(state != "sent" for state in report.get("notifications", {}).values()))
+
+
 def cmd_agent_review(args):
     from prism_trader.research.agent_review import review
 
@@ -1034,6 +1048,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
     p.set_defaults(func=cmd_daily_sync)
+
+    p = sub.add_parser("agent-daily", help="检查收盘任务，默认只预览配置")
+    p.add_argument("--market", choices=["US", "HK"], required=True)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--execute", dest="mode", action="store_const", const="execute", help="执行一次收盘任务")
+    mode.add_argument("--status", dest="mode", action="store_const", const="status", help="只读查看最近一次记录")
+    mode.add_argument("--retry-notifications", dest="mode", action="store_const", const="retry",
+                      help="手动重试窗口内未确认的消息，可能重复送达")
+    p.set_defaults(func=cmd_agent_daily, mode="preview")
 
     p = sub.add_parser("agent-review", help="核对正式预测并自动复盘已平仓的模拟交易")
     p.add_argument("--market", required=True, choices=["US", "HK"])
