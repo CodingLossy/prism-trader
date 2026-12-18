@@ -10,14 +10,17 @@ import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
+import CloudScreen from './CloudScreen';
+import {cloudClient} from './cloud';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
 const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
+const cloudEnabled = !demoOnly && process.env.EXPO_PUBLIC_PRISM_CLOUD === '1';
 const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
 const titles = {connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
-  account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
+  cloud:'云账户与加密同步', account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -150,12 +153,18 @@ function Desk() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [autoSync, setAutoSync] = useState(false);
+  const [cloud, setCloud] = useState(null);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
   const [section, setSection] = useState(0);
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
   const offline = session.current?.offline === true;
   const live = !!session.current && !offline;
+  const cloudProfile = cloudEnabled && session.current?.accountId;
+  useEffect(() => {
+    if (cloud && now >= cloud.expires) setCloud(null);
+    else if (cloud?.until && now >= cloud.until) setCloud({...cloud, plan:'free', until:null});
+  }, [cloud, now]);
 
   const scope = storageScope(session.current);
   const local = useBook(scope, session.current?.book);
@@ -174,6 +183,10 @@ function Desk() {
     scroll.current?.scrollTo({y: 0, animated: false});
   }
   function reset(message = '') {
+    if (cloud) {
+      cloudClient(fetch).revoke(cloud, cloud.device).catch(() => {});
+      setCloud(null);
+    }
     pending.current?.abort();
     revoke(fetch, session.current);
     pending.current = session.current = null;
@@ -285,7 +298,7 @@ function Desk() {
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
       {[0,1,2,'backup'].includes(tab) && <>
-        <Text style={s.note}>{local.persistent ? '自选与持仓仅保存在本机 · ' + (session.current?.accountId ? '按服务和账户隔离' : '旧连接按服务地址区分') :
+        <Text style={s.note}>{local.persistent ? '自选与持仓默认保存在本机 · ' + (session.current?.accountId ? '按服务和账户隔离' : '旧连接按服务地址区分') :
           offline ? '临时自选与持仓 · 退出文件即清空' : '演示记录仅本次会话有效 · 请勿输入私人数据'}</Text>
         {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
@@ -304,6 +317,7 @@ function Desk() {
       {tab === 4 && <View style={{gap:10,marginTop:16}}>
         <Action title="投资日记" onPress={() => open('journal')}/>
         <Action title="智能复盘" onPress={() => ctx.research(5)}/>
+        {!!cloudProfile && <Action title={titles.cloud} onPress={() => open('cloud')}/>}
         {['backup','plans','health',...(demoOnly ? [] : ['connection','account'])].map(route =>
           <Action key={route} title={titles[route]} onPress={() => open(route)}/>)}
       </View>}
@@ -317,7 +331,9 @@ function Desk() {
       {tab === 'watch' && <Watch watch={data.watch} now={now}/>}
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
-      {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)}/>}
+      {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)} current={cloud?.plan}/>}
+      {!!cloudProfile && tab === 'cloud' && <CloudScreen key={cloud?.device || 'login'}
+        auth={cloud} setAuth={setCloud} profile={cloudProfile} ctx={ctx} stamp={stamp}/>}
       {!demoOnly && tab === 'account' && <AccountScreen key={session.current?.deviceId || 'unpaired'}
         auth={session.current} Action={Action} s={s} stamp={stamp}
         connect={() => open('connection')} disconnect={reset}/>}
@@ -352,7 +368,7 @@ function Desk() {
         </>}
         {live && <View style={{gap:10}}>
           <Text style={s.note}>{session.current.accountId ? '账户配对 · 最长 12 小时' : session.current.paired ? '临时配对 · 最长 12 小时' : '移动令牌连接'} · 最近同步 {stamp(session.current.syncedAt)}</Text>
-          <Text style={s.note}>只读取研究快照。自选、持仓和日记不会上传。前台自动同步每 5 分钟检查一次。</Text>
+          <Text style={s.note}>私人服务只读取研究快照，不接收自选、持仓或日记。前台自动同步每 5 分钟检查一次。</Text>
           <Action title={autoSync ? '关闭前台自动同步' : '开启前台自动同步'} onPress={() => setAutoSync(!autoSync)}/>
           <Action title="立即同步" disabled={busy} onPress={refresh}/>
         </View>}

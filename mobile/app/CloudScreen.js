@@ -1,0 +1,146 @@
+import React, {useEffect, useRef, useState} from 'react';
+import {Alert, Text, TextInput, View} from 'react-native';
+import {fetch} from 'expo/fetch';
+import * as aes from 'expo-crypto';
+import {cloudClient, vaultCrypto} from './cloud';
+import {plans} from './plans';
+
+const crypto = vaultCrypto(aes);
+const count = b => '自选 ' + b.watch.length + ' 只，持仓 ' + b.positions.length + ' 只';
+const messages = {
+  400:'请检查邮箱和验证码。', 401:'验证码或会话已失效，请重新登录。',
+  409:'另一台设备已更新，请刷新后重新核对。', 429:'请求过于频繁，请稍后再试。',
+  key:'密钥错误或备份损坏，未覆盖数据。', invalid:'云端响应异常，请稍后重试。',
+  local:'本机写入失败，请检查设备空间。',
+};
+
+export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
+  const {s, Action, update, book, disabled} = ctx;
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [secret, setSecret] = useState('');
+  const [show, setShow] = useState(false);
+  const [vault, setVault] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [devices, setDevices] = useState([]);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(null);
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; pending.current?.abort(); };
+  }, []);
+  async function run(task) {
+    if (!active.current || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const timer = setTimeout(() => controller.abort(), 15000);
+    setBusy(true);
+    setMessage('');
+    try {
+      const text = await task(cloudClient(fetch, controller.signal));
+      if (active.current) setMessage(text || '');
+    } catch (e) {
+      if (!active.current) return;
+      if (e.message === '401' && auth) {
+        setAuth(null);
+        Alert.alert('云端会话已失效，请重新登录。');
+      } else {
+        if (e.message === '409') { setVault(null); setPreview(null); }
+        setMessage(messages[e.message] || '操作未确认，请刷新查看状态。');
+      }
+    } finally {
+      clearTimeout(timer);
+      pending.current = null;
+      if (active.current) setBusy(false);
+    }
+  }
+  function confirm(title, description, task) {
+    Alert.alert(title, description, [{text:'取消',style:'cancel'},
+      {text:'确认',style:'destructive',onPress:() => run(task)}]);
+  }
+  const note = <Text accessibilityLiveRegion="polite" style={s.note}>{busy ? '处理中…' : message}</Text>;
+  if (!auth) return <View style={{gap:12}}>
+    <Text style={s.note}>云账户独立于私人服务。首次验证邮箱即注册。仅向 Prism 云服务和邮件服务提供邮箱，登录不会上传持仓。</Text>
+    <TextInput style={s.input} accessibilityLabel="云账户邮箱" placeholder="电子邮箱" value={email}
+      autoCorrect={false} autoCapitalize="none" keyboardType="email-address" editable={!busy}
+      maxLength={254} onChangeText={setEmail}/>
+    <Action title="发送邮箱验证码" disabled={busy || !email.includes('@')} onPress={() => run(async api => {
+      await api.send(email.trim());
+      return '验证码已发送，10 分钟内有效。';
+    })}/>
+    <TextInput style={s.input} accessibilityLabel="邮箱验证码" placeholder="8 位验证码" value={code}
+      maxLength={8} keyboardType="number-pad" editable={!busy} onChangeText={setCode}/>
+    <Action title="验证并登录" disabled={busy || !/^\d{8}$/.test(code)} onPress={() => run(async api => {
+      const user = await api.login(email.trim(), code);
+      if (active.current) setAuth(user);
+    })}/>
+    {note}
+  </View>;
+  const identity = auth.id + ':' + profile;
+  return <View style={{gap:12}}>
+    <Text style={s.section}>云账户 {auth.id.slice(0,8)} · {plans[auth.plan].zh}</Text>
+    <Text style={s.note}>当前会话到 {stamp(auth.expires)}。本机默认不上传。手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
+    <Action title="刷新权益、设备和备份" disabled={busy} onPress={() => run(async api => {
+      setPreview(null);
+      const user = await api.me(auth);
+      if (active.current) setAuth(user);
+      setDevices(await api.devices(auth));
+      setVault(await api.vault(auth));
+      return '已刷新。';
+    })}/>
+    {note}
+    {vault && <>
+      <Text style={s.section}>{vault.sealed ? '加密备份 · 版本 '+vault.version : '云端暂无备份'}</Text>
+      <Text style={s.note}>本机 · {count(book)}</Text>
+      {!vault.sealed && <Action title="生成新恢复密钥" disabled={busy} onPress={() => run(async () => {
+        setSecret(await crypto.generate()); setShow(true);
+        return '请先将恢复密钥保存到密码管理器，离开此页后不再显示。';
+      })}/>}
+      {show ? <Text selectable style={s.body}>{secret}</Text> : !!vault.sealed &&
+        <TextInput style={s.input} accessibilityLabel="恢复密钥" placeholder="输入 64 位恢复密钥"
+          editable={!busy} secureTextEntry autoCapitalize="none" autoComplete="off" autoCorrect={false}
+          value={secret} onChangeText={v => { setSecret(v.trim().toLowerCase()); setPreview(null); }}/>}
+      {!!secret && <Action title="清除本页密钥" disabled={busy} onPress={() => {
+        setSecret(''); setShow(false); setPreview(null);
+      }}/>}
+      {vault.sealed && !preview && <Action title="本机解密并预览" disabled={busy || !secret} onPress={() => run(async () => {
+        setPreview(await crypto.decrypt(vault, secret, identity));
+      })}/>}
+      {preview && <>
+        <Text style={s.body}>云端 · {count(preview)}</Text>
+        <Action title="恢复到本机" disabled={busy || disabled} onPress={() => confirm('替换本机自选与持仓？',
+          '本机 '+count(book)+' 将被云端 '+count(preview)+' 替换。', async () => {
+            if (!await update({type:'restore',book:preview})) throw Error('local');
+            return '已恢复到本机。';
+          })}/>
+      </>}
+      <Action title="加密上传本机记录" disabled={busy || disabled || (!vault.sealed ? !show : !preview)}
+        onPress={() => confirm('确认已保存恢复密钥？', count(book)+' 将加密上传并替换云端备份。', async api => {
+          const encrypted = await crypto.encrypt(book, secret, identity, vault.version+1);
+          setVault(await api.write(auth, vault.version, encrypted));
+          setPreview(null); setShow(false); setSecret('');
+          return '上传完成。';
+        })}/>
+      {vault.sealed && <Action title="删除云端备份" disabled={busy} onPress={() => confirm('删除云端备份？',
+        '此操作无法撤销。本机记录保留。', async api => {
+          setVault(await api.write(auth, vault.version, null));
+          setPreview(null); setShow(false); setSecret('');
+          return '已删除云端备份。';
+        })}/>}
+    </>}
+    {devices.map(d => <View key={d.device} style={s.entry}>
+      <Text style={s.note}>会话 {d.device.slice(0,8)} · {stamp(d.expires)} 到期</Text>
+      {d.device === auth.device ? <Text style={s.label}>当前设备</Text> :
+        <Action title="撤销此会话" disabled={busy} onPress={() => confirm('撤销其他设备？','对方需要重新验证邮箱。',async api => {
+          await api.revoke(auth, d.device);
+          setDevices(devices.filter(item => item !== d));
+        })}/>}
+    </View>)}
+    <Action title="退出云账户" disabled={busy} onPress={() => {
+      setAuth(null);
+      cloudClient(fetch).revoke(auth, auth.device).catch(() => Alert.alert('已退出本机，服务端会话撤销未确认。'));
+    }}/>
+  </View>;
+}
