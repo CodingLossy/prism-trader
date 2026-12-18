@@ -6,6 +6,8 @@
 
 **代理模拟账户** 用 `uv run prism-trader agent-paper --market US` 只读查看模拟资金、持仓、交易和基准收益。显式加 `--settle` 才结算正式研究记录。美股与港股各自使用 100 万当地货币，支持导出离线 SVG 图表。[结算步骤、费用和限制](docs/agent-paper.md)
 
+**策略验证与收益归因** 用 `uv run prism-trader agent-performance --market US` 核对已结算账户的风险、收益来源和成本。另可用 `agent-backtest` 分段回放历史策略，独立评估留出期。[回测命令、样本外验证和指标解释](docs/agent-validation.md)
+
 > **采集机升级前请备份**。本版停止跟踪 `config/watch.toml`。在每台旧机器拉取或切换分支前，先把该文件复制到仓库外的私人目录。更新后恢复到原路径，再启动盯盘和研究同步。旧版本切换回来时可能覆盖本地文件。历史提交仍包含旧配置。
 
 ## 版本与权益

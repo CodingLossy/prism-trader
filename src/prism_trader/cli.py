@@ -359,6 +359,27 @@ def cmd_daily_sync(args):
     return 0
 
 
+def cmd_agent_performance(args):
+    from prism_trader.research.agent_validation import performance
+
+    print(json.dumps(performance(args.market), ensure_ascii=False, allow_nan=False, indent=2))
+    return 0
+
+
+def cmd_agent_backtest(args):
+    from prism_trader.research.agent_validation import backtest
+    from prism_trader.research.radar import BENCHMARKS
+
+    pool = load_pool(args.pool or "default", args.pools_file) if args.pool or args.market == "HK" else None
+    symbols = args.symbol
+    if args.pool:
+        symbols = [s for s in pool.symbols if s.endswith("." + args.market) and s != BENCHMARKS[args.market]]
+    report = backtest(args.db, _daily(args), args.market, symbols, pool.lot_sizes if pool else {},
+                      args.start, args.split, args.end, pd.Timestamp.now(tz="UTC"))
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
+    return 0
+
+
 def cmd_agent_paper(args):
     from prism_trader.paper.agent import chart, settle, status
 
@@ -1005,6 +1026,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
     p.set_defaults(func=cmd_daily_sync)
+
+    p = sub.add_parser("agent-performance", help="只读评估已结算的研究代理模拟账本")
+    p.add_argument("--market", required=True, choices=["US", "HK"])
+    p.set_defaults(func=cmd_agent_performance)
+
+    p = sub.add_parser("agent-backtest", help="只读回放研究代理策略，独立结算留出期")
+    p.add_argument("--market", required=True, choices=["US", "HK"])
+    select = p.add_mutually_exclusive_group(required=True)
+    select.add_argument("--symbol", action="append", help="可重复，同一市场的研究标的")
+    select.add_argument("--pool", help="按市场筛选股票池并剔除基准")
+    p.add_argument("--start", required=True, type=_date, help="首个信号日")
+    p.add_argument("--split", required=True, type=_date, help="留出期首个信号日")
+    p.add_argument("--end", required=True, type=_date, help="最后一个结算日")
+    daily_args(p)
+    p.set_defaults(func=cmd_agent_backtest)
 
     p = sub.add_parser("agent-paper", help="查看本地研究代理模拟账户，默认只读")
     p.add_argument("--market", required=True, choices=["US", "HK"])
