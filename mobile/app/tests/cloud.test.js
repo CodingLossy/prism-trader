@@ -1,0 +1,84 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {webcrypto} = require('node:crypto');
+const {cloudClient, vaultCrypto} = require('../cloud');
+const {empty} = require('../portfolio');
+
+const auth = {id:'a6e67acf-d7dd-424e-9265-d36afa64d26f',device:'17870c14-2d69-41de-93a0-0e2ec346b37a',
+  plan:'free', until:null, expires:Date.now()+3600000, token:'a'.repeat(64)};
+const identity = auth.id + ':' + 'b'.repeat(32);
+const sealed = 'a'.repeat(80);
+const reply = (data, status=200) => new Response(JSON.stringify(data), {status});
+
+test('login and device operations only use the cloud origin and the expected fields', async () => {
+  const calls = [];
+  const replies = [{sent:true},auth,auth,{devices:[auth]},{revoked:true}];
+  const api = cloudClient(async (url,init) => {
+    assert.equal(new URL(url).origin,'https://prism-api.lossy.top');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.credentials,'omit');
+    calls.push(init);
+    return reply(replies.shift());
+  });
+  const email = 'sample@example.invalid';
+  await api.send(email);
+  const user = await api.login(email,'12345678');
+  assert.deepEqual(await api.me(user),auth);
+  assert.equal((await api.devices(user)).length,1);
+  await api.revoke(user,user.device);
+  assert.deepEqual(JSON.parse(calls[0].body),{email});
+  assert.equal(calls[1].headers.Authorization,undefined);
+  assert.equal(calls[2].headers.Authorization,'Bearer '+auth.token);
+  assert.equal(calls[4].method,'DELETE');
+  await assert.rejects(api.revoke(user,'../vault'),/invalid/);
+  assert.equal(calls.length,5);
+});
+
+test('revision conflicts are surfaced, malformed plans and cleartext are rejected', async () => {
+  const api = cloudClient(async () => reply({},409));
+  await assert.rejects(api.write(auth,1,sealed),/409/);
+  await assert.rejects(api.write(auth,1,JSON.stringify(empty())),/invalid/);
+  await assert.rejects(cloudClient(async () => reply({...auth,plan:'owner'})).me(auth),/invalid/);
+  await assert.rejects(cloudClient(async () => reply({version:1,sealed:'bad'})).vault(auth),/invalid/);
+  await assert.rejects(cloudClient(async () => reply({},401)).devices(auth),/401/);
+  const calls = [];
+  const client = cloudClient(async (_,init) => {
+    calls.push(JSON.parse(init.body));
+    return reply({version:calls.length});
+  });
+  await client.write(auth,0,sealed);
+  await client.write(auth,1,null);
+  assert.deepEqual(calls,[{version:0,sealed},{version:1}]);
+});
+
+// Exercise the native adapter's wire format with independent Web Crypto primitives.
+const aes = {
+  AESKeySize:{AES256:256},
+  AESEncryptionKey:{
+    generate:async bits => ({encoded:() => Buffer.from(webcrypto.getRandomValues(new Uint8Array(bits/8))).toString('hex')}),
+    import:(secret,format) => webcrypto.subtle.importKey('raw',Buffer.from(secret,format),'AES-GCM',false,['encrypt','decrypt']),
+  },
+  AESSealedData:{fromCombined:text => Buffer.from(text,'base64')},
+  async aesEncryptAsync(plain,key,{additionalData}) {
+    const iv = webcrypto.getRandomValues(new Uint8Array(12));
+    const cipher = await webcrypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,plain);
+    return {combined:format => Buffer.concat([iv,Buffer.from(cipher)]).toString(format)};
+  },
+  aesDecryptAsync(data,key,{additionalData}) {
+    return webcrypto.subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12),additionalData},key,data.subarray(12));
+  },
+};
+
+test('backup is bound to both identities and revision, with unrelated secrets stripped', async () => {
+  const cipher = vaultCrypto(aes);
+  const secret = await cipher.generate();
+  const book = {...empty(), watch:['AAPL.US']};
+  const payload = {...book,apiKey:'secret',journal:'private'};
+  const vault = {version:2,sealed:await cipher.encrypt(payload,secret,identity,2)};
+  assert.deepEqual(await cipher.decrypt(vault,secret,identity),book);
+  assert.notEqual(await cipher.encrypt(book,secret,identity,2),vault.sealed);
+  await assert.rejects(cipher.decrypt(vault,await cipher.generate(),identity),/key/);
+  await assert.rejects(cipher.decrypt(vault,secret,identity.replace(/^a/,'b')),/key/);
+  await assert.rejects(cipher.decrypt(vault,secret,identity.slice(0,-1)+'c'),/key/);
+  await assert.rejects(cipher.decrypt({...vault,version:3},secret,identity),/key/);
+});

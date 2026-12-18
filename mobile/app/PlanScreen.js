@@ -2,13 +2,13 @@ import React, { useState } from 'react';
 import { Text, View } from 'react-native';
 import { tiers, plans, price, additions } from './plans';
 
-export default function PlanScreen({ Action, s, back }) {
-  const [tier, setTier] = useState('free');
+export default function PlanScreen({ Action, s, back, current = 'free' }) {
+  const [tier, setTier] = useState(current);
   const [cycle, setCycle] = useState('yearly');
   const items = additions(tier);
   const plan = plans[tier];
   return <View style={{gap: 14, paddingTop: 16}}>
-    <Text style={s.note}>当前使用免费版。切换选项仅用于比较，不会变更权限或产生费用。</Text>
+    <Text style={s.note}>当前使用{plans[current].zh}。切换选项仅用于比较，不会变更权限或产生费用。</Text>
     <View style={s.row}>
       {tiers.map(id => <Action key={id} title={plans[id].zh} selected={id === tier}
         onPress={() => setTier(id)}/>)}
