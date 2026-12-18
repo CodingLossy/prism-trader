@@ -359,6 +359,23 @@ def cmd_daily_sync(args):
     return 0
 
 
+def cmd_agent_paper(args):
+    from prism_trader.paper.agent import chart, settle, status
+
+    if args.settle:
+        lots = load_pool(args.pool, args.pools_file).lot_sizes if args.market == "HK" else {}
+        report = settle(args.db, _daily(args), args.market, lots, pd.Timestamp.now(tz="UTC"))
+    else:
+        report = status(args.market)
+        if args.chart:
+            try:
+                chart(report, args.chart)
+            except FileExistsError:
+                raise ValueError("图表文件已存在，请指定新文件名") from None
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
+    return 0
+
+
 def cmd_daily_agent(args):
     from prism_trader.research.agent import run
     from prism_trader.research.radar import BENCHMARKS
@@ -988,6 +1005,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
     p.set_defaults(func=cmd_daily_sync)
+
+    p = sub.add_parser("agent-paper", help="查看本地研究代理模拟账户，默认只读")
+    p.add_argument("--market", required=True, choices=["US", "HK"])
+    p.add_argument("--pool", default="default", help="港股每手股数所在股票池")
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--settle", action="store_true", help="按已收盘日线结算，写入独立模拟账本")
+    action.add_argument("--chart", type=Path, help="将累计收益对照图导出到新的 .svg 文件")
+    daily_args(p)
+    p.set_defaults(func=cmd_agent_paper)
 
     p = sub.add_parser("daily-agent", help="生成收盘后研究候选或观望记录，不下单")
     daily_args(p)
