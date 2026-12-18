@@ -50,6 +50,14 @@ function cloudClient(fetch, signal) {
       valid(next.id === auth.id && next.device === auth.device);
       return next;
     },
+    async redeem(auth, input) {
+      const code = input.trim().toUpperCase();
+      if (!/^PT-[0-9A-F]{32}$/.test(code)) throw Error('voucher');
+      const result = await request('redeem','POST',auth,{code});
+      const next = account(result, auth.token);
+      valid(next.id === auth.id && next.device === auth.device);
+      return next;
+    },
     async devices(auth) {
       const {devices} = await request('devices','GET',auth);
       valid(Array.isArray(devices) && devices.some(d => d.device === auth.device) &&
