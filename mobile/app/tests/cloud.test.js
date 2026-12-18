@@ -10,6 +10,21 @@ const identity = auth.id + ':' + 'b'.repeat(32);
 const sealed = 'a'.repeat(80);
 const reply = (data, status=200) => new Response(JSON.stringify(data), {status});
 
+test('redeem only submits a voucher and accepts the current server identity', async () => {
+  const voucher = 'PT-'+'A'.repeat(32);
+  const pro = {...auth, plan:'pro', until:Date.now()+86400000};
+  const api = cloudClient(async (url,init) => {
+    assert.equal(url, 'https://prism-api.lossy.top/v1/redeem');
+    assert.equal(init.headers.Authorization,'Bearer '+auth.token);
+    assert.deepEqual(JSON.parse(init.body),{code:voucher});
+    return reply(pro);
+  });
+  assert.deepEqual(await api.redeem(auth, voucher.toLowerCase()),pro);
+  await assert.rejects(api.redeem(auth,'pro'), /voucher/);
+  await assert.rejects(cloudClient(async () => reply({...pro,id:auth.device})).redeem(auth,voucher),/invalid/);
+  await assert.rejects(cloudClient(async () => reply({},409)).redeem(auth,voucher),/409/);
+});
+
 test('login and device operations only use the cloud origin and the expected fields', async () => {
   const calls = [];
   const replies = [{sent:true},auth,auth,{devices:[auth]},{revoked:true}];

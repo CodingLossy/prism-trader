@@ -18,6 +18,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   const {s, Action, update, book, disabled} = ctx;
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  const [voucher, setVoucher] = useState('');
   const [secret, setSecret] = useState('');
   const [show, setShow] = useState(false);
   const [vault, setVault] = useState(null);
@@ -80,7 +81,9 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   </View>;
   const identity = auth.id + ':' + profile;
   return <View style={{gap:12}}>
-    <Text style={s.section}>云账户 {auth.id.slice(0,8)} · {plans[auth.plan].zh}</Text>
+    <Text style={s.section}>云账户 · {plans[auth.plan].zh}</Text>
+    <Text selectable style={s.note}>账户 ID · {auth.id}</Text>
+    {!!auth.until && <Text style={s.body}>会员到期 · {stamp(auth.until)}</Text>}
     <Text style={s.note}>当前会话到 {stamp(auth.expires)}。本机默认不上传。手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
     <Action title="刷新权益、设备和备份" disabled={busy} onPress={() => run(async api => {
       setPreview(null);
@@ -91,6 +94,23 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
       return '已刷新。';
     })}/>
     {note}
+    <Text style={s.section}>兑换会员</Text>
+    <Text style={s.note}>兑换码限用一次。同等级续期，不同等级请在当前会员到期后兑换。不会扣款或自动续费。</Text>
+    <TextInput style={s.input} accessibilityLabel="会员兑换码" placeholder="PT- 开头的兑换码"
+      value={voucher} autoCorrect={false} autoComplete="off" secureTextEntry autoCapitalize="none"
+      onChangeText={setVoucher} editable={!busy} maxLength={40}/>
+    <Action title="兑换到当前账户" disabled={busy || !voucher.trim()} onPress={() =>
+      confirm('确认兑换？','将兑换至云账户 '+auth.id.slice(0,8)+'，使用后无法转给其他账户。',async api => {
+        try {
+          const next = await api.redeem(auth, voucher);
+          if (active.current) { setVoucher(''); setAuth(next); }
+          return '已兑换 · '+plans[next.plan].zh+'，到期时间 '+stamp(next.until);
+        } catch (e) {
+          if (e.message === '409') return '当前等级与兑换码不符，未消耗兑换码。';
+          if (['400','404','voucher'].includes(e.message)) return '兑换码无效、已过期或已使用，请刷新权益后核对。';
+          throw e;
+        }
+      })}/>
     {vault && <>
       <Text style={s.section}>{vault.sealed ? '加密备份 · 版本 '+vault.version : '云端暂无备份'}</Text>
       <Text style={s.note}>本机 · {count(book)}</Text>
