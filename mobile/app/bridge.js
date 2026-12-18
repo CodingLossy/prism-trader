@@ -64,17 +64,67 @@ function snapshot(raw, now = Date.now()) {
   return data;
 }
 
-async function pair(fetch, auth, signal) {
-  const response = await fetch(new URL('/v1/pair', auth.endpoint).href, {
-    method:'POST', headers:{Authorization:'Pair ' + auth.invite},
+const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+const safeName = value => typeof value === 'string' && value.trim() && Array.from(value).length <= 48 &&
+  !/[\u0000-\u001f\u007f]/.test(value);
+
+function storageScope(auth) {
+  if (!auth?.endpoint) return undefined;
+  if (!auth.accountId) return auth.endpoint;
+  if (!validId(auth.accountId)) throw Error('account');
+  return 'account-v1:' + auth.endpoint + ':' + auth.accountId;
+}
+
+async function limitedJSON(response, max, error) {
+  if (Number(response.headers.get('content-length')) > max) throw Error(error);
+  const text = await response.text();
+  if (text.length > max) throw Error(error);
+  try { return JSON.parse(text); } catch { throw Error(error); }
+}
+
+async function pair(fetch, auth, signal, deviceName) {
+  const managed = auth.accountInvite === true;
+  if (managed && !safeName(deviceName)) throw Error('device');
+  const headers = {Authorization:'Pair ' + auth.invite};
+  if (managed) headers['Content-Type'] = 'application/json';
+  const response = await fetch(new URL(managed ? '/v1/account/pair' : '/v1/pair', auth.endpoint).href, {
+    method:'POST', headers, ...(managed ? {body:JSON.stringify({device:deviceName.trim()})} : {}),
     redirect:'error', credentials:'omit', cache:'no-store', signal,
   });
-  if (response.status !== 200 || Number(response.headers.get('content-length')) > 512) throw Error('pair');
-  const text = await response.text();
-  if (text.length > 512) throw Error('pair');
-  const key = JSON.parse(text)?.session;
+  if (response.status !== 200) throw Error('pair');
+  const result = await limitedJSON(response, 512, 'pair');
+  const key = result?.session;
   if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key)) throw Error('pair');
-  return {endpoint:auth.endpoint, key, paired:true};
+  if (!managed) return {endpoint:auth.endpoint, key, paired:true};
+  if (!validId(result.account_id) || !validId(result.device_id)) throw Error('pair');
+  return {endpoint:auth.endpoint, key, paired:true, accountId:result.account_id, deviceId:result.device_id};
+}
+
+async function devices(fetch, auth, signal) {
+  if (!validId(auth?.accountId) || !validId(auth?.deviceId)) throw Error('devices');
+  const response = await fetch(new URL('/v1/account/devices', auth.endpoint).href, {
+    headers:{Authorization:'Bearer ' + auth.key}, redirect:'error', credentials:'omit', cache:'no-store', signal,
+  });
+  if (response.status === 401) throw Error('auth');
+  if (response.status !== 200) throw Error('devices');
+  const result = await limitedJSON(response, 16384, 'devices');
+  if (typeof result?.account !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(result.account) ||
+      result.current_device !== auth.deviceId || !Array.isArray(result.devices) || result.devices.length > 30 ||
+      !result.devices.some(d => d?.id === auth.deviceId) ||
+      !result.devices.every(d => validId(d?.id) && safeName(d?.name) && Number.isSafeInteger(d.created) &&
+        Number.isSafeInteger(d.expires) && d.created > 0 && d.expires > d.created &&
+        d.expires - d.created <= 12 * 3600)) throw Error('devices');
+  return result;
+}
+
+async function revokeDevice(fetch, auth, target, signal) {
+  if (!validId(auth?.accountId) || !validId(target)) throw Error('devices');
+  const response = await fetch(new URL('/v1/account/devices/' + target, auth.endpoint).href, {
+    method:'DELETE', headers:{Authorization:'Bearer ' + auth.key},
+    redirect:'error', credentials:'omit', cache:'no-store', signal,
+  });
+  if (response.status === 401) throw Error('auth');
+  if (response.status !== 200 && response.status !== 404) throw Error('devices');
 }
 
 async function revoke(fetch, auth) {
@@ -82,6 +132,10 @@ async function revoke(fetch, auth) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
+    if (auth.accountId) {
+      await revokeDevice(fetch, auth, auth.deviceId, controller.signal);
+      return;
+    }
     await fetch(new URL('/v1/pair', auth.endpoint).href, {
       method:'DELETE', headers:{Authorization:'Bearer ' + auth.key},
       redirect:'error', credentials:'omit', cache:'no-store', signal:controller.signal,
@@ -137,4 +191,4 @@ function diagnosis(part, now) {
   return part.status === 'partial' ? '部分记录不可用。' : '';
 }
 
-module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue };
+module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope };

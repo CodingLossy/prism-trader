@@ -4,11 +4,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
-import { diagnosis, landingTab, pair, requestSummary, revoke, syncDue } from './bridge';
+import { diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
 import { answer, examples } from './assistant';
 import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
+import AccountScreen from './AccountScreen';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
@@ -16,7 +17,7 @@ const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
 const titles = {connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
-  backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
+  account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -145,6 +146,7 @@ function Desk() {
   const [now, setNow] = useState(Date.now);
   const [address, setAddress] = useState('');
   const [key, setKey] = useState('');
+  const [deviceName, setDeviceName] = useState(Platform.OS === 'ios' ? 'iPhone' : 'Android');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [autoSync, setAutoSync] = useState(false);
@@ -155,7 +157,8 @@ function Desk() {
   const offline = session.current?.offline === true;
   const live = !!session.current && !offline;
 
-  const local = useBook(session.current?.endpoint, session.current?.book);
+  const scope = storageScope(session.current);
+  const local = useBook(scope, session.current?.book);
   const ctx = {...local, s, Action, data, now,
     detail: symbol => open(1, symbol), discover: () => open(1),
     position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
@@ -219,7 +222,7 @@ function Desk() {
     setError('');
     try {
       if (auth.invite) {
-        auth = await pair(fetch, auth, controller.signal);
+        auth = await pair(fetch, auth, controller.signal, deviceName);
         if (pending.current !== controller) return;
       }
       const result = await requestSummary(fetch, auth, controller.signal);
@@ -229,7 +232,7 @@ function Desk() {
       setNow(Date.now());
       setData(result);
     } catch (err) {
-      const messages = {pair: '配对码无效、已使用或已过期，请检查服务配对设置。', auth: '令牌无效或会话已过期。',
+      const messages = {device: '请填写设备名称。', pair: '配对码无效、已使用或已过期，请检查服务配对设置。', auth: '令牌无效或会话已过期。',
         http: '服务未返回快照，请检查代理路径。',
         snapshot: '服务返回的快照格式异常。', clock: '请核对两台设备的时间。', size: '快照超过 2 MiB。'};
       if (pending.current !== controller) return;
@@ -282,7 +285,7 @@ function Desk() {
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
       {[0,1,2,'backup'].includes(tab) && <>
-        <Text style={s.note}>{local.persistent ? '自选与持仓仅保存在本机 · 按服务地址区分' :
+        <Text style={s.note}>{local.persistent ? '自选与持仓仅保存在本机 · ' + (session.current?.accountId ? '按服务和账户隔离' : '旧连接按服务地址区分') :
           offline ? '临时自选与持仓 · 退出文件即清空' : '演示记录仅本次会话有效 · 请勿输入私人数据'}</Text>
         {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
@@ -301,7 +304,7 @@ function Desk() {
       {tab === 4 && <View style={{gap:10,marginTop:16}}>
         <Action title="投资日记" onPress={() => open('journal')}/>
         <Action title="智能复盘" onPress={() => ctx.research(5)}/>
-        {['backup','plans','health',...(demoOnly ? [] : ['connection'])].map(route =>
+        {['backup','plans','health',...(demoOnly ? [] : ['connection','account'])].map(route =>
           <Action key={route} title={titles[route]} onPress={() => open(route)}/>)}
       </View>}
       {tab === 'study' && <>
@@ -315,7 +318,10 @@ function Desk() {
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
       {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)}/>}
-      {tab === 'journal' && <Journal endpoint={session.current?.endpoint}
+      {!demoOnly && tab === 'account' && <AccountScreen key={session.current?.deviceId || 'unpaired'}
+        auth={session.current} Action={Action} s={s} stamp={stamp}
+        connect={() => open('connection')} disconnect={reset}/>}
+      {tab === 'journal' && <Journal key={scope || (offline ? 'offline' : 'demo')} endpoint={scope}
         offline={offline} demo={offline ? session.current.journal : demoJournal} seed={seed} Action={Action} s={s} stamp={stamp} scroll={scroll}/>}
       {!demoOnly && offline && tab === 'connection' && <>
         <Text style={s.note}>离线快照 · {stamp(data.generated)}。仅供本次查看，退出后清空离线日记、自选与持仓。原文件仍由你保管。</Text>
@@ -335,12 +341,17 @@ function Desk() {
           placeholder="https://prism.example.com" placeholderTextColor="#597572"/>
         {!live && <>
           <Text style={s.section}>一次性配对码或访问令牌</Text>
-          <Text style={s.note}>在采集机用 --serve --pair 生成。请勿输入行情 API Key 或券商密钥。</Text>
+          <Text style={s.note}>账户配对码用 --invite-account 生成；旧配对码用 --serve --pair 生成。请勿输入行情 API Key 或券商密钥。</Text>
           <TextInput style={s.input} accessibilityLabel="访问令牌" value={key} onChangeText={setKey}
             secureTextEntry autoCorrect={false} autoCapitalize="none" autoComplete="off" editable={!busy}/>
+          {key.trim().startsWith('pt2_') && <>
+            <Text style={s.section}>设备名称</Text>
+            <TextInput style={s.input} accessibilityLabel="设备名称" value={deviceName}
+              onChangeText={setDeviceName} maxLength={48} editable={!busy}/>
+          </>}
         </>}
         {live && <View style={{gap:10}}>
-          <Text style={s.note}>{session.current.paired ? '临时配对 · 最长 12 小时' : '移动令牌连接'} · 最近同步 {stamp(session.current.syncedAt)}</Text>
+          <Text style={s.note}>{session.current.accountId ? '账户配对 · 最长 12 小时' : session.current.paired ? '临时配对 · 最长 12 小时' : '移动令牌连接'} · 最近同步 {stamp(session.current.syncedAt)}</Text>
           <Text style={s.note}>只读取研究快照。自选、持仓和日记不会上传。前台自动同步每 5 分钟检查一次。</Text>
           <Action title={autoSync ? '关闭前台自动同步' : '开启前台自动同步'} onPress={() => setAutoSync(!autoSync)}/>
           <Action title="立即同步" disabled={busy} onPress={refresh}/>

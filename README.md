@@ -10,7 +10,7 @@
 
 ## 免账户体验
 
-**个人行情与手机同步** 可在采集机使用自带的通用行情 API Key 或长桥个人凭据下载日线，通过一次性配对码让个人版 App 读取研究快照。[接口格式、配对与更新步骤](docs/private-sync.md)
+**个人行情与手机同步** 可在采集机使用自带的通用行情 API Key 或长桥个人凭据下载日线，通过一次性配对码让个人版 App 读取研究快照，并可用自托管账户管理设备。[接口格式、配对与更新步骤](docs/private-sync.md)
 
 **本地日频研究** 可用虚构数据试跑，也可用 `uv run prism-trader daily-check --daily-file data/bars.csv` 检查自己的复权日线。走势、雷达、组合风险、事件研究和日记复盘支持同一份 CSV 或 Parquet 文件。[文件格式、示例命令与数据完整性](docs/daily-research.md)
 
