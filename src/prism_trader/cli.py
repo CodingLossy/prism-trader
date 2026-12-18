@@ -359,6 +359,14 @@ def cmd_daily_sync(args):
     return 0
 
 
+def cmd_agent_review(args):
+    from prism_trader.research.agent_review import review
+
+    report = review(args.market, details=args.details)
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
+    return 0
+
+
 def cmd_agent_performance(args):
     from prism_trader.research.agent_validation import performance
 
@@ -1026,6 +1034,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
     p.set_defaults(func=cmd_daily_sync)
+
+    p = sub.add_parser("agent-review", help="核对正式预测并自动复盘已平仓的模拟交易")
+    p.add_argument("--market", required=True, choices=["US", "HK"])
+    p.add_argument("--details", action="store_true", help="在本机显示逐笔代码、日期和预测偏差")
+    p.set_defaults(func=cmd_agent_review)
 
     p = sub.add_parser("agent-performance", help="只读评估已结算的研究代理模拟账本")
     p.add_argument("--market", required=True, choices=["US", "HK"])
