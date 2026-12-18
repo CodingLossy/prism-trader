@@ -10,6 +10,8 @@
 
 **自动复盘** 用 `uv run prism-trader agent-review --market US` 对照原始预测和模拟平仓收益。查看近邻与基线误差、扣费后胜负和不同波动环境的表现。已连接 MCP 的 AI 客户端可用 `review_agent` 解读汇总。[使用说明与隐私范围](docs/agent-review.md)
 
+**收盘任务与提醒** 可按美股、港股分别安排日线更新、决策、模拟结算、绩效统计和复盘。推送默认关闭。先按[调度说明](docs/agent-daily.md)配置，再用 `uv run prism-trader agent-daily --market US` 预览。
+
 > **采集机升级前请备份**。本版停止跟踪 `config/watch.toml`。在每台旧机器拉取或切换分支前，先把该文件复制到仓库外的私人目录。更新后恢复到原路径，再启动盯盘和研究同步。旧版本切换回来时可能覆盖本地文件。历史提交仍包含旧配置。
 
 ## 版本与权益

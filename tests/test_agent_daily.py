@@ -1,0 +1,172 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from prism_trader.cli import main
+from prism_trader.ops import agent_daily as job
+from prism_trader.watch.notify import NotifyResult, send_wechat
+
+
+CONFIG = Path("data/agent-us.toml")
+LOCAL = 'symbols = ["PRIVATE.US"]\nfile = "daily.csv"\n'
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    CONFIG.parent.mkdir()
+    CONFIG.write_text(LOCAL)
+    clock = [pd.Timestamp("2025-03-07T21:15Z")]
+    monkeypatch.setattr(job, "now", lambda: clock[0])
+    monkeypatch.setattr(job, "send_wechat", lambda *a, **kw: pytest.fail("unexpected send"))
+    Path("daily.csv").write_text(
+        "symbol,trade_date,source,adjust,open,high,low,close\n" +
+        "".join(f"{s},{day},fixture,ratio,100,110,90,101\n"
+                for s in ("SPY.US", "PRIVATE.US") for day in ("2025-03-07", "2025-03-10")))
+    return clock
+
+
+def run(mode="execute"):
+    return job.poll("US", Path("missing.duckdb"), Path("missing.toml"), mode)
+
+
+def test_preview_and_market_windows(project, capsys):
+    assert main(["agent-daily", "--market", "US"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "preview"
+    assert run("status") == {"status": "missing"}
+    for t in ("2025-03-07T21:14Z", "2025-03-09T13:00Z", "2025-03-10T19:59Z"):
+        project[0] = pd.Timestamp(t)
+        assert run()["status"] == "outside_window"
+    assert list(Path("data").iterdir()) == [CONFIG]
+    assert str(job.window("US", pd.Timestamp("2025-03-10T20:15Z"))) == "2025-03-10"
+    assert str(job.window("HK", pd.Timestamp("2025-03-10T08:15Z"))) == "2025-03-10"
+    assert job.window("HK", pd.Timestamp("2025-03-11T01:30Z")) is None
+
+
+def test_pipeline_and_deduplication(project):
+    first = run()
+    assert first["status"] == "ok" and first["notifications"] == {}
+    assert "quality" not in first
+    assert run() == first
+    project[0] = pd.Timestamp("2025-03-10T20:15Z")
+    second = run()
+    assert second["status"] == "ok" and second["total_return"] == 0
+    assert second["quality"]["closed"] == 0
+    assert len(list(Path("results/agent").glob("*.json"))) == 2
+    assert run("status") == second
+    assert run() == second
+
+
+def test_wait_for_complete_data_and_kill_switch(project):
+    src = Path("daily.csv")
+    full = src.read_text()
+    src.write_text("\n".join(s for s in full.splitlines() if "PRIVATE.US" not in s))
+    assert run()["status"] == "waiting"
+    src.write_text(full)
+    switch = Path("data/paper/kill_switch.json")
+    switch.parent.mkdir()
+    switch.write_text('{"active":true}')
+    assert run()["stage"] == "safety"
+    assert not Path("results").exists()
+    switch.write_text('{"active":false}')
+    assert run()["status"] == "ok"
+
+
+def test_recover_after_publish_and_retry_only_failed_channel(project, monkeypatch):
+    CONFIG.write_text(LOCAL + 'channels = ["wecom", "pushplus"]\n')
+    calls = []
+
+    def send(title, message, *, channels, post):
+        channel, = channels
+        calls.append((channel, title, message))
+        if len(calls) == 1:
+            raise RuntimeError("PRIVATE_TOKEN")
+        return [NotifyResult(channel, True, "PRIVATE_TOKEN")]
+
+    monkeypatch.setattr(job, "send_wechat", send)
+    original = job.settle
+    monkeypatch.setattr(job, "settle", lambda *args: 1 / 0)
+    first = run()
+    assert first["stage"] == "settle" and first["status"] == "failed"
+    record = Path("results/agent/US-2025-03-07.json")
+    raw = record.read_bytes()
+    assert first["notifications"] == {"pushplus": "failed", "wecom": "sent"}
+    run()
+    assert len(calls) == 2
+    assert run("retry")["notifications"]["pushplus"] == "sent"
+    assert len(calls) == 3 and calls[-1][0] == "pushplus"
+    monkeypatch.setattr(job, "settle", original)
+    assert run()["status"] == "ok"
+    assert raw == record.read_bytes()
+    run()
+    assert len(calls) == 5
+    assert "PRIVATE" not in str(calls) + str(first) + str(run("status"))
+
+
+def test_provider_failure_hidden_and_preview_offline(project, monkeypatch):
+    from prism_trader.data import byok
+
+    calls = []
+
+    def sync(provider, symbols, start, end, path, replace):
+        calls.append((provider, str(start), str(end), path.name, replace))
+        raise RuntimeError("SECRET")
+
+    CONFIG.write_text('symbols=["PRIVATE.US"]\nprovider="api"\nstart=2020-01-01\n')
+    monkeypatch.setattr(byok, "sync", sync)
+    assert run("preview")["provider"] == "api" and not calls
+    assert run()["stage"] == "prices"
+    assert calls == [("api", "2020-01-01", "2025-03-07", "agent-us.parquet", True)]
+    assert "SECRET" not in str(run("status"))
+
+
+def test_send_channel_allowlist(project, monkeypatch):
+    monkeypatch.setenv("PRISM_PUSHPLUS_TOKEN", "fake")
+    monkeypatch.setenv("PRISM_WECOM_WEBHOOK", "https://example.invalid")
+    monkeypatch.setenv("PRISM_SERVERCHAN_KEY", "fake")
+    results = send_wechat("test", "test", channels={"pushplus"}, post=lambda *args: '{"code":200}')
+    assert [r.channel for r in results] == ["pushplus"]
+
+
+def test_untrusted_notification_origin_rejected():
+    with pytest.raises(ValueError):
+        job.post_notification("https://qyapi.weixin.qq.com.example.invalid/send", b"", {})
+
+
+def test_no_retrospective_push_after_channel_change(project):
+    assert run()["status"] == "ok"
+    CONFIG.write_text(LOCAL + 'channels=["wecom"]\n')
+    assert run()["notifications"] == {}
+    assert run("retry")["notifications"] == {}
+
+
+def test_interrupted_send_is_not_automatically_repeated(project, monkeypatch):
+    CONFIG.write_text(LOCAL + 'channels=["wecom"]\n')
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(job, "send_wechat", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run()
+    assert run()["notifications"] == {"wecom": "reserved"}
+    assert run("status")["notifications"] == {"wecom": "reserved"}
+
+
+def test_simultaneous_poll_only_one_delivery(project, monkeypatch):
+    CONFIG.write_text(LOCAL + 'channels=["wecom"]\n')
+    calls = []
+
+    def send(*args, **kwargs):
+        calls.append(1)
+        return [NotifyResult("wecom", True, "ok")]
+
+    monkeypatch.setattr(job, "send_wechat", send)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, ["execute", "execute"]))
+    assert all(result["status"] == "ok" for result in results)
+    assert calls == [1]
+    assert run("status")["notifications"] == {"wecom": "sent"}
