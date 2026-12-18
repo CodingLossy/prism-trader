@@ -359,6 +359,23 @@ def cmd_daily_sync(args):
     return 0
 
 
+def cmd_daily_agent(args):
+    from prism_trader.research.agent import run
+    from prism_trader.research.radar import BENCHMARKS
+
+    symbols = args.symbol
+    if args.pool:
+        if not args.market:
+            raise ValueError("使用股票池时请指定 --market US 或 HK")
+        pool = load_pool(args.pool, args.pools_file)
+        symbols = [s for s in pool.symbols if s.endswith("." + args.market) and s != BENCHMARKS[args.market]]
+    elif args.market:
+        raise ValueError("--market 仅用于筛选股票池，指定代码时自动判断市场")
+    report = run(args.db, _daily(args), symbols, None if args.preview else Path("results/agent"))
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
+    return 0
+
+
 def cmd_daily_check(args):
     import pandas as pd
 
@@ -971,6 +988,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--replace", action="store_true", help="刷新同源且覆盖原历史的已有文件")
     p.set_defaults(func=cmd_daily_sync)
+
+    p = sub.add_parser("daily-agent", help="生成收盘后研究候选或观望记录，不下单")
+    daily_args(p)
+    selection = p.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--symbol", action="append", help="可重复，同一市场的研究标的")
+    selection.add_argument("--pool", help="从已有股票池中筛选一个市场")
+    p.add_argument("--market", choices=["US", "HK"], help="股票池市场")
+    p.add_argument("--preview", action="store_true", help="只预览，不写入每日决策")
+    p.set_defaults(func=cmd_daily_agent)
 
     p = sub.add_parser("daily-check", help="校验本地复权日线并显示可用覆盖范围")
     daily_args(p, required=True)
