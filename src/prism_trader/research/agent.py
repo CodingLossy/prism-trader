@@ -67,8 +67,15 @@ def research(db, daily, symbols, now):
         raise ValueError("每次只研究一个市场，基准由系统自动加入")
     universe = [benchmark, *symbols]
     frames, flags, info = daily.load(db, universe, as_of=now)
+    return analyze_snapshot(market, symbols, frames, flags, info, now)
+
+
+def analyze_snapshot(market, symbols, frames, flags, info, now, *, shortlist_only=False):
+    """Consume a private copy of the history through a single decision close."""
+    benchmark = radar.BENCHMARKS[market.code]
     if frames[benchmark].empty:
         raise ValueError(f"缺少已收盘的基准 {benchmark}，不生成决策")
+    universe = [benchmark, *symbols]
     for symbol in universe:
         frame = frames[symbol]
         frame.index = frame.index.tz_convert(market.tz).tz_localize(None).normalize()
@@ -91,6 +98,8 @@ def research(db, daily, symbols, now):
         blockers.append("股票池广度覆盖不足")
     elif breadth["status"] == "ok" and breadth["above_ma20"] < .5:
         blockers.append("股票池中站上 20 日均线的比例不足一半")
+    if shortlist_only and blockers:
+        return []
     rows = []
     for symbol in symbols:
         prices = frames[symbol].reindex(panel.index)
@@ -98,6 +107,8 @@ def research(db, daily, symbols, now):
         rows.append(evaluate(symbol, prices, blockers))
     candidates = [r for r in rows if r["action"] == "candidate"]
     candidates.sort(key=lambda r: r["p50"] - r["baseline_p50"], reverse=True)
+    if shortlist_only:
+        return [r["symbol"] for r in candidates]
     return dict(schema="prism.agent.v1", policy="knn20-v1", market=market.code,
                 session=str(session), as_of=now.isoformat(), daily=info, radar=regime,
                 fresh=fresh, horizon=analog.H, unit="decimal", decisions=rows,

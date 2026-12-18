@@ -189,7 +189,7 @@ def settle(db, daily, code, lots, now, root=Path(".")):
     return dict(added=len(new)-len(old), daily=info, account=status(code, root))
 
 
-def status(code, root=Path(".")):
+def read_ledger(code, root=Path(".")):
     path = root / "data/agent-paper" / f"{code}.sqlite"
     rows = []
     last_signal = None
@@ -197,6 +197,11 @@ def status(code, root=Path(".")):
         with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True)) as conn:
             rows = [json.loads(r[0]) for r in conn.execute("SELECT snapshot FROM ledger ORDER BY day")]
             last_signal = conn.execute("SELECT max(day) FROM signals").fetchone()[0]
+    return rows, last_signal
+
+
+def status(code, root=Path(".")):
+    rows, last_signal = read_ledger(code, root)
     orders = [dict(o, session=r["session"]) for r in rows for o in r["orders"]]
     latest = rows[-1] if rows else None
     pending = last_signal if not latest or last_signal == latest["session"] else None
