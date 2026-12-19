@@ -9,6 +9,8 @@ from pathlib import Path
 
 from prism_trader.data import byok
 from prism_trader.ops import agent_daily as job
+from prism_trader.paper.risk import KillSwitch
+from prism_trader.pools import load_pool
 
 
 def template(code, symbols, provider, file, start):
@@ -29,7 +31,17 @@ def diagnose(code, cfg, probe=False):
     day = job.window(code, stamp)
     symbols = [job.BENCHMARKS[code], *cfg["symbols"]]
     info = dict(market=code, symbols=len(symbols)-1, benchmark=symbols[0],
-                target=str(day) if day else None, network=False)
+                target=str(day) if day else None, network=False, scope="configuration")
+    if KillSwitch(Path("data/paper/kill_switch.json")).status()["active"]:
+        return dict(info, status="halted")
+    if code == "HK":
+        try:
+            lots = load_pool(cfg.get("pool", "default")).lot_sizes
+        except (OSError, ValueError, KeyError, TypeError):
+            return dict(info, status="invalid_pool")
+        invalid = sum(type(lots.get(symbol)) is not int or lots[symbol] <= 0 for symbol in cfg["symbols"])
+        if invalid:
+            return dict(info, status="invalid_lots", invalid_lots=invalid)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(cfg["file"]) if "file" in cfg else None
         if "provider" in cfg:
@@ -52,6 +64,8 @@ def diagnose(code, cfg, probe=False):
             byok.sync(provider, [symbols[1]], max(cfg["start"], end-timedelta(days=30)), end, path)
             symbols = symbols[:2]
             info.update(network=True, scope="first_symbol_and_benchmark")
+        else:
+            info.update(scope="all_symbols_and_benchmark")
         daily = job.daily_source(path, cfg.get("source"), cfg.get("adjust"))
         db = Path("data/market.duckdb")
         if not daily.available(db):
@@ -61,8 +75,15 @@ def diagnose(code, cfg, probe=False):
         behind = sum(not frame.empty and frame.index[-1] != job.close_timestamp(day, job.MARKETS[code])
                      for frame in frames.values()) if day else None
         short = sum(len(f) < 21 for f in frames.values())
-        incomplete = missing or behind or len(flags) or basis["missing_vs_market_union"] or (short and not probe)
-        return dict(info, status="review" if incomplete else "checked", daily=basis,
+        if missing or behind or len(flags) or basis["missing_vs_market_union"] or (short and not info["network"]):
+            status = "review"
+        elif info["network"]:
+            status = "probe_ok"
+        elif day is None:
+            status = "outside_window"
+        else:
+            status = "checked"
+        return dict(info, status=status, daily=basis,
                     missing=missing, stale=behind, short_history=short)
 
 
@@ -95,7 +116,7 @@ def main():
             parser.error("新建配置请选择 --provider 或 --file")
         report = diagnose(args.market, job.config(args.market), args.probe)
         print(json.dumps(report, ensure_ascii=False, allow_nan=False))
-        return int(report["status"] not in ("checked", "configured"))
+        return int(report["status"] not in ("checked", "configured", "probe_ok"))
     except FileExistsError:
         parser.error("配置已存在，请检查原文件。")
     except Exception:
