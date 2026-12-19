@@ -99,6 +99,15 @@ def test_mcp_aggregate_only(tmp_path):
     paths = scenario(tmp_path)
     data = call()
     assert data["quality"]["closed"] == 3
+    current, previous = data["weeks"]
+    assert current["week_start"] == "2025-02-03" and current["sessions"] == 2
+    assert previous["week_start"] == "2025-01-27" and previous["sessions"] == 5
+    assert current["quality"]["closed"] == 3 and previous["quality"]["closed"] == 0
+    assert current["quality"]["cost_flips"] == 1
+    assert current["cost_drag"] < 0 and current["alerts"]
+    assert current["strategy"] - current["benchmark"] == pytest.approx(current["excess"])
+    prompt = asyncio.run(server.get_prompt("review_week", {"market": "US"}))
+    assert "weeks" in prompt.messages[0].content.text
     for private in ("PRIVATE.US", "LOSS.US", "never share text", "sha256"):
         assert private not in json.dumps(data)
     assert "trades" not in data

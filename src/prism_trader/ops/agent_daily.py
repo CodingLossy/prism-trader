@@ -140,7 +140,8 @@ def process(code, day, cfg, db, pools_file, progress):
         summary["windows"] = window_summary(report_card["windows"])
         progress["stage"] = "review"
         assessment = review(code)
-        summary.update(total_return=stats["strategy"]["total_return"], excess_return=stats["excess_return"],
+        summary.update(weeks=assessment["weeks"], total_return=stats["strategy"]["total_return"],
+                       excess_return=stats["excess_return"],
                        quality=assessment["quality"], findings=assessment["findings"])
     return dict(summary, stage="complete", status="ok")
 

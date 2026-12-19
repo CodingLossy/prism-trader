@@ -29,7 +29,7 @@ def publish(code, report):
     if record["market"] != code or record["session"] != session or not record["fresh"]:
         raise ValueError("invalid decision")
     summary = {key: report[key] for key in ("session", "checked_at", "sha256", "candidates",
-               "total_return", "excess_return", "quality", "findings", "windows") if key in report}
+               "total_return", "excess_return", "quality", "findings", "windows", "weeks") if key in report}
     summary.update(schema="prism.node-report.v1", market=code, daily=record["daily"],
                    decided_at=record["decided_at"], verdict=record["verdict"])
     write_json(Path(f"results/node/{code}-latest.json"), summary)
