@@ -17,6 +17,15 @@ from prism_trader.paper.engine import execute_plan, load_paper_status, plan_orde
 from prism_trader.paper.risk import AuditLog, KillSwitch, OrderIntent, RiskConfig, RiskGuard
 from prism_trader.research import hypothesis as hy
 
+
+def test_public_engine_exports():
+    from prism_trader import paper
+    from prism_trader.paper import engine
+
+    for name in ("ExecutionPlan", "execute_plan", "load_paper_status", "plan_orders"):
+        assert getattr(paper, name) is getattr(engine, name)
+
+
 POOLS = """
 [pools.idx]
 symbols = ["SPY.US", "QQQ.US", "2800.HK"]

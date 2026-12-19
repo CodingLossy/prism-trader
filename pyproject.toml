@@ -31,6 +31,14 @@ source-exclude = ["**/coast-bg.jpg", "**/caveat-latin.woff2"]
 wheel-exclude = ["**/coast-bg.jpg", "**/caveat-latin.woff2"]
 
 [dependency-groups]
+node = [
+    "cryptography>=46",
+    "duckdb>=2.0.1",
+    "longbridge>=5.7.0",
+    "numpy>=2",
+    "pandas>=3.1.2",
+    "pyarrow>=26.0.1",
+]
 dev = [
     "pytest>=9.2.0",
 ]

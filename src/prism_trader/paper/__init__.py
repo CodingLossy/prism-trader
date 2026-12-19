@@ -8,7 +8,6 @@ from prism_trader.paper.broker import (
     PaperBroker,
     Position,
 )
-from prism_trader.paper.engine import ExecutionPlan, execute_plan, load_paper_status, plan_orders
 from prism_trader.paper.risk import (
     DEFAULT_PAPER_DIR,
     DEFAULT_RISK_FILE,
@@ -20,6 +19,16 @@ from prism_trader.paper.risk import (
     RiskGuard,
     load_risk_config,
 )
+
+
+def __getattr__(name):
+    # Daily node settlement does not use the desktop Nautilus execution engine.
+    if name in {"ExecutionPlan", "execute_plan", "load_paper_status", "plan_orders"}:
+        from prism_trader.paper import engine
+
+        return getattr(engine, name)
+    raise AttributeError(name)
+
 
 __all__ = [
     "AccountSnapshot",

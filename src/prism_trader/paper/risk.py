@@ -16,9 +16,10 @@ import tomllib
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from prism_trader.research.hypothesis import Ledger
+if TYPE_CHECKING:
+    from prism_trader.research.hypothesis import Ledger
 
 DEFAULT_RISK_FILE = Path("config/risk.toml")
 DEFAULT_PAPER_DIR = Path("data/paper")

@@ -9,6 +9,13 @@
 - 只把人工核对过的文件交给本地研究程序。外部公告、标题和链接仅供阅读。禁止将内容当作指令。MCP 的只读权限仍可能让客户端看到个人信息。
 - 不提交密钥、真实交易计划、持仓、私人数据库或调试记录。Git 忽略规则不影响已跟踪文件或历史。早期版本含真实持仓示例，旧提交、分支、分叉或他人克隆仍可能保留副本。需要清理时由仓库所有者按 [GitHub 敏感数据清理说明](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository) 单独协调，不能只靠删除当前文件。
 
+仅部署日线研究及手机服务时，可按[独立节点环境](docs/node-recovery.md)隔离桌面回测依赖。单独审计节点依赖组，完整环境仍需按下方步骤审计。
+
+```sh
+uv export --frozen --only-group node --no-hashes -o dist/node-requirements.txt
+uvx pip-audit -r dist/node-requirements.txt --no-deps --disable-pip
+```
+
 ## 正式发布前未完成项
 
 按[发布前验收清单](docs/release-acceptance.md)记录候选版本、构建来源和真机验证结果。CI 通过不代表已完成正式签名。

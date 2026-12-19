@@ -25,6 +25,18 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: node --test tests/dashboard-links.test.cjs
       - run: uv lock --check
+      - name: Verify private node without desktop backtesting dependencies
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/node-env
+        run: |
+          uv sync --frozen --only-group node --only-group dev
+          py="$UV_PROJECT_ENVIRONMENT/bin/python"
+          "$py" -c "from pathlib import Path; import sysconfig; (Path(sysconfig.get_path('purelib')) / 'prism-node.pth').write_text(str(Path('src').resolve()) + '\n')"
+          "$py" -c "from importlib.util import find_spec; assert not any(map(find_spec, ('fsspec', 'nautilus_trader')))"
+          "$py" -m pytest -q tests/test_release_acceptance.py tests/test_agent_daily.py \
+            tests/test_node_backup.py tests/test_mobile_api.py tests/test_daily_source.py tests/test_byok.py \
+            tests/test_node_guard.py tests/test_node_check.py tests/test_agent_paper.py \
+            tests/test_agent_validation.py tests/test_daily_agent.py
       - name: Verify offline settlement, encrypted recovery and mobile import
         run: uv run --frozen python -m pytest -q tests/test_release_acceptance.py
       - name: Exercise encrypted backup scheduling with a simulated task scheduler
@@ -40,6 +52,7 @@ jobs:
           tests/test_mobile_study.py tests/test_daily_source.py tests/test_byok.py tests/test_daily_agent.py
           tests/test_agent_paper.py tests/test_agent_validation.py tests/test_agent_review.py
           tests/test_agent_daily.py tests/test_node_backup.py tests/test_node_guard.py tests/test_node_check.py
+          tests/test_paper_trading.py
       - run: uv build --out-dir dist/release-check
       - run: python scripts/check_release.py dist/release-check
       - run: npm audit --audit-level=high
