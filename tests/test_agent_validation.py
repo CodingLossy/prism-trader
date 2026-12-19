@@ -70,6 +70,20 @@ def test_ledger_attribution_and_read_only_cli(tmp_path, monkeypatch, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["mode"] == "recorded_paper" and ledger.read_bytes() == before
     stats = report["results"]
+    assert report["windows"]["60"] == {"status": "insufficient", "available": 44, "required": 60}
+    assert report["windows"]["5"]["first_return"] == str(days[-5])
+    assert report["windows"]["20"]["strategy"]["total_return"] == 0
+    rows, _ = validation.read_ledger("US", tmp_path)
+    full = validation.trailing(rows, len(rows))
+    for key in ("strategy", "benchmark", "excess_return", "attribution"):
+        assert full[key] == stats[key]
+    carried = validation.trailing(rows, 30)
+    assert carried["opening_positions"] == 1
+    assert carried["strategy"]["total_return"] < 0
+    assert carried["attribution"]["entry_day"] == 0
+    summary = validation.window_summary(report["windows"])
+    assert "A.US" not in json.dumps(summary)
+    assert "gross_by_symbol" not in json.dumps(summary)
     assert stats["missing_decisions"] == 43 and stats["candidate_days"] == 1
     assert stats["strategy"]["total_return"] == pytest.approx(account["latest"]["total_return"])
     assert stats["benchmark"]["total_return"] == pytest.approx(.10)
@@ -80,6 +94,24 @@ def test_ledger_attribution_and_read_only_cli(tmp_path, monkeypatch, capsys):
     assert a["fees"] == pytest.approx(-account["total_fees"]/1e6)
     assert a["slippage"] == pytest.approx(-account["total_slippage"]/1e6)
     assert sum(v for k, v in a.items() if k != "gross_by_symbol") == pytest.approx(stats["strategy"]["total_return"])
+
+
+def test_trailing_reconciles_sale_of_carried_position_and_costs():
+    opening = dict(equity=2000, benchmark_close=100, positions={"A.US": {"value": 1000}})
+    sale = dict(status="filled", side="SELL", amount=1118, slippage=2, fee=1, symbol="A.US")
+    end = dict(session="2025-01-06", equity=2117, benchmark_close=110, positions={},
+               orders=[sale], decision=None)
+    row = validation.trailing([opening, end], 1)
+    assert row["opening_positions"] == 1 and row["missing_decisions"] == 1
+    assert row["strategy"]["total_return"] == pytest.approx(117/2000)
+    assert row["excess_return"] == pytest.approx(117/2000 - .1)
+    a = row["attribution"]
+    assert a["market_exposure"] == pytest.approx(100/2000)
+    assert a["held_selection"] == pytest.approx(20/2000)
+    assert a["entry_day"] == 0 and a["gross_by_symbol"]["A.US"] == pytest.approx(.06)
+    assert a["fees"] + a["slippage"] == pytest.approx(-3/2000)
+    with pytest.raises(ValueError, match="对账"):
+        validation.trailing([opening, dict(end, equity=2118)], 1)
 
 
 def test_historical_cli_does_not_publish(tmp_path, monkeypatch, capsys):

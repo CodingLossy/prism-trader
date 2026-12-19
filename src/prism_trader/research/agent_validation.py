@@ -27,10 +27,11 @@ def metrics(values):
                 sharpe=float(returns.mean()/std * 252**.5) if std and std > 1e-12 else None)
 
 
-def attribute(rows):
-    """Reconcile gross mark-to-market changes to cash flows in initial capital units."""
-    previous = {}
-    last_index = rows[0]["benchmark_entry"]
+def attribute(rows, opening=None):
+    """Reconcile gross changes to net return, including positions carried into a window."""
+    previous = opening["positions"] if opening else {}
+    capital = opening["equity"] if opening else CAPITAL
+    last_index = opening["benchmark_close"] if opening else rows[0]["benchmark_entry"]
     exposure = selection = entries = fees = slippage = 0.
     by_symbol = defaultdict(float)
     for row in rows:
@@ -58,11 +59,47 @@ def attribute(rows):
                 entries += gross
         previous = positions
     net = exposure + selection + entries - fees - slippage
-    if not isclose(net, rows[-1]["equity"]-CAPITAL, abs_tol=.005, rel_tol=0):
+    if not isclose(net, rows[-1]["equity"]-capital, abs_tol=.005, rel_tol=0):
         raise ValueError("归因与账户净值无法对账")
-    return dict(market_exposure=exposure/CAPITAL, held_selection=selection/CAPITAL,
-                entry_day=entries/CAPITAL, fees=-fees/CAPITAL, slippage=-slippage/CAPITAL,
-                gross_by_symbol={s: value/CAPITAL for s, value in sorted(by_symbol.items())})
+    return dict(market_exposure=exposure/capital, held_selection=selection/capital,
+                entry_day=entries/capital, fees=-fees/capital, slippage=-slippage/capital,
+                gross_by_symbol={s: value/capital for s, value in sorted(by_symbol.items())})
+
+
+def trailing(rows, length):
+    """Use settled sessions only. Never shorten a requested window silently."""
+    if len(rows) < length:
+        return dict(status="insufficient", available=len(rows), required=length)
+    opening = rows[-length-1] if len(rows) > length else None
+    period = rows[-length:]
+    equity = opening["equity"] if opening else CAPITAL
+    index = opening["benchmark_close"] if opening else period[0]["benchmark_entry"]
+    strategy = metrics([equity] + [r["equity"] for r in period])
+    benchmark = metrics([index] + [r["benchmark_close"] for r in period])
+    excess = strategy["total_return"] - benchmark["total_return"]
+    return dict(status="ok", sessions=length, first_return=period[0]["session"],
+                last_return=period[-1]["session"], opening_equity=equity,
+                opening_positions=len(opening["positions"]) if opening else 0,
+                missing_decisions=sum(r["decision"] is None for r in period),
+                strategy=strategy, benchmark=benchmark, excess_return=excess,
+                attribution=attribute(period, opening))
+
+
+def window_summary(windows):
+    """Keep instrument-level attribution out of the scheduled report."""
+    out = {}
+    for length, row in windows.items():
+        if row["status"] != "ok":
+            out[length] = dict(row)
+            continue
+        out[length] = dict(status="ok", first_return=row["first_return"], last_return=row["last_return"],
+                           total_return=row["strategy"]["total_return"],
+                           benchmark_return=row["benchmark"]["total_return"],
+                           excess_return=row["excess_return"], max_drawdown=row["strategy"]["max_drawdown"],
+                           missing_decisions=row["missing_decisions"],
+                           attribution={k: row["attribution"][k] for k in
+                                        ("market_exposure", "held_selection", "entry_day", "fees", "slippage")})
+    return out
 
 
 def summarize(rows):
@@ -105,7 +142,8 @@ def performance(code, root=Path(".")):
         raise ValueError("请先运行 agent-paper --settle 并等待至少一个交易日结算")
     return dict(schema="prism.agent-performance.v1", mode="recorded_paper", market=code,
                 benchmark=BENCHMARKS[code], unit="decimal", basis=rows[0]["decision"]["basis"],
-                last_registered=last_registered, results=summarize(rows))
+                last_registered=last_registered, results=summarize(rows),
+                windows={str(n): trailing(rows, n) for n in (5, 20, 60)})
 
 
 def backtest(db, daily, code, symbols, lots, start, split, end, now):

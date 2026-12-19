@@ -21,7 +21,7 @@ from prism_trader.paper.risk import KillSwitch
 from prism_trader.pools import load_pool
 from prism_trader.research import agent
 from prism_trader.research.agent_review import review
-from prism_trader.research.agent_validation import performance
+from prism_trader.research.agent_validation import performance, window_summary
 from prism_trader.research.radar import BENCHMARKS
 from prism_trader.watch.notify import load_env_file, send_wechat
 
@@ -131,7 +131,9 @@ def process(code, day, cfg, db, pools_file, progress):
     summary = dict(progress, candidates=len(report["shortlist"]), sha256=digest)
     if result["account"]["latest"]:
         progress["stage"] = "performance"
-        stats = performance(code)["results"]
+        report_card = performance(code)
+        stats = report_card["results"]
+        summary["windows"] = window_summary(report_card["windows"])
         progress["stage"] = "review"
         assessment = review(code)
         summary.update(total_return=stats["strategy"]["total_return"], excess_return=stats["excess_return"],
