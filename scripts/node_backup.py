@@ -1,6 +1,7 @@
 """Private node snapshots. Run from the project environment, with research writers paused."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ DATABASES = ("app/data/agent-us.sqlite", "app/data/agent-hk.sqlite",
 DECISION = re.compile(r"app/results/agent/(US|HK)-[0-9]{4}-[0-9]{2}-[0-9]{2}\.json")
 MANIFEST = "prism-node-v1.json"
 LIMIT = 512 * 1024 * 1024
+HEADER = b"prism-node-aes256gcm-v1\n"
+MAX_ARCHIVE = LIMIT + 16 * 1024 * 1024
 
 
 def source(root, name):
@@ -130,8 +133,12 @@ def snapshot(root, archive):
         scratch = Path(tmp)
         candidate = scratch / "snapshot"
         hashes = {}
+        total = 0
         with open_private(candidate) as out, ZipFile(out, "w") as z:
             for name, data in collect(root.resolve(), scratch):
+                total += len(data)
+                if total > LIMIT:
+                    raise ValueError("snapshot exceeds size limit")
                 hashes[name] = hashlib.sha256(data).hexdigest()
                 z.writestr(name, data)
             z.writestr(MANIFEST, json.dumps(hashes))
@@ -169,6 +176,57 @@ def restore(archive, target=None):
         return count
 
 
+def create_key(path):
+    if path.suffix != ".key":
+        raise ValueError("use a new .key file")
+    with open_private(path) as out:
+        out.write(os.urandom(32))
+
+
+def load_cipher(path):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != 32:
+        raise ValueError("expected a private 32-byte key file")
+    if os.name == "posix" and path.stat().st_mode & 0o077:
+        raise ValueError("key file must be private (0600)")
+    return AESGCM(path.read_bytes())
+
+
+def decrypt(path, cipher):
+    from cryptography.exceptions import InvalidTag
+
+    with path.open("rb") as src:
+        if src.read(len(HEADER)) != HEADER:
+            raise ValueError("invalid encrypted backup header")
+        nonce = src.read(12)
+        data = src.read(MAX_ARCHIVE + 17)
+    if len(nonce) != 12 or not 16 <= len(data) <= MAX_ARCHIVE + 16:
+        raise ValueError("invalid encrypted backup length")
+    try:
+        return io.BytesIO(cipher.decrypt(nonce, data, HEADER))
+    except InvalidTag:
+        raise ValueError("wrong recovery key or damaged encrypted backup") from None
+
+
+def encrypted_backup(archive, key, produce):
+    cipher = load_cipher(key)
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        plain = Path(tmp) / "snapshot"
+        candidate = Path(tmp) / "encrypted"
+        produce(plain)
+        if plain.stat().st_size > MAX_ARCHIVE:
+            raise ValueError("archive too large")
+        nonce = os.urandom(12)
+        with open_private(candidate) as out:
+            out.write(HEADER + nonce)
+            out.write(cipher.encrypt(nonce, plain.read_bytes(), HEADER))
+        with decrypt(candidate, cipher) as verified:
+            count = restore(verified)
+        publish(candidate, archive)
+        return count
+
+
 def main():
     if sys.argv[1:] == ["--stream"]:
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,16 +238,28 @@ def main():
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--key-file", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--init-key", action="store_true")
     mode.add_argument("--backup", type=Path, metavar="NODE")
     mode.add_argument("--pull", metavar="SSH_ALIAS")
     mode.add_argument("--restore", type=Path, metavar="NEW_DIR")
     mode.add_argument("--verify", action="store_true")
     args = parser.parse_args()
-    if args.pull:
-        count = pull(args.pull, args.archive)
-    elif args.backup:
-        count = backup(args.backup, args.archive)
+    if args.init_key:
+        if args.key_file:
+            parser.error("--init-key takes a new .key path only")
+        create_key(args.archive)
+        return
+    if args.archive.name.endswith(".prism-node.enc") != bool(args.key_file):
+        parser.error("encrypted archives require both .prism-node.enc and --key-file")
+    if args.pull or args.backup:
+        def produce(path):
+            return pull(args.pull, path) if args.pull else backup(args.backup, path)
+        count = encrypted_backup(args.archive, args.key_file, produce) if args.key_file else produce(args.archive)
+    elif args.key_file:
+        with decrypt(args.archive, load_cipher(args.key_file)) as verified:
+            count = restore(verified, args.restore)
     else:
         count = restore(args.archive, args.restore)
     print(f"OK · {count} entries verified")

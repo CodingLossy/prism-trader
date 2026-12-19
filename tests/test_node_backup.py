@@ -11,6 +11,46 @@ from prism_trader.mobile_accounts import Accounts
 from scripts.node_backup import ACCOUNTS, MANIFEST, backup, pull, restore
 
 
+def test_encrypted_cli_round_trip_and_fail_closed(tmp_path, monkeypatch):
+    from scripts import node_backup as cli
+
+    def invoke(path, *args):
+        monkeypatch.setattr(cli.sys, "argv", ["backup", str(path), *map(str, args)])
+        cli.main()
+
+    root = tmp_path / "source"
+    (root / "state").mkdir(parents=True)
+    Accounts(root / ACCOUNTS).invite("private-person")
+    key = tmp_path / "recovery.key"
+    other = tmp_path / "other.key"
+    archive = tmp_path / "saved.prism-node.enc"
+    target = tmp_path / "restored"
+    invoke(key, "--init-key")
+    invoke(other, "--init-key")
+    with pytest.raises(FileExistsError):
+        invoke(key, "--init-key")
+    with pytest.raises(SystemExit):
+        invoke(archive, "--backup", root)
+    assert not archive.exists()
+    invoke(archive, "--backup", root, "--key-file", key)
+    raw = archive.read_bytes()
+    assert raw.startswith(cli.HEADER) and b"private-person" not in raw and key.read_bytes() not in raw
+    invoke(archive, "--verify", "--key-file", key)
+    with pytest.raises(ValueError):
+        invoke(archive, "--restore", target, "--key-file", other)
+    archive.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    with pytest.raises(ValueError):
+        invoke(archive, "--restore", target, "--key-file", key)
+    assert not target.exists()
+    archive.write_bytes(raw)
+    invoke(archive, "--restore", target, "--key-file", key)
+    with Accounts(target / ACCOUNTS).transaction() as db:
+        assert db.execute("SELECT name FROM accounts").fetchone()[0] == "private-person"
+    with pytest.raises(FileExistsError):
+        invoke(archive, "--backup", root, "--key-file", key)
+    assert archive.read_bytes() == raw
+
+
 def test_node_round_trip(tmp_path):
     root = tmp_path / "node"
     (root / "state").mkdir(parents=True)

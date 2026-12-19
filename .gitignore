@@ -21,6 +21,7 @@ wheels/
 !.env.example
 *.sqlite
 *.prism-node.zip
+*.prism-node.enc
 *.sqlite-*
 *.prism.json
 prism-journal-backup*.json

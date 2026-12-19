@@ -49,6 +49,23 @@ uv run --frozen python scripts/node_backup.py $file --verify
 - 不含行情文件、配置、密钥、其他数据库、代码、日志和启动脚本。请单独保管原行情来源、复权口径与配置。此工具不启用定时任务。
 - ZIP 未加密，含私人研究信息。展开总量上限 512 MiB。SHA-256 清单用于发现损坏，无法证明来源，只恢复自己保管的可信备份。不要提交或发到聊天。
 
+## 可选加密备份
+
+从已安装项目依赖的环境执行。先准备单独的私有密钥目录，将恢复密钥另存到可信离线介质。密钥不能找回，也不能用手机云备份密钥代替。旧 ZIP 保持原样。
+
+```powershell
+$key = Join-Path $HOME "PrivateKeys/prism-node.key"
+$file = Join-Path $HOME ("PrivateBackups/node-" + (Get-Date -Format yyyyMMdd-HHmmss) + ".prism-node.enc")
+uv run --frozen python scripts/node_backup.py $key --init-key
+uv run --frozen python scripts/node_backup.py $file --pull my-node --key-file $key
+uv run --frozen python scripts/node_backup.py $file --verify --key-file $key
+uv run --frozen python scripts/node_backup.py $file --restore ./dist/recovered --key-file $key
+```
+
+只在首次使用时生成密钥。恢复演练请选已有私有父目录下的全新路径。Linux 密钥权限应为 0600，Windows 请使用仅本人可读目录。加密采用 AES-256-GCM，文件头为版本标记，随后是随机 12 字节 nonce、密文和认证标签。指定加密文件名时缺少密钥会停止，不回退至明文。解密和完整性检查通过才发布恢复目录。
+
+SSH 拉取时在本机加密，恢复密钥不会发送到源节点。临时目录可能包含明文，应安排在受保护的磁盘上。加解密需要将归档读入内存，大文件请预留足够空间。Windows 注册脚本的预览、试跑和安装均支持 `-KeyFile $key`。独立备份环境也需安装 cryptography。已有计划任务不会自动更改，先验证新流程和离线密钥副本，再切换任务。
+
 ## 在新节点恢复
 
 在新机独立安装相同版本的 Prism，暂停服务及任务。以服务用户运行，目标目录的父目录必须已存在且可写。
