@@ -2,6 +2,14 @@
 
 ## 日常运行
 
+已部署的节点可以用普通服务用户从项目根目录执行
+
+```sh
+.venv/bin/python scripts/node_check.py --host research.lossy.top
+```
+
+默认只检查本机账户接口、隧道进程和公网 HTTPS。省略 host 只检查本机 API。明确加 `--repair` 才会尝试拉起缺失的服务。需要节点根目录的 start.sh 启动守护进程、tools/cloudflared 和 state/research.yml。账户库缺失时停止；已有进程但 HTTPS 异常时返回非零状态，不强杀进程。可从外部计划任务通过 SSH 周期执行，查看任务退出码。外部机器关机、节点 SSH 不通或容器重建丢失依赖时需人工恢复。维护前先暂停外部任务。
+
 在 Linux 节点先停掉旧 API 进程，保留账户库。以普通服务用户从 app 目录运行
 
 ```sh

@@ -33,7 +33,7 @@ jobs:
           tests/test_portfolio.py tests/test_event_study.py tests/test_insights.py tests/test_mcp_server.py
           tests/test_mobile_study.py tests/test_daily_source.py tests/test_byok.py tests/test_daily_agent.py
           tests/test_agent_paper.py tests/test_agent_validation.py tests/test_agent_review.py
-          tests/test_agent_daily.py tests/test_node_backup.py tests/test_node_guard.py
+          tests/test_agent_daily.py tests/test_node_backup.py tests/test_node_guard.py tests/test_node_check.py
       - run: uv build --out-dir dist/release-check
       - run: python scripts/check_release.py dist/release-check
       - run: npm audit --audit-level=high
