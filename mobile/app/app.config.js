@@ -1,11 +1,15 @@
 // GitHub project sites serve the web export under /<repository>.
 module.exports = ({ config }) => {
   const preview = process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
-  if (preview || process.env.PRISM_VARIANT === 'personal') {
-    const suffix = preview ? '.preview' : '.personal';
+  const cloud = process.env.PRISM_VARIANT === 'cloudtest';
+  if (cloud && (preview || process.env.EXPO_PUBLIC_PRISM_CLOUD !== '1')) {
+    throw Error('cloudtest requires cloud access and cannot run in preview mode');
+  }
+  if (preview || cloud || process.env.PRISM_VARIANT === 'personal') {
+    const suffix = preview ? '.preview' : cloud ? '.cloudtest' : '.personal';
     config = {
       ...config,
-      name: preview ? 'Prism Preview' : 'Prism Personal',
+      name: preview ? 'Prism Preview' : cloud ? 'Prism Cloud Test' : 'Prism Personal',
       android: { ...config.android, package: config.android.package + suffix, allowBackup: false },
       ios: { ...config.ios, bundleIdentifier: config.ios.bundleIdentifier + suffix },
     };

@@ -114,4 +114,18 @@ function vaultCrypto(aes) {
   };
 }
 
-module.exports = {cloudClient, vaultCrypto};
+function cloudProfile(enabled, session) {
+  return enabled && session?.paired && !session.offline && session.accountId || null;
+}
+
+function loginEmail(input) {
+  const email = input.trim().toLowerCase();
+  return email.length <= 254 && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email) ? email : '';
+}
+
+async function cloudOverview(api, auth) {
+  const [user, devices, vault] = await Promise.all([api.me(auth), api.devices(auth), api.vault(auth)]);
+  return {user, devices, vault};
+}
+
+module.exports = {cloudClient, vaultCrypto, cloudProfile, loginEmail, cloudOverview};
