@@ -11,7 +11,7 @@ import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
 import CloudScreen from './CloudScreen';
-import {cloudClient} from './cloud';
+import {cloudClient, cloudProfile as getCloudProfile} from './cloud';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
@@ -160,7 +160,7 @@ function Desk() {
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
   const offline = session.current?.offline === true;
   const live = !!session.current && !offline;
-  const cloudProfile = cloudEnabled && session.current?.accountId;
+  const cloudProfile = getCloudProfile(cloudEnabled, session.current);
   useEffect(() => {
     if (cloud && now >= cloud.expires) setCloud(null);
     else if (cloud?.until && now >= cloud.until) setCloud({...cloud, plan:'free', until:null});

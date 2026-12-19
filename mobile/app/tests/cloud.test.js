@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {webcrypto} = require('node:crypto');
-const {cloudClient, vaultCrypto} = require('../cloud');
+const {cloudClient, vaultCrypto, cloudProfile, loginEmail, cloudOverview} = require('../cloud');
 const {empty} = require('../portfolio');
 
 const auth = {id:'a6e67acf-d7dd-424e-9265-d36afa64d26f',device:'17870c14-2d69-41de-93a0-0e2ec346b37a',
@@ -9,6 +9,44 @@ const auth = {id:'a6e67acf-d7dd-424e-9265-d36afa64d26f',device:'17870c14-2d69-41
 const identity = auth.id + ':' + 'b'.repeat(32);
 const sealed = 'a'.repeat(80);
 const reply = (data, status=200) => new Response(JSON.stringify(data), {status});
+
+test('cloud access requires an enabled live paired account', () => {
+  const session = {paired:true, accountId:'a'.repeat(32)};
+  assert.equal(cloudProfile(true, session), session.accountId);
+  assert.equal(cloudProfile(false, session), null);
+  for (const other of [null, {paired:true}, {...session, offline:true}, {...session, paired:false}])
+    assert.equal(cloudProfile(true, other), null);
+  assert.equal(loginEmail(' Test+1@Example.invalid '), 'test+1@example.invalid');
+  for (const invalid of ['a@', 'a b@example.invalid', 'a'.repeat(255)+'@example.invalid'])
+    assert.equal(loginEmail(invalid), '');
+});
+
+test('overview reads only account metadata, sessions and ciphertext, failing as a unit', async () => {
+  const devices = [{device:auth.device, expires:auth.expires}];
+  const vault = {version:2, sealed:null};
+  const api = cloudClient(async (url, init) => {
+    assert.equal(init.method, 'GET');
+    return reply({me:auth, devices:{devices}, vault}[url.split('/').pop()]);
+  });
+  assert.deepEqual(await cloudOverview(api, auth), {user:auth, devices, vault});
+  await assert.rejects(cloudOverview({...api, vault:async () => { throw Error('401'); }}, auth), /401/);
+});
+
+test('cloud test package stays separate from personal and preview builds', t => {
+  const configure = require('../app.config');
+  const config = require('../app.json').expo;
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  process.env = {...original, PRISM_VARIANT:'cloudtest', EXPO_PUBLIC_PRISM_CLOUD:'1', EXPO_PUBLIC_PRISM_PREVIEW:'0'};
+  const app = configure({config});
+  assert.equal(app.android.package, config.android.package+'.cloudtest');
+  assert.equal(app.android.allowBackup, false);
+  process.env.EXPO_PUBLIC_PRISM_PREVIEW = '1';
+  assert.throws(() => configure({config}), /cloudtest/);
+  process.env.EXPO_PUBLIC_PRISM_PREVIEW = '0';
+  process.env.EXPO_PUBLIC_PRISM_CLOUD = '0';
+  assert.throws(() => configure({config}), /cloudtest/);
+});
 
 test('redeem only submits a voucher and accepts the current server identity', async () => {
   const voucher = 'PT-'+'A'.repeat(32);

@@ -2,7 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Text, TextInput, View} from 'react-native';
 import {fetch} from 'expo/fetch';
 import * as aes from 'expo-crypto';
-import {cloudClient, vaultCrypto} from './cloud';
+import {cloudClient, vaultCrypto, loginEmail, cloudOverview} from './cloud';
 import {plans} from './plans';
 
 const crypto = vaultCrypto(aes);
@@ -12,12 +12,25 @@ const messages = {
   409:'另一台设备已更新，请刷新后重新核对。', 429:'请求过于频繁，请稍后再试。',
   key:'密钥错误或备份损坏，未覆盖数据。', invalid:'云端响应异常，请稍后重试。',
   local:'本机写入失败，请检查设备空间。',
+  503:'云服务暂时不可用，请稍后再试。',
 };
 
 export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   const {s, Action, update, book, disabled} = ctx;
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  const [retryAt, setRetryAt] = useState(0);
+  const [remaining, setRemaining] = useState(0);
+  const address = loginEmail(email);
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = setInterval(() => {
+      const seconds = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (!seconds) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryAt]);
   const [voucher, setVoucher] = useState('');
   const [secret, setSecret] = useState('');
   const [show, setShow] = useState(false);
@@ -30,8 +43,24 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   const active = useRef(false);
   useEffect(() => {
     active.current = true;
-    return () => { active.current = false; pending.current?.abort(); };
+    const timer = auth && setTimeout(refresh, 0);
+    return () => { clearTimeout(timer); active.current = false; pending.current?.abort(); };
   }, []);
+  function refresh() {
+    run(async api => {
+      setPreview(null);
+      setVault(null);
+      setDevices([]);
+      setShow(false);
+      setSecret('');
+      const overview = await cloudOverview(api, auth);
+      if (!active.current) return;
+      setAuth(overview.user);
+      setDevices(overview.devices);
+      setVault(overview.vault);
+      return '已刷新。';
+    });
+  }
   async function run(task) {
     if (!active.current || pending.current) return;
     const controller = new AbortController();
@@ -66,15 +95,19 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
     <Text style={s.note}>云账户独立于私人服务。首次验证邮箱即注册。仅向 Prism 云服务和邮件服务提供邮箱，登录不会上传持仓。</Text>
     <TextInput style={s.input} accessibilityLabel="云账户邮箱" placeholder="电子邮箱" value={email}
       autoCorrect={false} autoCapitalize="none" keyboardType="email-address" editable={!busy}
-      maxLength={254} onChangeText={setEmail}/>
-    <Action title="发送邮箱验证码" disabled={busy || !email.includes('@')} onPress={() => run(async api => {
-      await api.send(email.trim());
-      return '验证码已发送，10 分钟内有效。';
+      maxLength={254} onChangeText={v => { setEmail(v); setCode(''); setMessage(''); }}/>
+    <Action title={remaining ? remaining+' 秒后可重发' : '发送邮箱验证码'} disabled={busy || !address || remaining > 0} onPress={() => run(async api => {
+      await api.send(address);
+      if (!active.current) return;
+      setCode('');
+      setRetryAt(Date.now()+60000);
+      setRemaining(60);
+      return '验证码已发送，10 分钟内有效。请使用最新一封邮件中的验证码。';
     })}/>
     <TextInput style={s.input} accessibilityLabel="邮箱验证码" placeholder="8 位验证码" value={code}
       maxLength={8} keyboardType="number-pad" editable={!busy} onChangeText={setCode}/>
-    <Action title="验证并登录" disabled={busy || !/^\d{8}$/.test(code)} onPress={() => run(async api => {
-      const user = await api.login(email.trim(), code);
+    <Action title="验证并登录" disabled={busy || !address || !/^\d{8}$/.test(code)} onPress={() => run(async api => {
+      const user = await api.login(address, code);
       if (active.current) setAuth(user);
     })}/>
     {note}
@@ -85,14 +118,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
     <Text selectable style={s.note}>账户 ID · {auth.id}</Text>
     {!!auth.until && <Text style={s.body}>会员到期 · {stamp(auth.until)}</Text>}
     <Text style={s.note}>当前会话到 {stamp(auth.expires)}。本机默认不上传。手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
-    <Action title="刷新权益、设备和备份" disabled={busy} onPress={() => run(async api => {
-      setPreview(null);
-      const user = await api.me(auth);
-      if (active.current) setAuth(user);
-      setDevices(await api.devices(auth));
-      setVault(await api.vault(auth));
-      return '已刷新。';
-    })}/>
+    <Action title="刷新权益、设备和备份" disabled={busy} onPress={refresh}/>
     {note}
     <Text style={s.section}>兑换会员</Text>
     <Text style={s.note}>兑换码限用一次。同等级续期，不同等级请在当前会员到期后兑换。不会扣款或自动续费。</Text>
