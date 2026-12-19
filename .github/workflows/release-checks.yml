@@ -25,6 +25,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: node --test tests/dashboard-links.test.cjs
       - run: uv lock --check
+      - name: Verify offline settlement, encrypted recovery and mobile import
+        run: uv run --frozen python -m pytest -q tests/test_release_acceptance.py
       - name: Exercise private HTTPS with a local test CA
         run: uv run --frozen --with trustme python -m pytest -q tests/test_research_https.py tests/test_mobile_api.py
       - name: Test read-only research commands

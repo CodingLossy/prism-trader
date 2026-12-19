@@ -5,17 +5,20 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 PRIVATE_SUFFIXES = (".key", ".pem", ".p8", ".p12", ".pfx", ".jks", ".keystore", ".mobileprovision",
-                    ".duckdb", ".duckdb.wal", ".apk", ".ipa", ".prism.json")
+                    ".duckdb", ".duckdb.wal", ".apk", ".ipa", ".prism.json",
+                    ".prism-node.zip", ".prism-node.enc")
 RETIRED = {"coast-bg.jpg", "caveat-latin.woff2"}
 
 
 def excluded(name):
-    path = PurePosixPath(name.lower())
+    path = PurePosixPath(name.lower().replace("\\", "/"))
     file = path.name
-    return (str(path).startswith(("data/", "results/", "logs/"))
+    return (path.is_absolute() or bool(PureWindowsPath(name).drive) or ".." in path.parts
+            or str(path).startswith(("data/", "results/", "logs/"))
+            or file in {"agent-us.toml", "agent-hk.toml", "key.properties", "keystore.properties"}
             or file in RETIRED or file in {"watch.toml", "watch.toml.tmp", ".env"}
             or (file.startswith("prism-journal-backup") and file.endswith(".json"))
             or (file.startswith(".env.") and file != ".env.example")
@@ -28,7 +31,13 @@ def check_archive(path):
             names = wheel.namelist()
     else:
         with tarfile.open(path) as source:
-            names = [item.name.partition("/")[2] for item in source if item.isfile()]
+            names = []
+            for item in source:
+                if item.issym() or item.islnk() or excluded(item.name):
+                    raise SystemExit(f"Unexpected release file: {item.name}")
+                if item.isfile():
+                    parts = PurePosixPath(item.name.replace("\\", "/")).parts
+                    names.append("/".join(parts[1:]) if len(parts) > 1 else item.name)
     for name in names:
         if excluded(name):
             raise SystemExit(f"Unexpected release file: {name}")
@@ -50,8 +59,9 @@ def main():
             raise SystemExit(f"Journal backup in {name}")
         if re.search(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", raw):
             raise SystemExit(f"Private key marker in {name}")
-        if re.search(rb"(?m)^\s*(?:LONGBRIDGE_(?:PAPER_)?(?:APP_KEY|APP_SECRET|ACCESS_TOKEN)|"
-                     rb"PRISM_(?:MOBILE_TOKEN|WECOM_WEBHOOK|SERVERCHAN_KEY|PUSHPLUS_TOKEN)|FRED_API_KEY)"
+        if re.search(rb"(?m)^\s*(?:export[ \t]+)?(?:LONGBRIDGE_(?:PAPER_)?(?:APP_KEY|APP_SECRET|ACCESS_TOKEN)|"
+                     rb"PRISM_(?:DAILY_KEY|MOBILE_TOKEN|WECOM_WEBHOOK|SERVERCHAN_KEY|PUSHPLUS_TOKEN)|"
+                     rb"FRED_API_KEY|RESEND_(?:API_)?KEY|AUTH_SECRET|CLOUDFLARE_API_TOKEN|TUNNEL_TOKEN)"
                      rb"[ \t]*=[ \t]*['\"]?(?:[A-Za-z0-9_-]{16,}|https?://\S+)", raw):
             raise SystemExit(f"Check credential assignment in {name}")
     if len(sys.argv) > 1:
