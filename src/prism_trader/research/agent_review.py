@@ -5,7 +5,7 @@ import json
 import math
 import sqlite3
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from statistics import fmean
 
@@ -122,12 +122,57 @@ def findings(stats, counts, trades):
     return lines
 
 
+def weekly(rows, closed):
+    """Use settlement dates for performance and exit dates for realized trade quality."""
+    from prism_trader.research.agent_validation import trailing
+
+    last = date.fromisoformat(rows[-1]["session"])
+    monday = last - timedelta(days=last.weekday())
+    periods = []
+    for offset in (0, 7):
+        start = monday - timedelta(days=offset)
+        stop = start + timedelta(days=7)
+        end = len(rows)
+        while end and date.fromisoformat(rows[end-1]["session"]) >= stop:
+            end -= 1
+        first = end
+        while first and date.fromisoformat(rows[first-1]["session"]) >= start:
+            first -= 1
+        if first == end:
+            continue
+        period = rows[first:end]
+        result = trailing(rows[:end], len(period))
+        exits = [t for t in closed if start <= date.fromisoformat(t["exit"]) < stop]
+        quality = summarize(exits)
+        cancelled = sum(o["status"] == "cancelled" for row in period for o in row["orders"])
+        alerts = []
+        for n, label in ((result["missing_decisions"], "个结算日缺少对应决策"),
+                         (cancelled, "笔模拟订单取消"),
+                         (quality["cost_flips"], "笔平仓扣费后由盈利转为不盈利"),
+                         (quality["below_p10"], "笔平仓毛收益低于预测第 10 百分位")):
+            if n:
+                alerts.append(f"{n} {label}")
+        strategy = result["strategy"]
+        excess = result["excess_return"]
+        attribution = result["attribution"]
+        periods.append(dict(
+            week_start=start.isoformat(), first=period[0]["session"], through=period[-1]["session"],
+            sessions=len(period), missing=result["missing_decisions"], cancelled=cancelled,
+            strategy=strategy["total_return"], benchmark=result["benchmark"]["total_return"],
+            excess=excess, drawdown=strategy["max_drawdown"],
+            cost_drag=attribution["fees"] + attribution["slippage"], quality=quality, alerts=alerts,
+            summary=(f"截至 {period[-1]['session']}，本周已结算 {len(period)} 日，"
+                     f"模拟收益 {strategy['total_return']:.2%}，相对基准 {excess*100:+.2f} 个百分点。"
+                     f"平仓 {len(exits)} 笔，扣费后盈利 {quality['net_wins']} 笔。")))
+    return periods
+
+
 def review(code, root=Path("."), *, details=False):
     if code not in ("US", "HK"):
         raise ValueError("市场仅支持 US 或 HK")
     try:
         return _review(code, root, details)
-    except (KeyError, TypeError, AttributeError, OSError, OverflowError, sqlite3.Error) as exc:
+    except (KeyError, TypeError, AttributeError, OSError, ArithmeticError, sqlite3.Error) as exc:
         raise ValueError("无法核对账本或原始决策，请检查文件是否完整") from exc
 
 
@@ -188,6 +233,7 @@ def _review(code, root, details):
     result = dict(schema="prism.agent-review.v1", status="ok", market=code, unit="decimal",
                   through=session, sessions=len(rows), pending=last_registered == session,
                   counts=counts, quality=stats, findings=findings(stats, counts, closed),
+                  weeks=weekly(rows, closed),
                   by_volatility={k: summarize(v) for k, v in groups.items()})
     if details:
         result["trades"] = closed
