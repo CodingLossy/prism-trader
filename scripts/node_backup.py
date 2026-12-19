@@ -114,6 +114,18 @@ def publish(candidate, archive):
 
 
 def backup(root, archive):
+    if sys.platform != "linux" or not (root / "app").is_dir():
+        return snapshot(root, archive)
+    import fcntl
+    fd = os.open(root / "app", os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return snapshot(root, archive)
+    finally:
+        os.close(fd)
+
+
+def snapshot(root, archive):
     with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
         scratch = Path(tmp)
         candidate = scratch / "snapshot"
