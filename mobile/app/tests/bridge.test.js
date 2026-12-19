@@ -1,6 +1,26 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { sample, connection } = require('../desk');
+const { connectionHint } = require('../bridge');
+
+test('setup distinguishes account invitations from email codes without echoing secrets', () => {
+  const origin = 'https://fixture.invalid';
+  const code = 'pt2_' + 'a'.repeat(32);
+  assert.match(connectionHint(origin+'/private', code,'device'), /根地址/);
+  assert.match(connectionHint(origin,'12345678','device'), /邮箱/);
+  assert.match(connectionHint(origin,code,' '), /设备名称/);
+  assert.equal(connectionHint(origin,code,'device'), '');
+  assert.equal(connectionHint(origin,'a'.repeat(43),''), '');
+});
+
+test('distinguish pairing failures and temporary outages from expired codes', async () => {
+  const auth = connection('https://fixture.invalid', 'pt2_' + 'a'.repeat(32));
+  for (const [status,message] of [[403,'denied'],[404,'route'],[429,'limited'],[503,'unavailable']]) {
+    const fetch = async () => new Response('private', {status});
+    await assert.rejects(pair(fetch,auth,undefined,'phone'), {message});
+    if (status >= 429) await assert.rejects(requestSummary(fetch,auth), {message});
+  }
+});
 const { snapshot, landingTab, diagnosis, requestSummary, readPickedFile, MAX_BYTES, pair, revoke, syncDue } = require('../bridge');
 
 test('exchange invitation once, keep session in memory, and revoke without sending local data', async () => {

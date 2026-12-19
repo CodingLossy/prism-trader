@@ -1,4 +1,4 @@
-const { validate, fresh, validBrief } = require('./desk');
+const { validate, fresh, validBrief, serviceOrigin } = require('./desk');
 const { validateStudy, usable } = require('./study');
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -82,6 +82,21 @@ async function limitedJSON(response, max, error) {
   try { return JSON.parse(text); } catch { throw Error(error); }
 }
 
+function connectionHint(address, key, deviceName) {
+  if (!address.trim()) return '请先填写私人服务的 HTTPS 地址。';
+  try { serviceOrigin(address); }
+  catch { return '只填写 HTTPS 根地址，不要附带路径、账号或参数。'; }
+  if (!key.trim()) return '请输入一次性配对码或移动令牌。';
+  if (/^\d{8}$/.test(key.trim())) return '这是邮箱验证码。请先用私人服务生成的配对码连接。';
+  if (/^pt2_/.test(key.trim()) && !safeName(deviceName)) return '请填写设备名称，最多 48 个字符。';
+  return '';
+}
+
+function availability(status) {
+  if (status === 429) throw Error('limited');
+  if (status >= 500 && status < 600) throw Error('unavailable');
+}
+
 async function pair(fetch, auth, signal, deviceName) {
   const managed = auth.accountInvite === true;
   if (managed && !safeName(deviceName)) throw Error('device');
@@ -91,6 +106,9 @@ async function pair(fetch, auth, signal, deviceName) {
     method:'POST', headers, ...(managed ? {body:JSON.stringify({device:deviceName.trim()})} : {}),
     redirect:'error', credentials:'omit', cache:'no-store', signal,
   });
+  availability(response.status);
+  if (response.status === 403) throw Error('denied');
+  if (response.status === 404) throw Error('route');
   if (response.status !== 200) throw Error('pair');
   const result = await limitedJSON(response, 512, 'pair');
   const key = result?.session;
@@ -154,6 +172,7 @@ async function requestSummary(fetch, auth, signal) {
     redirect: 'error', credentials: 'omit', cache: 'no-store', signal,
   });
   if ([401, 403].includes(response.status)) throw Error('auth');
+  availability(response.status);
   if (!response.ok) throw Error('http');
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
   const data = snapshot(await response.text());
@@ -195,4 +214,4 @@ function diagnosis(part, now) {
   return part.status === 'partial' ? '部分记录不可用。' : '';
 }
 
-module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope };
+module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope, connectionHint };
