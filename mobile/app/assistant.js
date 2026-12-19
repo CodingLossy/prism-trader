@@ -1,6 +1,6 @@
-const { breadth, fresh } = require('./desk');
+const { breadth, fresh, closeBriefs } = require('./desk');
 
-const examples = ['榜单涨跌分布', '美股有哪些风险', '港股排名', '数据状态'];
+const examples = ['榜单涨跌分布', '美股有哪些风险', '港股排名', '数据状态', '收盘简报'];
 const help = '可以查询榜单涨跌、排名、风险、资讯和数据状态。查询单股请写完整代码，例如 ORBIT.US 的风险。';
 
 // Derive every reply from the current snapshot so expiry and refresh also apply to answers.
@@ -17,6 +17,9 @@ function answer(question, data, now) {
   const matches = code => symbol ? code === symbol :
     market === '全部' || String(code).endsWith('.' + market);
   const { daily, watch, research } = data;
+  if (!symbol && /简报|收盘复核|观望原因/.test(q)) {
+    return closeBriefs(data, now, market) || '暂无收盘简报，请同步已完成的节点研究。';
+  }
   if (/数据状态|过期|同步|时效/.test(q)) {
     return [daily, watch, research].map((part, i) => {
       const status = fresh(part, now) ? (part.status === 'ok' ? '有效' : '部分可用') : '不可用或已过期';

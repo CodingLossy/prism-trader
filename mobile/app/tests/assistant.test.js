@@ -3,6 +3,22 @@ const assert = require('node:assert/strict');
 const { answer, examples } = require('../assistant');
 const { sample } = require('../desk');
 
+test('closing notes are market scoped and cannot renew an expired decision', () => {
+  const {landingTab} = require('../bridge');
+  const now = Date.parse('2026-12-11T22:00:00Z');
+  const data = {generated:new Date(now).toISOString(), close_briefs:{US:{
+    status:'ok', at:new Date(now).toISOString(), expires_at:new Date(now+3600000).toISOString(),
+    session:'2026-12-11', source:'fixture', adjust:'ratio', total:5, candidates:1,
+    downside:2, trend_up:true, volatility_warning:false,
+  }}};
+  assert.equal(landingTab(data,now),0);
+  assert.match(answer('美股收盘简报',data,now),/1 只待复核[\s\S]*2 只的历史/);
+  assert.doesNotMatch(answer('港股简报',data,now),/fixture/);
+  assert.match(answer('收盘简报',data,now+3600000),/已过期/);
+  data.close_briefs.US.candidates = 9;
+  assert.doesNotMatch(answer('收盘简报',data,now),/fixture/);
+});
+
 test('shortcuts and single-symbol questions use only the selected records', () => {
   const data = sample(0);
   const replies = examples.map(q => answer(q, data, 0));
