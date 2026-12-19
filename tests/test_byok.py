@@ -15,6 +15,39 @@ START = date(2024, 1, 2)
 END = date(2024, 1, 5)
 
 
+def test_doctor_probe_is_opt_in_and_disposable(api, monkeypatch, tmp_path):
+    from scripts import source_doctor as doctor
+    import tomllib
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(doctor.job, "now", lambda: pd.Timestamp("2024-01-05T21:30Z"))
+    cfg = tomllib.loads(doctor.template("US", ["ABC.US", "XYZ.US"], "api", None, START))
+    assert doctor.diagnose("US", cfg)["status"] == "configured"
+    assert api.calls == []
+    report = doctor.diagnose("US", cfg, True)
+    assert report["network"] and report["daily"]["available"] == 2
+    assert api.calls == ["ABC.US", "SPY.US"]
+    assert not list(tmp_path.iterdir())
+    assert "test-only" not in json.dumps(report)
+    monkeypatch.delenv("PRISM_DAILY_KEY")
+    assert doctor.diagnose("US", cfg)["missing"] == ["PRISM_DAILY_KEY"]
+
+
+def test_doctor_never_overwrites_config(tmp_path, monkeypatch):
+    import sys
+    from scripts import source_doctor as doctor
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["doctor", "--market", "US", "--file", "demo.csv",
+                                     "--symbol", "ABC.US", "--write"])
+    assert doctor.main() == 0
+    assert doctor.job.config("US")["channels"] == []
+    with pytest.raises(SystemExit):
+        doctor.main()
+    with pytest.raises(ValueError):
+        doctor.template("HK", ["ABC.US"], "api", None, START)
+
+
 @pytest.fixture
 def api(monkeypatch):
     monkeypatch.setenv("PRISM_DAILY_URL", "https://fixture.invalid/bars")

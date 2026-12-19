@@ -61,6 +61,10 @@ def config(code):
         cfg = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"请检查 {path} 的路径及 TOML 格式") from exc
+    return validate_config(code, cfg)
+
+
+def validate_config(code, cfg):
     allowed = {"symbols", "file", "source", "adjust", "provider", "start", "channels", "pool"}
     symbols = cfg.get("symbols")
     if (set(cfg) - allowed or not isinstance(symbols, list) or not symbols
