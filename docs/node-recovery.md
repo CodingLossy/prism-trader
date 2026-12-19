@@ -24,7 +24,7 @@ Windows PowerShell 7 使用已登录的当前用户和现有 SSH 别名。在项
 ./scripts/register-node-backup.ps1 -AliasName my-node -Destination "$HOME/PrivateBackups"
 ```
 
-加 `-Run` 执行一次并检查结果，再加 `-Install` 单独注册每天本地时间 06:30 的计划任务。电脑需能联网且用户已登录。错过时间会尝试补跑。通过任务计划程序检查 Prism-Backup-my-node 的结果或停用任务。旧备份不自动清理，请定期核对可用空间。Linux 拉取与使用 app 目录锁的研究任务冲突时会退出失败，稍后手动补跑。
+没有密钥时，`-Run` 仍会生成明文 ZIP，以兼容旧任务。新注册或迁移任务请按下方加密流程操作。电脑需能联网且用户已登录。错过时间会尝试补跑。通过任务计划程序检查 Prism-Backup-my-node 的结果或停用任务。旧备份不自动清理，请定期核对可用空间。Linux 拉取与使用 app 目录锁的研究任务冲突时会退出失败，稍后手动补跑。
 
 适用于 Linux 节点。节点根目录下的 `app/` 是已安装项目的仓库，`state/accounts.sqlite` 是私人账户库。云端账户、手机本地持仓、日记和恢复密钥分别管理。
 
@@ -64,7 +64,31 @@ uv run --frozen python scripts/node_backup.py $file --restore ./dist/recovered -
 
 只在首次使用时生成密钥。恢复演练请选已有私有父目录下的全新路径。Linux 密钥权限应为 0600，Windows 请使用仅本人可读目录。加密采用 AES-256-GCM，文件头为版本标记，随后是随机 12 字节 nonce、密文和认证标签。指定加密文件名时缺少密钥会停止，不回退至明文。解密和完整性检查通过才发布恢复目录。
 
-SSH 拉取时在本机加密，恢复密钥不会发送到源节点。临时目录可能包含明文，应安排在受保护的磁盘上。加解密需要将归档读入内存，大文件请预留足够空间。Windows 注册脚本的预览、试跑和安装均支持 `-KeyFile $key`。独立备份环境也需安装 cryptography。已有计划任务不会自动更改，先验证新流程和离线密钥副本，再切换任务。
+SSH 拉取时在本机加密，恢复密钥不会发送到源节点。加密流程使用系统临时目录暂存明文和试恢复文件，请将临时目录放在受保护的磁盘上，避开同步目录。加解密需要将归档读入内存，大文件请预留足够空间。独立备份环境也需安装 cryptography。
+
+## Windows 加密计划任务
+
+先按上节生成独立随机密钥，放在备份目录之外，避免软链接或硬链接。将下例中的别名和目录替换为实际值。已有明文任务需沿用原项目、PowerShell 路径和备份目录。先执行一次加密拉取。
+
+```powershell
+$options = @{ AliasName = 'my-node'; Destination = "$HOME/PrivateBackups"; KeyFile = $key }
+./scripts/register-node-backup.ps1 @options -Run
+```
+
+确认刚生成的文件名并填入下例。用离线保存的密钥副本试恢复，成功后断开离线介质。脚本无法确认你是否另存了密钥。
+
+```powershell
+$trial = Join-Path $options.Destination 'my-node-20261219-063000.prism-node.enc'
+uv run --frozen python scripts/node_backup.py $trial --verify --key-file 'E:/PrivateKeys/prism-node.key'
+```
+
+确认试恢复成功后，已有明文任务执行以下命令。首次创建任务时将 `-Migrate` 换成 `-Install`，默认每天本地时间 06:30 运行。
+
+```powershell
+./scripts/register-node-backup.ps1 @options -TrialArchive $trial -Migrate
+```
+
+脚本使用本机密钥重新验证归档，按文件名和目录检查试跑文件归属。迁移仅更新空闲且命令匹配的旧明文任务，保留触发器和设置。任务参数记录密钥路径和 SHA-256 摘要，密钥文件被替换后会在连接前停止。旧 ZIP 不变。首次调度后确认任务结果为 0，并再次验证新生成的加密文件。
 
 ## 在新节点恢复
 
