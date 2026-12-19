@@ -57,6 +57,8 @@ def test_schedule_migration(tmp_path):
     env = dict(os.environ, TRIAL=str(archive), KEYFILE=str(key), SCRIPTFILE=str(script))
     command = r"""
     $ErrorActionPreference = "Stop"
+    Import-Module Microsoft.PowerShell.Management,Microsoft.PowerShell.Utility
+    $PSModuleAutoLoadingPreference = 'None'
     $project = Split-Path -Parent (Split-Path -Parent $env:SCRIPTFILE)
     $dest = Split-Path -Parent $env:TRIAL
     $legacy = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -AliasName "fixture" -Destination "{1}" -Run' -f $env:SCRIPTFILE, $dest

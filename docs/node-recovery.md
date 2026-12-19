@@ -68,6 +68,15 @@ SSH 拉取时在本机加密，恢复密钥不会发送到源节点。加密流�
 
 ## Windows 加密计划任务
 
+如果任务使用独立安装目录，更新开发仓库不会改变它。先在任务计划程序中确认原执行程序、脚本路径和工作目录。等任务空闲后，备份旧脚本，在独立目录的虚拟环境中安装与本版 `uv.lock` 对应的依赖。以下为 Windows Python 3.12 的示例，在独立目录运行。
+
+```powershell
+uv pip install --python .venv/Scripts/python.exe cryptography==51.0.1 cffi==2.1.1 pycparser==3.12
+./.venv/Scripts/python.exe -c "from prism_trader.mobile_accounts import Accounts; from cryptography.hazmat.primitives.ciphers.aead import AESGCM"
+```
+
+确认导入成功后，将同一已审核版本的 `scripts/node_backup.py` 和 `scripts/register-node-backup.ps1` 一起更新到独立目录。使用旧任务指定的 PowerShell 7 启动终端，从独立目录执行以下步骤。若试跑失败，保留原任务并还原两个脚本。
+
 先按上节生成独立随机密钥，放在备份目录之外，避免软链接或硬链接。将下例中的别名和目录替换为实际值。已有明文任务需沿用原项目、PowerShell 路径和备份目录。先执行一次加密拉取。
 
 ```powershell
