@@ -55,6 +55,7 @@ def test_pipeline_and_deduplication(project):
     second = run()
     assert second["status"] == "ok" and second["total_return"] == 0
     assert second["quality"]["closed"] == 0
+    assert second["windows"]["5"] == {"status": "insufficient", "available": 1, "required": 5}
     assert len(list(Path("results/agent").glob("*.json"))) == 2
     assert run("status") == second
     assert run() == second
