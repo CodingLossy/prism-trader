@@ -71,3 +71,20 @@ Get-ScheduledTaskInfo -TaskName Prism-Agent-US
 ```
 
 任务需要电脑在运行窗口内开机。不要同时用其他脚本改写相同的日线快照。任务配置、数据库、凭据及本地研究结果均应保存在私人目录，勿提交版本库。
+
+## 5. 没有 cron 的 Linux 容器
+
+以非 root 服务用户进入项目根目录，先按第 1 节为每个市场单独配置行情。以下命令依次为预览、单次执行和持续轮询。只配置一个市场时，删除另一个市场的参数。不要同时运行旧的 cron 和新循环。
+
+```sh
+.venv/bin/python scripts/node_research.py --market US --market HK
+.venv/bin/python scripts/node_research.py --market US --market HK --execute
+.venv/bin/python scripts/node_research.py --market US --market HK --execute --loop
+```
+
+预览只检查配置，输出状态，不写报告。执行模式会使用已配置的行情源与提醒渠道，每个市场最多等待 20 分钟。市场串行执行，单个任务失败后继续下一个市场。每轮结束等待 30 分钟，遇到项目目录锁冲突则等待 60 秒再试。Linux 备份工具启用相同的目录锁后，可避免结算与备份同时进行。单次模式返回 0 表示本轮无错误，1 表示至少一个任务或提醒失败，2 表示锁冲突或命令参数有误。
+
+前台循环依赖容器或服务管理器持续运行。停用时先等待当前任务完成，再停止循环。凭据不要写进启动命令。不要在未确认服务商条款和授权前开启定时下载。
+
+- `results/node/US-status.json` 记录最近一次轮询时间和状态。waiting 表示数据尚不完整，outside_window 表示不在执行窗口，notification_failed 表示研究已完成但提醒未全部确认。
+- `results/node/US-latest.json` 仅在正式决策摘要通过校验后更新，包含交易日、数据来源、复权方式、完整性、候选数以及可用的模拟绩效和复盘结论。港股文件前缀为 HK。失败时保留上次成功报告，使用前应同时核对 session 和最新状态。汇总文件只供本机使用，不会自动发布到手机或云端。
