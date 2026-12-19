@@ -22,6 +22,8 @@ wheels/
 *.sqlite
 *.prism-node.zip
 *.prism-node.enc
+key.properties
+keystore.properties
 *.sqlite-*
 *.prism.json
 prism-journal-backup*.json
