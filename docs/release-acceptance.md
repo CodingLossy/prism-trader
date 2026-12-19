@@ -25,4 +25,6 @@
 python scripts/verify_android_release.py candidate.apk --build-tools "$BUILD_TOOLS" --certificate-sha256 "$RELEASE_CERT_SHA256" --version 1.0.0 --version-code 42
 ```
 
-工具使用本机 Android SDK 验证签名，检查单一签名证书指纹、正式包名、版本与调试标志，成功后输出文件摘要。它不创建密钥、不签名、不上传。应用商店 AAB、签名轮换和 iOS 发行包需要各自的发布流程。
+升级验收时在命令末尾加 `--previous-apk previous.apk`，使用已归档的正式旧包。两个包都须匹配独立保管的同一证书指纹和正式包名，候选包的 versionCode 须严格递增。记录输出的两个 SHA-256 并与构建记录比对。该检查不安装应用，仍需执行前述真机迁移演练。
+
+工具使用本机 Android SDK 验证签名，检查单一签名证书指纹、正式包名、版本、调试和测试标志，并要求候选包显式设置 `android:allowBackup="false"`。旧包允许保留历史备份设置。工具不创建密钥、不签名、不上传。应用商店 AAB、签名轮换、扩展版本代码和 iOS 发行包需要各自的发布流程。
