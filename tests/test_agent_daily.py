@@ -60,6 +60,63 @@ def test_pipeline_and_deduplication(project):
     assert run() == second
 
 
+def test_node_report_preserves_provenance_and_last_good_result(project):
+    from scripts.node_research import publish
+
+    report = run()
+    publish("US", report)
+    path = Path("results/node/US-latest.json")
+    first = path.read_bytes()
+    summary = json.loads(first)
+    assert summary["daily"]["adjust"] == "ratio"
+    assert summary["daily"]["source"] == "fixture"
+    assert summary["session"] == "2025-03-07"
+    assert summary["sha256"] == report["sha256"]
+    assert b"PRIVATE.US" not in first
+    with pytest.raises(ValueError, match="digest"):
+        publish("US", dict(report, sha256="invalid"))
+    assert path.read_bytes() == first
+
+
+def test_node_serial_execution_and_lock(project, monkeypatch):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("Linux directory lock")
+    from scripts import node_research as node
+    import fcntl
+    import os
+
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        assert node.cycle(["US"], True) == 2
+    finally:
+        os.close(fd)
+    calls = []
+
+    def job(code, execute, lock):
+        calls.append(code)
+        return "failed" if code == "US" else "waiting"
+
+    monkeypatch.setattr(node, "poll", job)
+    assert node.cycle(["US", "HK"], True) == 1
+    assert calls == ["US", "HK"]
+    assert json.loads(Path("results/node/HK-status.json").read_text())["status"] == "waiting"
+
+
+def test_node_poll_does_not_echo_provider_errors(monkeypatch, capsys):
+    from scripts import node_research as node
+    import subprocess
+
+    def invoke(cmd, **kwargs):
+        assert "--execute" not in cmd
+        return subprocess.CompletedProcess(cmd, 1, stdout=b"PRIVATE-ERROR")
+
+    monkeypatch.setattr(node.subprocess, "run", invoke)
+    assert node.poll("US", False, 1) == "failed"
+    assert not any(capsys.readouterr())
+
+
 def test_wait_for_complete_data_and_kill_switch(project):
     src = Path("daily.csv")
     full = src.read_text()
