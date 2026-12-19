@@ -29,6 +29,22 @@ def fixture(root, code="US", count=22, picks=None):
     return daily, dates, path, digest
 
 
+def test_mobile_curve_only_exports_bounded_daily_returns(tmp_path):
+    from prism_trader.mobile_api import summary
+
+    daily, dates, _, _ = fixture(tmp_path, count=66)
+    settle(None, daily, "US", {}, dates[-1], tmp_path)
+    curves = summary(tmp_path, dates[-1])["paper_curves"]
+    assert list(curves) == ["US"]
+    points = curves["US"]
+    assert len(points) == 61
+    assert points[0][0] == str(dates[-61].date())
+    assert points[-1][0] == str(dates[-1].date())
+    assert all(len(p) == 3 and all(isinstance(v, float) for v in p[1:]) for p in points)
+    assert "A.US" not in json.dumps(points)
+    assert "paper_curves" not in summary(tmp_path, dates[0])
+
+
 def test_no_same_day_fill_then_exit_and_replay(tmp_path):
     daily, dates, _, digest = fixture(tmp_path)
 
