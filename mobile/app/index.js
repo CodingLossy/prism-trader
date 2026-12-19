@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
-import { diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
+import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
 import { answer, examples } from './assistant';
 import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
@@ -153,6 +153,8 @@ function Desk() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [autoSync, setAutoSync] = useState(false);
+  const [guide, setGuide] = useState(true);
+  const [source, setSource] = useState('online');
   const [cloud, setCloud] = useState(null);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
@@ -176,6 +178,9 @@ function Desk() {
     tab === 'watch' || tab === 'study' && section !== 5 ? 0 : 4;
 
   function open(i, symbol = '', page = 0) {
+    if (i === 'connection' && !session.current && !pending.current) {
+      setSource(symbol === 'file' ? 'file' : 'online');
+    }
     setSection(page);
     setSeed(symbol);
     setTab(i);
@@ -224,6 +229,10 @@ function Desk() {
   }
   async function refresh() {
     if (demoOnly || offline || pending.current) return;
+    if (!session.current) {
+      const hint = connectionHint(address, key, deviceName);
+      if (hint) { setError(hint); return; }
+    }
     let auth;
     try { auth = session.current || connection(address, key); }
     catch { setError('请填写 HTTPS 根地址和有效的配对码或移动令牌。'); return; }
@@ -249,12 +258,16 @@ function Desk() {
         http: '服务未返回快照，请检查代理路径。',
         snapshot: '服务返回的快照格式异常。', clock: '请核对两台设备的时间。', size: '快照超过 2 MiB。'};
       if (pending.current !== controller) return;
-      const reason = messages[err.message] || '请检查网络、证书和服务地址。';
+      const reason = controller.signal.aborted ? '连接超时，请检查网络后重试。' :
+        ({limited:'请求过于频繁，请稍后重试。', unavailable:'私人服务暂不可用，请检查采集机和隧道。',
+          denied:'请求被拒绝，请检查私人服务的访问策略。',
+          route:'未找到配对接口，请核对服务版本和转发路径。'})[err.message] ||
+        messages[err.message] || '请检查网络、证书和服务地址。';
       if (live && err.message !== 'auth') {
         setAutoSync(false);
         setError(reason + '同步已暂停，旧快照按原有效期显示。请到数据来源重试。');
       } else {
-        reset(reason + '已回到演示。');
+        reset(reason + (auth.paired && !auth.syncedAt ? '已完成配对但快照读取失败，请使用新配对码。' : '') + '已回到演示。');
       }
     } finally {
       if (auth.paired && !auth.syncedAt && session.current?.key !== auth.key) revoke(fetch, auth);
@@ -303,6 +316,17 @@ function Desk() {
         {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
       {tab === 0 && <>
+        {!demoOnly && !live && !offline && guide && <View style={s.guide}>
+          <Text style={s.symbol}>从哪里开始？</Text>
+          <Text style={s.note}>当前是虚构演示。你可以先体验，也可以选择自己的研究数据。</Text>
+          <View style={s.row}>
+            <Action title="连接私人服务" selected onPress={() => open('connection')}/>
+            <Action title="导入离线快照" onPress={() => open('connection','file')}/>
+          </View>
+          <Pressable accessibilityRole="button" style={s.link} onPress={() => setGuide(false)}>
+            <Text style={s.linkText}>继续体验演示</Text>
+          </Pressable>
+        </View>}
         <Home ctx={ctx}/>
         <View style={s.row}>
           <Action title="每日简报" onPress={() => ctx.research(0)}/>
@@ -315,10 +339,19 @@ function Desk() {
       {tab === 2 && <Portfolio key={seed} ctx={ctx} selected={seed}/>}
       {tab === 3 && <Assistant data={data} now={now}/>}
       {tab === 4 && <View style={{gap:10,marginTop:16}}>
+        {!demoOnly && <View style={s.guide}>
+          <Text style={s.label}>{offline ? '离线快照' : live ? '已连接私人服务' : '虚构演示'}</Text>
+          <Text style={s.note}>{offline ? '退出文件后清空本次临时记录。' : live ?
+            '上次同步 · '+stamp(session.current.syncedAt) : '连接私人服务后可保留本机记录。'}</Text>
+          {cloudEnabled && !offline && <Text style={s.note}>{cloudProfile ?
+            (cloud ? '云账户已登录 · 备份需手动确认' : '可选用邮箱登录云账户，手动备份自选和持仓。') :
+            '使用 pt2_ 账户配对码连接后可开启云账户。'}</Text>}
+          <Action title={titles.connection} onPress={() => open('connection')}/>
+        </View>}
         <Action title="投资日记" onPress={() => open('journal')}/>
         <Action title="智能复盘" onPress={() => ctx.research(5)}/>
         {!!cloudProfile && <Action title={titles.cloud} onPress={() => open('cloud')}/>}
-        {['backup','plans','health',...(demoOnly ? [] : ['connection','account'])].map(route =>
+        {['backup','plans','health',...(demoOnly ? [] : ['account'])].map(route =>
           <Action key={route} title={titles[route]} onPress={() => open(route)}/>)}
       </View>}
       {tab === 'study' && <>
@@ -345,11 +378,18 @@ function Desk() {
       </>}
       {!demoOnly && !offline && tab === 'connection' && <>
         {!live && <>
-          <Text style={s.section}>离线文件</Text>
+          <View style={s.meta}>
+            {['online','file'].map((mode,i) => <Action key={mode} title={i ? '离线文件' : '在线服务'}
+              disabled={busy} selected={source===mode} onPress={() => {
+                if (source !== mode) { setSource(mode); setKey(''); setError(''); }
+              }}/>)}
+          </View>
+        </>}
+        {!live && source === 'file' ? <>
           <Text style={s.note}>只导入自己采集机生成的 .prism.json。不会联网刷新，文件来源未经认证。</Text>
           <Action title="选择快照文件" disabled={busy} onPress={importFile}/>
-          <Text style={s.section}>在线服务</Text>
-        </>}
+          {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+        </> : <>
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
         <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
@@ -375,6 +415,7 @@ function Desk() {
         {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected
           onPress={busy || live ? () => reset() : refresh}/>
+        </>}
       </>}
       {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
     </ScrollView>
@@ -385,6 +426,8 @@ function Desk() {
 
 const s = StyleSheet.create({
   page: {padding: 21, width: '100%', maxWidth: 700, alignSelf: 'center'},
+  guide: {padding:16, gap:10, borderRadius:16, marginTop:12, backgroundColor:'#ffffff',
+    borderWidth:1, borderColor:'#d2dcd5'},
   row: {flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8},
   wordmark: {flexDirection: 'row', gap: 9, alignItems: 'center'},
   logo: {width: 34, height: 34, borderRadius: 9},

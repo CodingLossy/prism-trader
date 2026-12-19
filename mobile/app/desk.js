@@ -21,19 +21,24 @@ function sample(now = Date.now()) {
   };
 }
 
-function connection(address, key) {
+function serviceOrigin(address) {
   const url = new URL(address.trim());
   if (url.protocol !== 'https:' || url.username || url.password || url.href !== url.origin + '/') {
     throw Error('origin');
   }
+  return url.origin;
+}
+
+function connection(address, key) {
+  const endpoint = serviceOrigin(address) + '/v1/summary';
   if (/^pt2_[A-Za-z0-9_-]{32}$/.test(key.trim())) {
-    return {endpoint: url.origin + '/v1/summary', invite: key.trim(), accountInvite: true};
+    return {endpoint, invite: key.trim(), accountInvite: true};
   }
   if (/^pt1_[A-Za-z0-9_-]{22}$/.test(key.trim())) {
-    return {endpoint: url.origin + '/v1/summary', invite: key.trim()};
+    return {endpoint, invite: key.trim()};
   }
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(key.trim())) throw Error('token');
-  return { endpoint: url.origin + '/v1/summary', key: key.trim() };
+  return { endpoint, key: key.trim() };
 }
 
 function fresh(section, now) {
@@ -103,4 +108,4 @@ function closeBriefs(data, now, market = '全部') {
   return lines.join('\n');
 }
 
-module.exports = { sample, connection, fresh, validate, breadth, closeBriefs, validBrief };
+module.exports = { sample, serviceOrigin, connection, fresh, validate, breadth, closeBriefs, validBrief };
