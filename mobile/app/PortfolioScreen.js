@@ -1,6 +1,8 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Platform, Pressable, Share, Text, TextInput, View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Svg, {Line, Polyline} from 'react-native-svg';
+import {paperChart} from './portfolio';
 import {allocation, bookStore, canonical, studySymbol, change, code, empty, parseBackup, quote, universe} from './portfolio';
 import {fresh, closeBriefs} from './desk';
 import {usable} from './study';
@@ -145,6 +147,31 @@ export function Discover({ctx, selected}) {
   </View>;
 }
 
+function PaperCurve({ctx, market}) {
+  const {data, s, Action} = ctx;
+  const [length,setLength] = useState(20);
+  const chart = paperChart(data.paper_curves?.[market], data.generated, length);
+  if (!chart) return null;
+  const label = market === 'US' ? '美股 · SPY' : '港股 · 2800';
+  return <View style={s.entry}>
+    <Text style={s.symbol}>模拟账户 · {label}</Text>
+    <Text style={s.note}>历史结算 · {chart.start} 至 {chart.end}，共 {chart.count} 日</Text>
+    <View style={s.row}>{[5,20,60].map(n => <Action key={n} title={n+' 日'}
+      selected={n===length} onPress={() => setLength(n)}/>)}</View>
+    {chart.count < length && <Text style={s.note}>未满 {length} 日，仅展示已有结算期。</Text>}
+    <Svg height={154} width="100%" viewBox="0 0 300 140">
+      <Line x1="0" x2="300" y1={chart.zero} y2={chart.zero} stroke="#91a49f"/>
+      <Polyline points={chart.paths[0]} stroke="#007563" fill="none" strokeWidth="2.5"/>
+      <Polyline points={chart.paths[1]} stroke="#77539a" fill="none" strokeWidth="2" strokeDasharray="5 4"/>
+    </Svg>
+    <View style={s.row}>
+      <Text style={s.linkText}>实线 · 模拟 {pct(chart.strategy)}</Text>
+      <Text style={[s.label,{color:'#77539a'}]}>虚线 · 基准 {pct(chart.benchmark)}</Text>
+    </View>
+    <Text style={s.note}>区间超额 {(chart.excess*100).toFixed(2)} 个百分点 · 与本机持仓独立</Text>
+  </View>;
+}
+
 export function Portfolio({ctx, selected}) {
   const {s,Action,data,now,book,disabled,update,research} = ctx;
   const existing = book.positions.find(p => p.symbol===selected);
@@ -198,6 +225,8 @@ export function Portfolio({ctx, selected}) {
         </View>)}
       </View>;
     })}
+    <PaperCurve ctx={ctx} market="US"/>
+    <PaperCurve ctx={ctx} market="HK"/>
     <Text style={s.section}>采集机风险报告</Text>
     <Text style={s.warning}>本机持仓未同步，风险待重新计算。下方入口只查看独立快照。</Text>
     <Action title="查看快照风险" onPress={() => research(3)}/>

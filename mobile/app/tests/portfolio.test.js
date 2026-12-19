@@ -1,6 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {sample} = require('../desk');
+const {paperChart} = require('../portfolio');
+
+test('paper chart rebases both series to the preceding settlement and validates dates', () => {
+  const rows = Array.from({length:6},(_,i) => ['2025-01-0'+(i+1), .1+i*.02, .2-i*.01]);
+  const now = '2025-01-07T00:00:00Z';
+  const view = paperChart(rows,now,5);
+  assert.ok(Math.abs(view.strategy-(1.2/1.1-1)) < 1e-12);
+  assert.ok(Math.abs(view.benchmark-(1.15/1.2-1)) < 1e-12);
+  assert.equal(view.start,'2025-01-02');
+  assert.equal(view.excess,view.strategy-view.benchmark);
+  assert.equal(paperChart(rows,now,60).count,6);
+  assert.equal(paperChart([['2025-01-01',0,0]],now,20).zero,70);
+  for (const bad of [[...rows].reverse(),[rows[0],rows[0]],[['2025-01-09',1,1]],
+    [['2025-01-01',-1,0]], [['2025-01-01',NaN,0]]]) assert.equal(paperChart(bad,now,5),null);
+});
 const {answer} = require('../assistant');
 const {empty, change, parseBackup, bookStore, allocation, universe, studySymbol} = require('../portfolio');
 const save = (symbol, target = '') => ({type:'save', symbol, shares:'2.5', cost:'10', target});

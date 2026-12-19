@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -203,9 +204,35 @@ def close_brief(root, code, now):
                 downside=sum(row.get("p10", 0) < -.10 for row in rows))
 
 
+def paper_curve(path, now):
+    """Read up to 60 settlements plus a baseline without exporting positions or orders."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=.3)) as db:
+        rows = db.execute("SELECT day,snapshot FROM ledger ORDER BY day DESC LIMIT 61").fetchall()
+    if not rows:
+        return None
+    points = []
+    for day, raw in reversed(rows):
+        row = json.loads(raw)
+        stamp = date.fromisoformat(day)
+        if (stamp.isoformat() != day or row["session"] != day or stamp > now.date()
+                or not all(type(row[k]) in (float, int) and math.isfinite(row[k]) and row[k] > -1
+                           for k in ("total_return", "benchmark_return"))):
+            raise ValueError("invalid settlement")
+        points.append([day, row["total_return"], row["benchmark_return"]])
+    return points
+
+
 def summary(root, now):
     result = dict(schema=SCHEMA, generated=now.isoformat(), coverage=coverage(root))
     for code in ("US", "HK"):
+        try:
+            curve = paper_curve(root / f"data/agent-paper/{code}.sqlite", now)
+            if curve:
+                result.setdefault("paper_curves", {})[code] = curve
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, KeyError, RecursionError):
+            pass  # A damaged optional ledger must not block the rest of the snapshot.
         try:
             brief = close_brief(root, code, now)
         except FileNotFoundError:

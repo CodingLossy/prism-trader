@@ -137,4 +137,24 @@ function bookStore(storage, scope) {
   };
 }
 
-module.exports = { empty, code, canonical, studySymbol, checkBook, parseBackup, change, quote, universe, allocation, bookStore };
+function paperChart(rows, generated, length) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 61 || ![5,20,60].includes(length)) return null;
+  for (const [i, row] of rows.entries()) {
+    if (!Array.isArray(row) || row.length !== 3 || typeof row[0] !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(row[0]) || (i && row[0] <= rows[i-1][0]) ||
+        !(Date.parse(row[0]) <= Date.parse(generated)) || new Date(row[0]).toISOString().slice(0,10) !== row[0] ||
+        !row.slice(1).every(v => Number.isFinite(v) && v > -1)) return null;
+  }
+  const period = rows.slice(-length);
+  const base = rows[rows.length-period.length-1] || [null,0,0];
+  const series = [1,2].map(k => [0,...period.map(r => (1+r[k])/(1+base[k])-1)]);
+  const min = Math.min(...series.flat()), max = Math.max(...series.flat());
+  if (!Number.isFinite((max-min)*100)) return null;
+  const y = v => max === min ? 70 : 10 + (max-v)/(max-min)*120;
+  const paths = series.map(values => values.map((v,i) => (300*i/period.length)+','+y(v)).join(' '));
+  const [strategy, benchmark] = series.map(v => v[v.length-1]);
+  return {start:period[0][0], end:period[period.length-1][0], count:period.length,
+    paths, zero:y(0), strategy, benchmark, excess:strategy-benchmark};
+}
+
+module.exports = { empty, code, canonical, studySymbol, checkBook, parseBackup, change, quote, universe, allocation, bookStore, paperChart };
