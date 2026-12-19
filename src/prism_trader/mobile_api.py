@@ -159,8 +159,60 @@ def research(path, now):
     return out
 
 
+def close_brief(root, code, now):
+    """Project the verified node decision into a small, symbol-free mobile summary."""
+    node = root / "results/node"
+    report = read(node / f"{code}-latest.json")
+    if report["schema"] != "prism.node-report.v1" or report["market"] != code:
+        raise ValueError("wrong report")
+    session = date.fromisoformat(report["session"]).isoformat()
+    with (root / f"results/agent/{code}-{session}.json").open("rb") as f:
+        raw = f.read(8_388_609)
+    if len(raw) > 8_388_608 or hashlib.sha256(raw).hexdigest() != report["sha256"]:
+        raise ValueError("decision mismatch")
+    record = json.loads(raw)
+    if (record["schema"] != "prism.agent.v1" or record["market"] != code
+            or record["session"] != session or record["fresh"] is not True):
+        raise ValueError("invalid decision")
+    daily = record["daily"]
+    at = datetime.fromisoformat(record["as_of"])
+    close = datetime.fromisoformat(daily["oldest_last_close"])
+    if (close.date().isoformat() != session or not close <= at <= now
+            or daily["requested"] != daily["available"] or daily["adjust"] not in ("ratio", "forward")
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}", daily["source"])):
+        raise ValueError("invalid daily input")
+    expiry = close + timedelta(hours=18)
+    if now >= expiry:
+        return dict(status="expired")
+    status_path = node / f"{code}-status.json"
+    if status_path.exists():
+        poll = read(status_path)
+        if poll["market"] != code or poll["status"] not in ("ok", "notification_failed"):
+            return dict(status="unverified")
+    rows = record["decisions"]
+    if not rows or any(row["action"] not in ("candidate", "wait") for row in rows):
+        raise ValueError("invalid actions")
+    candidates = sum(row["action"] == "candidate" for row in rows)
+    if candidates != report["candidates"] or len(rows) + 1 != daily["requested"]:
+        raise ValueError("invalid totals")
+    risk = record["radar"]
+    volatility = risk.get("volatility_percentile")
+    return dict(status="ok", at=at.isoformat(), expires_at=expiry.isoformat(), session=session,
+                source=daily["source"], adjust=daily["adjust"], total=len(rows), candidates=candidates,
+                trend_up=risk.get("trend") == "up", volatility_warning=volatility is None or volatility >= .9,
+                downside=sum(row.get("p10", 0) < -.10 for row in rows))
+
+
 def summary(root, now):
     result = dict(schema=SCHEMA, generated=now.isoformat(), coverage=coverage(root))
+    for code in ("US", "HK"):
+        try:
+            brief = close_brief(root, code, now)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, OverflowError, KeyError, AttributeError, RecursionError):
+            brief = dict(status="invalid")
+        result.setdefault("close_briefs", {})[code] = brief
     for key, load, path in (("watch", watch, root / "data/watch_state.json"),
                             ("research", research, root / "results/research_sync.json"),
                             ("daily", daily, root / "results/daily")):

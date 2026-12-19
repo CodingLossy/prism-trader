@@ -70,4 +70,37 @@ function breadth(daily, now, market) {
   return counts.some(Boolean) ? counts : null;
 }
 
-module.exports = { sample, connection, fresh, validate, breadth };
+function validBrief(row, generated) {
+  const at = Date.parse(row?.at), end = Date.parse(row?.expires_at);
+  return row?.status === 'ok' && typeof row.at === 'string' && typeof row.expires_at === 'string' &&
+    at <= generated && end > at && end - at <= 18*3600000 &&
+    typeof row.session === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.session) &&
+    Date.parse(row.session+'T00:00:00Z') <= at && at - Date.parse(row.session+'T00:00:00Z') < 42*3600000 &&
+    typeof row.source === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(row.source) &&
+    ['ratio','forward'].includes(row.adjust) && Number.isSafeInteger(row.total) && row.total > 0 &&
+    [row.candidates,row.downside].every(n => Number.isInteger(n) && n >= 0 && n <= row.total) &&
+    typeof row.trend_up === 'boolean' && typeof row.volatility_warning === 'boolean';
+}
+
+function closeBriefs(data, now, market = '全部') {
+  const lines = [];
+  for (const code of ['US','HK']) {
+    const row = data.close_briefs?.[code];
+    if (!row || (market !== '全部' && code !== market)) continue;
+    const label = code === 'US' ? '美股' : '港股';
+    if (!validBrief(row, Date.parse(data.generated)) || !fresh(row, now)) {
+      lines.push(label+'收盘简报已过期或待核实。');
+      continue;
+    }
+    const flags = [];
+    if (!row.trend_up) flags.push('基准未确认上行');
+    if (row.volatility_warning) flags.push('基准波动偏高或历史不足');
+    if (row.downside) flags.push(row.downside+' 只的历史样本第 10 百分位收益低于 -10%');
+    lines.push(label+' · '+row.session+' · '+row.source+' · '+(row.adjust === 'ratio' ? '等比前复权' : '供应商前复权'),
+      '研究 '+row.total+' 只，'+(row.candidates ? row.candidates+' 只待复核' : '暂无候选，继续观望')+'。',
+      ...flags);
+  }
+  return lines.join('\n');
+}
+
+module.exports = { sample, connection, fresh, validate, breadth, closeBriefs, validBrief };

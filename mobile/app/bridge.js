@@ -1,4 +1,4 @@
-const { validate, fresh } = require('./desk');
+const { validate, fresh, validBrief } = require('./desk');
 const { validateStudy, usable } = require('./study');
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -177,6 +177,10 @@ async function readPickedFile(file, cache, name) {
 }
 
 function landingTab(data, now) {
+  if (['US','HK'].some(code => {
+    const row = data.close_briefs?.[code];
+    return validBrief(row, timestamp(data.generated)) && fresh(row, now);
+  })) return 0;
   if (fresh(data.daily, now) || usable(data.study, now)) return 0;
   if (fresh(data.watch, now)) return 'watch';
   return 'health';

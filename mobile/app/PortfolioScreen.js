@@ -2,7 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Platform, Pressable, Share, Text, TextInput, View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {allocation, bookStore, canonical, studySymbol, change, code, empty, parseBackup, quote, universe} from './portfolio';
-import {fresh} from './desk';
+import {fresh, closeBriefs} from './desk';
 import {usable} from './study';
 
 const money = n => n == null ? '待同步' : n.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:4});
@@ -65,6 +65,7 @@ export function Home({ctx}) {
   const {s, Action, data, now, book, discover, research, update, disabled} = ctx;
   const [sorting, setSorting] = useState(false);
   const markets = usable(data.study,now) ? data.study.radar : {};
+  const brief = closeBriefs(data, now);
   return <>
     <Pressable accessibilityRole="button" onPress={() => research(1)} style={[s.hero,{marginTop:0}]}>
       <Text style={s.caption}>市场雷达　/　近 20 日  ›</Text>
@@ -93,6 +94,11 @@ export function Home({ctx}) {
     {usable(data.study,now) && data.study.risk.status === 'ok' &&
       <Text style={s.warning}>快照组合 · 单日历史 VaR 95% {pct(data.study.risk.daily_loss.var95)} · 与本机持仓独立</Text>}
     <Text style={s.section}>今日研究</Text>
+    {!!brief && <View style={s.entry}>
+      <Text style={s.symbol}>收盘简报</Text>
+      <Text style={s.body}>{brief}</Text>
+      <Text style={s.note}>开盘前请复核公告、行情修订和风险变化。</Text>
+    </View>}
   </>;
 }
 

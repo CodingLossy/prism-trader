@@ -73,6 +73,15 @@ def test_node_report_preserves_provenance_and_last_good_result(project):
     assert summary["session"] == "2025-03-07"
     assert summary["sha256"] == report["sha256"]
     assert b"PRIVATE.US" not in first
+    from prism_trader.mobile_api import summary
+    brief = summary(Path("."), project[0])["close_briefs"]["US"]
+    assert brief["status"] == "ok" and brief["total"] == 1 and brief["candidates"] == 0
+    assert brief["source"] == "fixture" and "PRIVATE.US" not in json.dumps(brief)
+    assert summary(Path("."), project[0] + pd.Timedelta(days=1))["close_briefs"]["US"] == {"status": "expired"}
+    Path("results/node/US-status.json").write_text('{"market":"US","status":"failed"}')
+    assert summary(Path("."), project[0])["close_briefs"]["US"] == {"status": "unverified"}
+    Path("results/agent/US-2025-03-07.json").write_text("{}")
+    assert summary(Path("."), project[0])["close_briefs"]["US"] == {"status": "invalid"}
     with pytest.raises(ValueError, match="digest"):
         publish("US", dict(report, sha256="invalid"))
     assert path.read_bytes() == first
