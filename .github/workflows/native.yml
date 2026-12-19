@@ -83,6 +83,8 @@ jobs:
           grep -F 'CN=Prism Preview' "$RUNNER_TEMP/certs.txt"
           "${tools%/*}/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.codinglossy.prismtrader.$PRISM_VARIANT'" "$RUNNER_TEMP/badging.txt"
+          "${tools%/*}/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          PYTHONPATH=../.. python3 -c 'import sys; from scripts.verify_android_release import validate_manifest; validate_manifest(sys.stdin.read())' < "$RUNNER_TEMP/manifest.txt"
           unzip -t "$apk" assets/index.android.bundle
           python3 - "$apk" "$PRISM_VARIANT" <<'PY'
           import sys, zipfile

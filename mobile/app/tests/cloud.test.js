@@ -37,6 +37,10 @@ test('cloud test package stays separate from personal and preview builds', t => 
   const config = require('../app.json').expo;
   const original = process.env;
   t.after(() => { process.env = original; });
+  process.env = {...original, PRISM_VARIANT:'', EXPO_PUBLIC_PRISM_PREVIEW:'0'};
+  const release = configure({config});
+  assert.equal(release.android.package, 'com.codinglossy.prismtrader');
+  assert.equal(release.android.allowBackup, false);
   process.env = {...original, PRISM_VARIANT:'cloudtest', EXPO_PUBLIC_PRISM_CLOUD:'1', EXPO_PUBLIC_PRISM_PREVIEW:'0'};
   const app = configure({config});
   assert.equal(app.android.package, config.android.package+'.cloudtest');

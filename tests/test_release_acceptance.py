@@ -17,10 +17,21 @@ from scripts.verify_android_release import validate, validate_manifest
 
 @pytest.mark.parametrize("flag", ["debuggable", "testOnly"])
 def test_manifest_flags(flag):
-    attribute = f"    E: application (line=56)\n      A: android:{flag}(0x0101000f)=(type 0x12)"
+    attribute = ("    E: application (line=56)\n"
+                 "      A: android:allowBackup(0x01010280)=(type 0x12)0x0\n"
+                 f"      A: android:{flag}(0x0101000f)=(type 0x12)")
     validate_manifest(attribute + "0x0")
     with pytest.raises(ValueError):
         validate_manifest(attribute + "0xffffffff")
+
+
+@pytest.mark.parametrize("attribute", ["", "      A: android:allowBackup(0x01010280)=(type 0x12)0xffffffff",
+                                       "      E: activity\n        A: android:allowBackup(0x01010280)=(type 0x12)0x0"])
+def test_require_explicit_application_backup_opt_out(attribute):
+    tree = "    E: application (line=56)\n" + attribute
+    with pytest.raises(ValueError, match="backup"):
+        validate_manifest(tree)
+    validate_manifest(tree, previous=True)
 
 
 def test_distribution_gate_rejects_wrong_build_or_signer():
@@ -28,6 +39,8 @@ def test_distribution_gate_rejects_wrong_build_or_signer():
     digest = "ab" * 32
     cert = "Signer #1 certificate SHA-256 digest: " + digest
     validate(info, cert, digest, "1.0.0", 42)
+    for scheme in ("V2 Signer:", "V3.0 Signer:"):
+        validate(info, cert.replace("Signer #1", scheme), digest, "1.0.0", 42)
     for bad, signer in [
         (info.replace("prismtrader", "prismtrader.cloudtest"), cert),
         (info.replace("42", "41"), cert),
@@ -35,6 +48,7 @@ def test_distribution_gate_rejects_wrong_build_or_signer():
         (info, cert + "\nSigner #1 certificate DN: CN=Prism Preview"),
         (info, cert.replace(digest, "cd" * 32)),
         (info, cert + "\n" + cert),
+        (info, cert + "\n" + cert.replace("Signer #1", "V2 Signer:")),
     ]:
         with pytest.raises(ValueError):
             validate(bad, signer, digest, "1.0.0", 42)
