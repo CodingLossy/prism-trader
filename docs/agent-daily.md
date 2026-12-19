@@ -10,6 +10,18 @@
 
 ## 1. 选择一种行情输入
 
+可在项目根目录先生成配置预览。把示例文件换成你的 CSV 或 Parquet，按需重复传入 --symbol。港股还需核对默认股票池的每手股数。
+
+```sh
+uv run python scripts/source_doctor.py --market US --symbol AAPL.US --file data/personal.csv
+uv run python scripts/source_doctor.py --market US --symbol AAPL.US --file data/personal.csv --write
+uv run python scripts/source_doctor.py --market US
+```
+
+生成时用 `--provider api` 或 `--provider longbridge` 替换文件选项即可准备在线来源，默认关闭推送。已有配置不会覆盖。检查默认不联网，configured 仅表示基础配置通过。确认有数据授权及可用额度后才可追加 `--probe`，它会请求第一只标的和基准最近最多 31 个自然日的数据，临时文件随检查清除。不会触发正式采集或结算。
+
+review 表示需要核对缺失、数据标记、历史长度或滞后。short_history 统计不足 21 条日线的数量。探测只核对短期连通性。target 为空表示当前不在收盘任务窗口，不能据此确认最新收盘日已齐备。
+
 在本机创建 `data/agent-us.toml`。以下例子读取由你自行维护的 CSV，文件中还要有 SPY.US。港股使用 `data/agent-hk.toml`、港股代码和 2800.HK，命令中的 US 改成 HK。基准由任务自动加入，不要写进 symbols。港股可用 `pool = "default"` 指定每手股数配置。
 
 ```toml
