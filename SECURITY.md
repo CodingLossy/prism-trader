@@ -32,7 +32,7 @@ uv run pytest -q
 cd mobile/app
 npm ci --ignore-scripts
 npm test
-npm audit
+npm audit --registry=https://registry.npmjs.org --audit-level=moderate
 ```
 
-CI 检查 Python 包内容、锁文件、看板链接和 npm 高危告警。Python 依赖审计为单独复查项。Expo 指纹组件的 minimatch 暂时覆盖为 11.0.13，升级 Expo 后应重新检查是否可移除此覆盖。
+CI 检查 Python 包内容、锁文件、看板链接和 npm 中危及以上告警。Python 依赖审计为单独复查项。Expo 指纹组件的 minimatch 暂时覆盖为 11.0.13。react-native-svg 的 css-select 暂时覆盖为 7.0.0，锁定的 css-what 为 8.1.0。升级上游时复查能否移除覆盖，并用 Node.js 24 运行选择器兼容测试和三端打包。
