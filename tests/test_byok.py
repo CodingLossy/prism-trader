@@ -26,11 +26,80 @@ def test_doctor_probe_is_opt_in_and_disposable(api, monkeypatch, tmp_path):
     assert api.calls == []
     report = doctor.diagnose("US", cfg, True)
     assert report["network"] and report["daily"]["available"] == 2
+    assert report["status"] == "probe_ok" and report["scope"] == "first_symbol_and_benchmark"
+    assert report["short_history"] == 2
     assert api.calls == ["ABC.US", "SPY.US"]
     assert not list(tmp_path.iterdir())
     assert "test-only" not in json.dumps(report)
     monkeypatch.delenv("PRISM_DAILY_KEY")
     assert doctor.diagnose("US", cfg)["missing"] == ["PRISM_DAILY_KEY"]
+
+
+def test_doctor_halt_precedes_network(api, tmp_path, monkeypatch):
+    from scripts import source_doctor as doctor
+
+    monkeypatch.chdir(tmp_path)
+    switch = tmp_path / "data/paper/kill_switch.json"
+    switch.parent.mkdir(parents=True)
+    switch.write_text('{"active":true,"reason":"private"}')
+    report = doctor.diagnose("US", {"symbols": ["ABC.US"], "provider": "api", "start": START}, True)
+    assert report["status"] == "halted" and not api.calls
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("code,symbol,benchmark,hour", [
+    ("US", "PRIVATE.US", "SPY.US", 21), ("HK", "700.HK", "2800.HK", 8),
+])
+def test_doctor_local_checks_and_settlement(code, symbol, benchmark, hour, tmp_path, monkeypatch, capsys):
+    import sys
+    from pathlib import Path
+    from scripts import source_doctor as doctor
+
+    monkeypatch.chdir(tmp_path)
+    Path("data").mkdir()
+    Path(f"data/agent-{code.lower()}.toml").write_text(
+        doctor.template(code, [symbol], None, "bars.csv", START))
+    monkeypatch.setattr(sys, "argv", ["doctor", "--market", code, "--probe"])
+    stamp = pd.Timestamp("2025-02-07", tz="UTC") + pd.Timedelta(hours=hour, minutes=20)
+    monkeypatch.setattr(doctor.job, "now", lambda: stamp)
+    pools = Path("config/pools.toml")
+
+    def check(status):
+        assert doctor.main() == int(status != "checked")
+        output = capsys.readouterr().out
+        assert symbol not in output
+        report = json.loads(output)
+        assert report["status"] == status and not report["network"]
+        return report
+
+    if code == "HK":
+        check("invalid_pool")
+        pools.parent.mkdir()
+        for lot in ("true", "0", "-1", "1.5", "100"):
+            pools.write_text(f'[pools.default]\nsymbols = ["{symbol}"]\n[pools.default.lot_sizes]\n"{symbol}" = {lot}\n')
+            if lot != "100":
+                assert check("invalid_lots")["invalid_lots"] == 1
+
+    def write(days):
+        Path("bars.csv").write_text(
+            "symbol,trade_date,source,adjust,open,high,low,close\n" +
+            "".join(f"{s},{d.date()},fixture,ratio,100,110,90,101\n"
+                    for d in days for s in (benchmark, symbol)))
+
+    days = pd.bdate_range(end="2025-02-07", periods=22)
+    write(days[-20:])
+    assert check("review")["short_history"] == 2
+    write(days[:-1])
+    assert check("review")["stale"] == 2
+    write(days)
+    assert check("checked")["daily"]["available"] == 2
+    stamp += pd.Timedelta(days=1)
+    assert check("outside_window")["target"] is None
+    assert not Path("results").exists() and not list(Path("data").glob("*.sqlite"))
+    stamp -= pd.Timedelta(days=1)
+    result = doctor.job.poll(code, Path("unused.duckdb"), pools, "execute")
+    assert result["status"] == "ok"
+    assert doctor.job.poll(code, Path("unused.duckdb"), pools, "execute") == result
 
 
 def test_doctor_never_overwrites_config(tmp_path, monkeypatch):
