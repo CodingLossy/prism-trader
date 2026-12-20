@@ -1,5 +1,20 @@
 # 私人节点备份与恢复
 
+## 独立的 Linux 研究节点环境
+
+仅运行手机 API、日线采集、收盘模拟结算、周报及备份的节点，可使用锁文件中的 `node` 依赖组。该环境不安装 NautilusTrader 和 fsspec。桌面回测、模拟盘执行、对账及 MCP 仍使用完整环境。已部署的节点不会自动切换。
+
+在全新的候选目录中以服务用户进入 `app/`，确认存在受信任的 `src/`、`scripts/`、`pyproject.toml` 和 `uv.lock`。下列命令要求 Linux、Python 3.12 和 uv。不要在已有服务环境直接执行同步，uv 会移除组外依赖。
+
+```sh
+test ! -e .venv && test ! -L .venv || exit 1
+UV_PROJECT_ENVIRONMENT=.venv uv sync --python 3.12 --frozen --only-group node || exit 1
+.venv/bin/python -c "from pathlib import Path; import sysconfig; (Path(sysconfig.get_path('purelib')) / 'prism-node.pth').write_text(str(Path('src').resolve()) + '\n')"
+.venv/bin/python -c "from importlib.util import find_spec; assert not any(map(find_spec, ('fsspec', 'nautilus_trader'))); from prism_trader.ops import agent_daily; from prism_trader import mobile_api; from scripts import node_backup"
+```
+
+路径文件使 SSH 备份和调度子进程也能找到相同源码。保持绝对路径稳定，在最终目录重新创建环境可避免路径失效。使用 `.venv/bin/python` 运行脚本，普通 `uv run` 会同步完整项目。按[收盘研究说明](agent-daily.md)准备本地样本并先做无执行参数的预览。切换前另行验证恢复和服务，保留原环境供回退。
+
 ## 日常运行
 
 已部署的节点可以用普通服务用户从项目根目录执行

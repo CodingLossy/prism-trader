@@ -88,6 +88,17 @@ def test_node_report_preserves_provenance_and_last_good_result(project):
     assert path.read_bytes() == first
 
 
+def test_node_preview_subprocess(project, capsys):
+    import sys
+    if sys.platform != "linux":
+        pytest.skip("Linux node scheduling")
+    from scripts import node_research
+
+    assert node_research.cycle(["US"], False) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "preview"
+    assert not Path("results").exists()
+
+
 def test_node_serial_execution_and_lock(project, monkeypatch):
     import sys
     if sys.platform != "linux":

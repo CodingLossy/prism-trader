@@ -702,6 +702,14 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
+node = [
+    { name = "cryptography" },
+    { name = "duckdb" },
+    { name = "longbridge" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -716,6 +724,14 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+node = [
+    { name = "cryptography", specifier = ">=46" },
+    { name = "duckdb", specifier = ">=2.0.1" },
+    { name = "longbridge", specifier = ">=5.7.0" },
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=3.1.2" },
+    { name = "pyarrow", specifier = ">=26.0.1" },
+]
 
 [[package]]
 name = "pyarrow"

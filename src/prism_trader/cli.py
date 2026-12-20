@@ -1328,13 +1328,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except Exception as e:  # noqa: BLE001
-        from prism_trader.research.hypothesis import HypothesisError
-
-        if isinstance(e, (HypothesisError, KeyError, ValueError, RuntimeError)):
-            print(f"错误: {e}")
-            return 1
-        raise
+    except (KeyError, ValueError, RuntimeError) as e:
+        print(f"错误: {e}")
+        return 1
 
 
 if __name__ == "__main__":
