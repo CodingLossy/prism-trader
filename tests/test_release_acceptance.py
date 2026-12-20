@@ -125,3 +125,43 @@ def test_private_recovery_and_phone(tmp_path, monkeypatch):
       assert.equal(chart.strategy, 0);
       assert.ok(Math.abs(chart.benchmark - .01) < 1e-10);
     """], input=payload, check=True, timeout=20, cwd=Path(__file__).resolve().parents[1] / "mobile/app")
+
+
+@pytest.mark.parametrize("wheel", [True, False])
+def test_archive_notices_and_generated_content(tmp_path, wheel):
+    import io
+    import tarfile
+    from zipfile import ZipFile
+
+    root = Path(__file__).resolve().parents[1]
+    stem = "prism_trader-0.1.0"
+    archive = tmp_path / (stem + ("-py3-none-any.whl" if wheel else ".tar.gz"))
+    prefix = stem + ".dist-info/licenses/" if wheel else ""
+    files = {prefix + name: (root / name).read_bytes() for name in ("LICENSE", "THIRD_PARTY.md")}
+    for name in ("prism_trader/dashboard/static/assets/prism.png", "prism_trader/mobile_desk.html"):
+        files[name if wheel else "src/" + name] = (root / "src" / name).read_bytes()
+
+    def check(contents):
+        if wheel:
+            with ZipFile(archive, "w") as out:
+                for name, data in contents.items():
+                    out.writestr(name, data)
+        else:
+            with tarfile.open(archive, "w:gz") as out:
+                for name, data in contents.items():
+                    member = tarfile.TarInfo(stem + "/" + name)
+                    member.size = len(data)
+                    out.addfile(member, io.BytesIO(data))
+        check_release.check_archive(archive)
+
+    check(files)
+    with pytest.raises(SystemExit, match="content mismatch"):
+        check({**files, prefix + "THIRD_PARTY.md": b"placeholder"})
+    with pytest.raises(SystemExit, match="credential assignment") as error:
+        check({**files, "generated.txt": b"PRISM_DAILY_KEY=" + b"x" * 32})
+    assert "x" * 32 not in str(error.value)
+    with pytest.raises(SystemExit, match="Unexpected release file"):
+        check({**files, prefix + "license": b"duplicate"})
+    files["NOT-A-LICENSE"] = files.pop(prefix + "LICENSE")
+    with pytest.raises(SystemExit, match="Missing .*LICENSE"):
+        check(files)
