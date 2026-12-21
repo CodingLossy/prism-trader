@@ -71,9 +71,12 @@ def project(rows, symbols, now):
             continue
         try:
             stamp = quote.timestamp
-            if not isinstance(stamp, datetime) or stamp.tzinfo is None or stamp > now:
+            if not isinstance(stamp, datetime):
                 continue
+            # Longbridge 5.7 uses fromtimestamp(epoch, None): naive times are host-local.
             at = stamp.astimezone(mobile.BJ)
+            if at > now:
+                continue
             item["quote_at"] = at.isoformat()
             expiry = at + mobile.TTL
             if expiry <= now:
@@ -88,6 +91,6 @@ def project(rows, symbols, now):
                 continue
             item.update(status="ok", price=px, change_pct=round((px / prev - 1) * 100, 2),
                         expires_at=expiry.isoformat())
-        except (TypeError, AttributeError, ValueError, OverflowError):
+        except (TypeError, AttributeError, ValueError, OverflowError, OSError):
             continue
     return {"status": "ok", "stocks": stocks}

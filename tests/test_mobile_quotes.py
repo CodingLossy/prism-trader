@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +23,15 @@ def test_price_and_age_are_bound_to_the_exchange():
                  [quote(timestamp=NOW+timedelta(days=1))], [quote(high=9)],
                  [quote(prev_close=0)], [quote(last_done=float("inf"))]):
         assert "price" not in project(rows, ["ABC.US"], now)["stocks"][0]
+
+
+def test_sdk_host_local_timestamps():
+    local = datetime.fromtimestamp(NOW.timestamp())
+    for stamp in (local, NOW.astimezone(timezone.utc)):
+        assert project([quote(timestamp=stamp)], ["ABC.US"], NOW)["stocks"][0]["quote_at"] == NOW.isoformat()
+    for delta in (1, -900):
+        stamp = datetime.fromtimestamp(NOW.timestamp() + delta)
+        assert "price" not in project([quote(timestamp=stamp)], ["ABC.US"], NOW)["stocks"][0]
 
 
 def test_on_demand_only_allowlisted_symbols_and_cache():
