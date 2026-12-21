@@ -86,7 +86,7 @@ export function Home({ctx}) {
       <Pressable accessibilityRole="button" style={s.link} onPress={discover}><Text style={s.linkText}>＋ 添加自选</Text></Pressable>
     </View>
     {!book.watch.length && <Text style={s.note}>在「发现」中添加代码，未收录的标的会等待同步。</Text>}
-    {book.watch.map((name,i) => <View key={name} style={{borderBottomWidth:1,borderColor:'#d2dcd5'}}>
+    {book.watch.map((name,i) => <View key={name} style={{borderBottomWidth:1,borderColor:s.colors.divider}}>
       <SymbolRow name={name} ctx={ctx}/>
       {sorting && <View style={[s.row,{paddingBottom:8}]}>
         <Action title="上移" disabled={disabled || i===0} onPress={() => update({type:'up',symbol:name})}/>
@@ -113,8 +113,8 @@ export function Discover({ctx, selected}) {
     let exact;
     try { exact = code(q); } catch { /* A partial query still filters existing symbols. */ }
     return <>
-      <TextInput style={s.input} accessibilityLabel="查找股票代码" value={input} maxLength={25}
-        placeholder="输入代码，如 AAPL.US 或 700.HK" placeholderTextColor="#597572"
+      <TextInput {...s.fieldProps} style={s.input} accessibilityLabel="查找股票代码" value={input} maxLength={25}
+        placeholder="输入代码，如 AAPL.US 或 700.HK"
         autoCorrect={false} autoCapitalize="characters" onChangeText={setInput}
         onSubmitEditing={() => exact && detail(exact)}/>
       {exact && !names.includes(exact) && <Action title={'查看 '+exact} onPress={() => detail(exact)}/>}
@@ -161,12 +161,12 @@ function PaperCurve({ctx, market}) {
     {chart.count < length && <Text style={s.note}>未满 {length} 日，仅展示已有结算期。</Text>}
     <Svg height={154} width="100%" viewBox="0 0 300 140">
       <Line x1="0" x2="300" y1={chart.zero} y2={chart.zero} stroke="#91a49f"/>
-      <Polyline points={chart.paths[0]} stroke="#007563" fill="none" strokeWidth="2.5"/>
-      <Polyline points={chart.paths[1]} stroke="#77539a" fill="none" strokeWidth="2" strokeDasharray="5 4"/>
+      <Polyline points={chart.paths[0]} stroke={s.colors.green} fill="none" strokeWidth="2.5"/>
+      <Polyline points={chart.paths[1]} stroke={s.colors.benchmark} fill="none" strokeWidth="2" strokeDasharray="5 4"/>
     </Svg>
     <View style={s.row}>
       <Text style={s.linkText}>实线 · 模拟 {pct(chart.strategy)}</Text>
-      <Text style={[s.label,{color:'#77539a'}]}>虚线 · 基准 {pct(chart.benchmark)}</Text>
+      <Text style={[s.label,{color:s.colors.benchmark}]}>虚线 · 基准 {pct(chart.benchmark)}</Text>
     </View>
     <Text style={s.note}>区间超额 {(chart.excess*100).toFixed(2)} 个百分点 · 与本机持仓独立</Text>
   </View>;
@@ -190,7 +190,7 @@ export function Portfolio({ctx, selected}) {
         <Text style={s.note}>美股以美元计，港股以港币计。股数可填小数，成本为每股成本。</Text>
         {Object.entries({symbol:'完整股票代码',shares:'持有股数',cost:'每股成本',target:'目标权重 %（可留空）'}).map(([k,label]) =>
           <View key={k}><Text style={s.label}>{label}</Text>
-            <TextInput accessibilityLabel={label} style={s.input} editable={!disabled && !(existing && k==='symbol')}
+            <TextInput {...s.fieldProps} accessibilityLabel={label} style={s.input} editable={!disabled && !(existing && k==='symbol')}
               autoCapitalize="characters" autoCorrect={false} keyboardType={k==='symbol'?'default':'decimal-pad'}
               value={fields[k]} maxLength={25} onChangeText={v=>setFields({...fields,[k]:v})}/></View>)}
       </>}
@@ -217,7 +217,7 @@ export function Portfolio({ctx, selected}) {
         {!!a.missing && <Text style={s.warning}>{a.missing} 只缺少有效报价，暂停该市场汇总估值和权重。</Text>}
         {a.rows.map(p => <View key={p.symbol} style={s.entry}>
           <View style={s.row}><Text style={s.symbol}>{p.symbol}</Text><Text style={s.value}>{pct(p.weight)}</Text></View>
-          {p.weight!==null && <View style={s.track}><View style={{height:4,width:pct(p.weight),backgroundColor:'#007563'}}/></View>}
+          {p.weight!==null && <View style={s.track}><View style={{height:4,width:pct(p.weight),backgroundColor:s.colors.green}}/></View>}
           <Text style={s.body}>{p.shares} 股 · 单位成本 {money(p.cost)} · 市值 {money(p.amount)}</Text>
           <Text style={s.note}>浮动盈亏 {money(p.amount == null ? null : p.amount-p.basis)} · 目标权重 {p.target===null?'未设置':p.target+'%'}</Text>
           <View style={s.row}><Action title="个股详情" onPress={() => ctx.detail(p.symbol)}/>
@@ -249,11 +249,11 @@ export function Backup({ctx}) {
   }
   return <View style={{gap:10}}>
     <Text style={s.warning}>明文备份包含自选、数量和成本，不含日记或令牌。请保存在私人目录。</Text>
-    <TextInput style={[s.input,{height:105, textAlignVertical:'top'}]} multiline selectTextOnFocus editable={false}
+    <TextInput {...s.fieldProps} style={[s.input,{height:105, textAlignVertical:'top'}]} multiline selectTextOnFocus editable={false}
       accessibilityLabel="自选与持仓备份" value={raw}/>
     {Platform.OS !== 'web' && <Action title="分享备份" disabled={disabled} onPress={share}/>}
     <Text style={s.section}>恢复记录</Text>
-    <TextInput style={[s.input,{height:105, textAlignVertical:'top'}]} multiline accessibilityLabel="粘贴备份" value={input}
+    <TextInput {...s.fieldProps} style={[s.input,{height:105, textAlignVertical:'top'}]} multiline accessibilityLabel="粘贴备份" value={input}
       onChangeText={value=>{setInput(value);setCandidate(null);setMessage('');}}/>
     {!candidate ? <Action title="检查备份" disabled={disabled} onPress={preview}/> : <>
       <Text style={s.warning}>将用 {candidate.watch.length} 条自选和 {candidate.positions.length} 条持仓替换当前记录。请先备份。</Text>

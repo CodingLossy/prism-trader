@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {light, dark} from './theme';
+import { useColorScheme, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
 import { chart, events, usable } from './study';
 
@@ -11,6 +12,7 @@ const day = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '�
 const marketName = m => m === 'US' ? '美股' : '港股';
 
 function Metric({name, value}) {
+  const styles = useStudyStyles();
   return <View style={styles.metric}><Text style={styles.label}>{name}</Text>
     <Text style={styles.value}>{value}</Text></View>;
 }
@@ -40,16 +42,17 @@ function Radar({data, s}) {
 }
 
 function Fan({fan, s}) {
+  const styles = useStudyStyles();
   const [h, setH] = useState(20);
   const g = chart(fan);
   return <>
     <View style={styles.plot}>
       <Svg width="100%" height={168} viewBox="0 0 300 160" preserveAspectRatio="none">
-        <Polygon points={g.outer} fill="#d3e7da"/>
-        <Polygon points={g.inner} fill="#8ccbb4"/>
-        <Line x1="0" x2="300" y1={g.zero} y2={g.zero} stroke="#456562" strokeDasharray="4 4"/>
-        <Polyline points={g.median} stroke="#005c50" fill="none" strokeWidth="2.4"/>
-        <Line x1={15*h} x2={15*h} y1="0" y2="160" stroke="#ac4330"/>
+        <Polygon points={g.outer} fill={s.colors.outer}/>
+        <Polygon points={g.inner} fill={s.colors.inner}/>
+        <Line x1="0" x2="300" y1={g.zero} y2={g.zero} stroke={s.colors.muted} strokeDasharray="4 4"/>
+        <Polyline points={g.median} stroke={s.colors.median} fill="none" strokeWidth="2.4"/>
+        <Line x1={15*h} x2={15*h} y1="0" y2="160" stroke={s.colors.red}/>
       </Svg>
       <View style={s.row}><Text style={s.note}>起点 0%</Text><Text style={s.note}>第 20 日</Text></View>
       <Text style={s.note}>纵轴 {pct(g.min)} 至 {pct(g.max)} · 虚线为零</Text>
@@ -107,7 +110,7 @@ function Risk({data, s}) {
     {!list.length && <Text style={s.note}>组合方差为零，无法分解。</Text>}
     {list.map(([symbol,n]) => <View key={symbol}>
       <Metric name={symbol} value={pct(n)}/>
-      <View style={s.track}><View style={{height:4,backgroundColor:n<0?'#ac4330':'#007563',
+      <View style={s.track}><View style={{height:4,backgroundColor:n<0?s.colors.red:s.colors.green,
         width: Math.min(100,100*Math.abs(n))+'%'}}/></View>
     </View>)}
   </>;
@@ -148,6 +151,7 @@ function Review({data,s}) {
 }
 
 export default function StudyScreen({study, now, s, Action, children, initialPage = 0, initialSymbol = ''}) {
+  const styles = useStudyStyles();
   const [page, setPage] = useState(initialPage);
   const [selected, setSelected] = useState(initialSymbol);
   const ready = usable(study, now);
@@ -187,16 +191,22 @@ export default function StudyScreen({study, now, s, Action, children, initialPag
   </>;
 }
 
-const styles = StyleSheet.create({
-  tabs:{flexDirection:'row',flexWrap:'wrap',borderBottomWidth:1,borderColor:'#cbd9d2',marginBottom:16},
+const makeStyles = colors => StyleSheet.create({
+  tabs:{flexDirection:'row',flexWrap:'wrap',borderBottomWidth:1,borderColor:colors.divider,marginBottom:16},
   tab:{alignItems:'center',justifyContent:'center',minWidth:44,flexGrow:1,minHeight:46,borderBottomWidth:3,borderColor:'transparent'},
-  chosen:{borderColor:'#007563'},
+  chosen:{borderColor:colors.green},
   content:{gap:10},
   metric:{flexDirection:'row',flexWrap:'wrap',gap:6,justifyContent:'space-between',alignItems:'center',paddingVertical:4},
-  label:{color:'#466562',fontSize:14},
-  value:{color:'#102e32',fontSize:15,fontVariant:['tabular-nums'],fontWeight:'700'},
-  plot:{backgroundColor:'#edf1e9',padding:12,borderRadius:14},
-  period:{minWidth:42,minHeight:44,alignItems:'center',justifyContent:'center',flexGrow:1,borderRadius:10,backgroundColor:'#d9eee2'},
+  label:{color:colors.muted,fontSize:14},
+  value:{color:colors.ink,fontSize:15,fontVariant:['tabular-nums'],fontWeight:'700'},
+  plot:{backgroundColor:colors.plot,padding:12,borderRadius:14},
+  period:{minWidth:42,minHeight:44,alignItems:'center',justifyContent:'center',flexGrow:1,borderRadius:10,backgroundColor:colors.control},
   active:{backgroundColor:'#007563'},
   on:{color:'white',fontWeight:'700'},
 });
+
+const lightStyles = makeStyles(light);
+const darkStyles = makeStyles(dark);
+function useStudyStyles() {
+  return useColorScheme() === 'dark' ? darkStyles : lightStyles;
+}
