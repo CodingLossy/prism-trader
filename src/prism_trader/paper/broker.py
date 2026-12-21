@@ -206,7 +206,7 @@ class LocalPaperBroker:
             remark=f"prism-trader:{intent.hypothesis_id}:{intent.trade_date}",
         )
 
-    def settle(self, next_open: NextOpenLookup) -> list[dict[str, Any]]:
+    def settle(self, next_open: NextOpenLookup, *, halt_mode: str = "normal") -> list[dict[str, Any]]:
         """按下一交易日开盘价结算待成交订单。先卖后买，买入时现金不够就按整手减量。"""
         state = self._load()
         pending = state.get("pending_orders", [])
@@ -229,7 +229,10 @@ class LocalPaperBroker:
             cur_qty, cur_cost = int(cur["quantity"]), float(cur["avg_cost"])
             lot = max(int(order.get("lot_size", 1)), 1)
 
-            if order["side"] == "SELL":
+            restricted = halt_mode != "normal" and not (halt_mode == "close_only" and order["side"] == "SELL")
+            if restricted:
+                qty = 0
+            elif order["side"] == "SELL":
                 qty = min(int(order["quantity"]), cur_qty)
             else:
                 affordable = int(cash / (px * (1 + fee_rate)) // lot) * lot
@@ -243,7 +246,7 @@ class LocalPaperBroker:
             }
             if qty <= 0:
                 results.append({**result, "status": "CANCELLED", "quantity": 0, "price": px, "fee": 0.0,
-                                "note": "持仓不足" if order["side"] == "SELL" else "开盘价下现金不够买一手"})
+                                "note": "结算时熔断" if restricted else "持仓不足" if order["side"] == "SELL" else "开盘价下现金不够买一手"})
                 continue
 
             notional = qty * px

@@ -5,12 +5,20 @@ const count = v => Number.isSafeInteger(v) && v >= 0;
 const symbol = v => typeof v === 'string' && /^(?:[A-Z][A-Z0-9.-]{0,19}\.US|\d{1,5}\.HK)$/.test(v);
 const shares = r => symbol(r?.symbol) && count(r.quantity) && r.quantity > 0;
 
+function validHistory(series, generated) {
+  return Array.isArray(series) && series.length <= 61 && series.every((p,i) =>
+    typeof p?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) &&
+    Date.parse(p.date+'T00:00:00+08:00') <= generated && new Date(p.date).toISOString().slice(0,10) === p.date &&
+    amount(p.equity) && p.equity > 0 && (!i || p.date > series[i-1].date));
+}
+
 function validAccounts(accounts, generated) {
   const time = v => typeof v === 'string' && /T.*(Z|[+-]\d\d:\d\d)$/.test(v) && Date.parse(v) <= generated;
   if (!Array.isArray(accounts) || !accounts.length || accounts.length > 10) return false;
   return accounts.every(a =>
     typeof a?.id === 'string' && /^H\d{3,6}$/.test(a.id) && time(a.updated) &&
     (a.last_run === null || time(a.last_run)) && amount(a.cash?.US) && amount(a.cash?.HK) &&
+    (a.history === undefined || ['US','HK'].every(m => validHistory(a.history?.[m],generated))) &&
     count(a.pending) && count(a.fill_count) &&
     Array.isArray(a.positions) && a.positions.length <= 100 &&
     a.positions.every(p => shares(p) && amount(p.cost)) &&

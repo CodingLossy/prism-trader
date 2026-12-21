@@ -43,6 +43,7 @@ def project(base, code, now):
         "id": code, "updated": timestamp(data["updated_at"], now),
         "cash": {market: number(data["cash"][market]) for market in ("US", "HK")},
         "positions": positions, "pending": len(data["pending_orders"]),
+        "history": {"US": [], "HK": []},
         "last_run": None, "fill_count": 0, "fills": deque(maxlen=30),
     }
 
@@ -62,6 +63,17 @@ def paper_accounts(root, codes, now):
                 account = accounts.get(row.get("hypothesis_id"))
                 if not account or row.get("broker") != "local":
                     continue
+                if row.get("event") == "paper_close":
+                    for market, points in account["history"].items():
+                        mark = row["markets"].get(market)
+                        if not mark:
+                            continue
+                        day = date.fromisoformat(mark["date"])
+                        equity = number(mark["equity"])
+                        require(day <= now.date() and equity > 0)
+                        if not points or day.isoformat() > points[-1]["date"]:
+                            points.append({"date": day.isoformat(), "equity": equity})
+                            del points[:-61]
                 if row.get("event") == "paper_run":
                     account["last_run"] = timestamp(row["at"], now)
                 if row.get("event") != "order_filled":
