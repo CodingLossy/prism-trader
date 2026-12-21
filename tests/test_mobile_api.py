@@ -332,3 +332,39 @@ def test_account_database_rejects_public_permissions(tmp_path):
     db.chmod(0o644)
     with pytest.raises(ValueError, match="private regular file"):
         Accounts(db)
+
+
+def test_local_paper_export_only(tmp_path):
+    base = tmp_path / "data/paper"
+    (base / "accounts").mkdir(parents=True)
+    account = dict(updated_at=NOW.isoformat(), cash={"US": 123, "HK": 0},
+                   positions={"ABC.US": dict(quantity=2, avg_cost=8)},
+                   pending_orders=[{"token": "do-not-copy"}])
+    path = base / "accounts/H111.json"
+    path.write_text(json.dumps(account))
+    fill = dict(broker="local", hypothesis_id="H111", event="order_filled", symbol="ABC.US",
+                side="BUY", quantity=1, price=10, fee=0, fill_date="2026-12-10", order_id="do-not-copy")
+    rows = [dict(fill, price=i+1) for i in range(31)]
+    rows.extend([dict(fill, broker="longbridge-paper"), dict(fill, hypothesis_id="H222"),
+                 dict(fill, event="paper_run", at=NOW.isoformat())])
+    (base / "audit.jsonl").write_text("".join(json.dumps(x)+"\n" for x in rows))
+    target = tmp_path / "out.prism.json"
+    assert "local_paper" not in api.summary(tmp_path, NOW)
+    api.export_json(tmp_path, target, NOW, paper=["H111"])
+    raw = target.read_text(encoding="utf8")
+    assert "do-not-copy" not in raw
+    record, = json.loads(raw)["local_paper"]
+    assert record["pending"] == 1 and record["last_run"] == NOW.isoformat()
+    assert record["fill_count"] == 31 and len(record["fills"]) == 30
+    assert record["fills"][0]["price"] == 31
+    assert record["positions"] == [dict(symbol="ABC.US", quantity=2, cost=8)]
+    assert json.loads(path.read_text()) == account
+    bad = tmp_path / "bad.prism.json"
+    for codes in (["../H111"], ["H111", "H111"], ["H999"]):
+        with pytest.raises(ValueError):
+            api.export_json(tmp_path, bad, NOW, paper=codes)
+    account["cash"]["US"] = float("nan")
+    path.write_text(json.dumps(account))
+    with pytest.raises(ValueError):
+        api.export_json(tmp_path, bad, NOW, paper=["H111"])
+    assert not bad.exists()
