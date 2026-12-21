@@ -6,6 +6,8 @@
 !icon.png
 !index.js
 !portfolio.js
+!localPaper.js
+!LocalPaperPanel.js
 !PortfolioScreen.js
 !AccountScreen.js
 !CloudScreen.js
