@@ -5,6 +5,8 @@ import * as aes from 'expo-crypto';
 import {cloudClient, vaultCrypto, loginEmail, cloudOverview} from './cloud';
 import {plans} from './plans';
 
+// The form already spaces rows with gap. Avoid adding a second gap under each field.
+const formInput = {marginBottom: 0};
 const crypto = vaultCrypto(aes);
 const count = b => '自选 ' + b.watch.length + ' 只，持仓 ' + b.positions.length + ' 只';
 const messages = {
@@ -53,7 +55,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
       setDevices([]);
       setShow(false);
       setSecret('');
-      const overview = await cloudOverview(api, auth);
+      const overview = await cloudOverview(api, auth, profile);
       if (!active.current) return;
       setAuth(overview.user);
       setDevices(overview.devices);
@@ -93,7 +95,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   const note = <Text accessibilityLiveRegion="polite" style={s.note}>{busy ? '处理中…' : message}</Text>;
   if (!auth) return <View style={{gap:12}}>
     <Text style={s.note}>云账户独立于私人服务。首次验证邮箱即注册。仅向 Prism 云服务和邮件服务提供邮箱，登录不会上传持仓。</Text>
-    <TextInput style={s.input} accessibilityLabel="云账户邮箱" placeholder="电子邮箱" value={email}
+    <TextInput style={[s.input, formInput]} accessibilityLabel="云账户邮箱" placeholder="电子邮箱" value={email}
       autoCorrect={false} autoCapitalize="none" keyboardType="email-address" editable={!busy}
       maxLength={254} onChangeText={v => { setEmail(v); setCode(''); setMessage(''); }}/>
     <Action title={remaining ? remaining+' 秒后可重发' : '发送邮箱验证码'} disabled={busy || !address || remaining > 0} onPress={() => run(async api => {
@@ -104,7 +106,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
       setRemaining(60);
       return '验证码已发送，10 分钟内有效。请使用最新一封邮件中的验证码。';
     })}/>
-    <TextInput style={s.input} accessibilityLabel="邮箱验证码" placeholder="8 位验证码" value={code}
+    <TextInput style={[s.input, formInput]} accessibilityLabel="邮箱验证码" placeholder="8 位验证码" value={code}
       maxLength={8} keyboardType="number-pad" editable={!busy} onChangeText={setCode}/>
     <Action title="验证并登录" disabled={busy || !address || !/^\d{8}$/.test(code)} onPress={() => run(async api => {
       const user = await api.login(address, code);
@@ -112,17 +114,17 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
     })}/>
     {note}
   </View>;
-  const identity = auth.id + ':' + profile;
+  const identity = profile && auth.id + ':' + profile;
   return <View style={{gap:12}}>
     <Text style={s.section}>云账户 · {plans[auth.plan].zh}</Text>
     <Text selectable style={s.note}>账户 ID · {auth.id}</Text>
     {!!auth.until && <Text style={s.body}>会员到期 · {stamp(auth.until)}</Text>}
-    <Text style={s.note}>当前会话到 {stamp(auth.expires)}。本机默认不上传。手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
-    <Action title="刷新权益、设备和备份" disabled={busy} onPress={refresh}/>
+    <Text style={s.note}>当前会话到 {stamp(auth.expires)}。切换数据来源不会退出云账户。</Text>
+    <Action title={profile ? '刷新权益、设备和备份' : '刷新权益和设备'} disabled={busy} onPress={refresh}/>
     {note}
     <Text style={s.section}>兑换会员</Text>
     <Text style={s.note}>兑换码限用一次。同等级续期，不同等级请在当前会员到期后兑换。不会扣款或自动续费。</Text>
-    <TextInput style={s.input} accessibilityLabel="会员兑换码" placeholder="PT- 开头的兑换码"
+    <TextInput style={[s.input, formInput]} accessibilityLabel="会员兑换码" placeholder="PT- 开头的兑换码"
       value={voucher} autoCorrect={false} autoComplete="off" secureTextEntry autoCapitalize="none"
       onChangeText={setVoucher} editable={!busy} maxLength={40}/>
     <Action title="兑换到当前账户" disabled={busy || !voucher.trim()} onPress={() =>
@@ -137,7 +139,9 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
           throw e;
         }
       })}/>
-    {vault && <>
+    {!profile && <Text style={s.note}>如需加密备份或恢复自选和持仓，请在「我的 → 数据来源」使用 pt2_ 配对码连接对应私人账户。会员和设备管理无需配对。</Text>}
+    {profile && vault && <>
+      <Text style={s.note}>手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
       <Text style={s.section}>{vault.sealed ? '加密备份 · 版本 '+vault.version : '云端暂无备份'}</Text>
       <Text style={s.note}>本机 · {count(book)}</Text>
       {!vault.sealed && <Action title="生成新恢复密钥" disabled={busy} onPress={() => run(async () => {
@@ -145,7 +149,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
         return '请先将恢复密钥保存到密码管理器，离开此页后不再显示。';
       })}/>}
       {show ? <Text selectable style={s.body}>{secret}</Text> : !!vault.sealed &&
-        <TextInput style={s.input} accessibilityLabel="恢复密钥" placeholder="输入 64 位恢复密钥"
+        <TextInput style={[s.input, formInput]} accessibilityLabel="恢复密钥" placeholder="输入 64 位恢复密钥"
           editable={!busy} secureTextEntry autoCapitalize="none" autoComplete="off" autoCorrect={false}
           value={secret} onChangeText={v => { setSecret(v.trim().toLowerCase()); setPreview(null); }}/>}
       {!!secret && <Action title="清除本页密钥" disabled={busy} onPress={() => {

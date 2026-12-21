@@ -249,11 +249,11 @@ export function Backup({ctx}) {
   }
   return <View style={{gap:10}}>
     <Text style={s.warning}>明文备份包含自选、数量和成本，不含日记或令牌。请保存在私人目录。</Text>
-    <TextInput style={[s.input,{height:105}]} multiline selectTextOnFocus editable={false}
+    <TextInput style={[s.input,{height:105, textAlignVertical:'top'}]} multiline selectTextOnFocus editable={false}
       accessibilityLabel="自选与持仓备份" value={raw}/>
     {Platform.OS !== 'web' && <Action title="分享备份" disabled={disabled} onPress={share}/>}
     <Text style={s.section}>恢复记录</Text>
-    <TextInput style={[s.input,{height:105}]} multiline accessibilityLabel="粘贴备份" value={input}
+    <TextInput style={[s.input,{height:105, textAlignVertical:'top'}]} multiline accessibilityLabel="粘贴备份" value={input}
       onChangeText={value=>{setInput(value);setCandidate(null);setMessage('');}}/>
     {!candidate ? <Action title="检查备份" disabled={disabled} onPress={preview}/> : <>
       <Text style={s.warning}>将用 {candidate.watch.length} 条自选和 {candidate.positions.length} 条持仓替换当前记录。请先备份。</Text>

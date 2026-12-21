@@ -1,7 +1,7 @@
 import { registerRootComponent } from 'expo';
 import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Image, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
 import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
@@ -11,7 +11,7 @@ import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
 import CloudScreen from './CloudScreen';
-import {cloudClient, cloudProfile as getCloudProfile} from './cloud';
+import {cloudProfile as getCloudProfile} from './cloud';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
@@ -155,6 +155,14 @@ function Desk() {
   const [autoSync, setAutoSync] = useState(false);
   const [guide, setGuide] = useState(true);
   const [source, setSource] = useState('online');
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    // Let adjustResize handle the keyboard. Give the form the navigation bar's space.
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const [cloud, setCloud] = useState(null);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
@@ -162,6 +170,7 @@ function Desk() {
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
   const offline = session.current?.offline === true;
   const live = !!session.current && !offline;
+  const cloudTitle = cloud ? titles.cloud : '邮箱登录 / 注册';
   const cloudProfile = getCloudProfile(cloudEnabled, session.current);
   useEffect(() => {
     if (cloud && now >= cloud.expires) setCloud(null);
@@ -188,10 +197,6 @@ function Desk() {
     scroll.current?.scrollTo({y: 0, animated: false});
   }
   function reset(message = '') {
-    if (cloud) {
-      cloudClient(fetch).revoke(cloud, cloud.device).catch(() => {});
-      setCloud(null);
-    }
     pending.current?.abort();
     revoke(fetch, session.current);
     pending.current = session.current = null;
@@ -291,7 +296,7 @@ function Desk() {
   return <SafeAreaView style={{flex: 1, backgroundColor: paper}}>
     <StatusBar barStyle="dark-content"/>
     <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets>
+      automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}>
       <View style={s.row}>
         <View style={s.wordmark}>
           <Image source={require('./icon.png')} style={s.logo}/>
@@ -302,7 +307,7 @@ function Desk() {
             <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
           </Pressable>}
       </View>
-      <Text style={s.title}>{titles[tab] || tabs[tab]}</Text>
+      <Text style={s.title}>{tab === 'cloud' ? cloudTitle : titles[tab] || tabs[tab]}</Text>
       {live && !!error && tab !== 'connection' && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {(tab < 4 || ['study','watch','health'].includes(tab)) && <View style={s.meta}>
         <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
@@ -319,8 +324,9 @@ function Desk() {
         {!demoOnly && !live && !offline && guide && <View style={s.guide}>
           <Text style={s.symbol}>从哪里开始？</Text>
           <Text style={s.note}>当前是虚构演示。你可以先体验，也可以选择自己的研究数据。</Text>
+          {cloudEnabled && <Action title={cloudTitle} selected onPress={() => open('cloud')}/>}
           <View style={s.row}>
-            <Action title="连接私人服务" selected onPress={() => open('connection')}/>
+            <Action title="连接私人服务" selected={!cloudEnabled} onPress={() => open('connection')}/>
             <Action title="导入离线快照" onPress={() => open('connection','file')}/>
           </View>
           <Pressable accessibilityRole="button" style={s.link} onPress={() => setGuide(false)}>
@@ -343,14 +349,14 @@ function Desk() {
           <Text style={s.label}>{offline ? '离线快照' : live ? '已连接私人服务' : '虚构演示'}</Text>
           <Text style={s.note}>{offline ? '退出文件后清空本次临时记录。' : live ?
             '上次同步 · '+stamp(session.current.syncedAt) : '连接私人服务后可保留本机记录。'}</Text>
-          {cloudEnabled && !offline && <Text style={s.note}>{cloudProfile ?
-            (cloud ? '云账户已登录 · 备份需手动确认' : '可选用邮箱登录云账户，手动备份自选和持仓。') :
-            '使用 pt2_ 账户配对码连接后可开启云账户。'}</Text>}
+          {cloudEnabled && <>
+            <Text style={s.note}>{cloud ? '云账户已登录 · 切换数据来源不会退出云账户。' : '首次验证邮箱即注册，无需连接私人服务。'}</Text>
+            <Action title={cloudTitle} selected onPress={() => open('cloud')}/>
+          </>}
           <Action title={titles.connection} onPress={() => open('connection')}/>
         </View>}
         <Action title="投资日记" onPress={() => open('journal')}/>
         <Action title="智能复盘" onPress={() => ctx.research(5)}/>
-        {!!cloudProfile && <Action title={titles.cloud} onPress={() => open('cloud')}/>}
         {['backup','plans','health',...(demoOnly ? [] : ['account'])].map(route =>
           <Action key={route} title={titles[route]} onPress={() => open(route)}/>)}
       </View>}
@@ -365,7 +371,7 @@ function Desk() {
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
       {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)} current={cloud?.plan}/>}
-      {!!cloudProfile && tab === 'cloud' && <CloudScreen key={cloud?.device || 'login'}
+      {cloudEnabled && tab === 'cloud' && <CloudScreen key={(cloud?.device || 'login') + ':' + (cloudProfile || 'none')}
         auth={cloud} setAuth={setCloud} profile={cloudProfile} ctx={ctx} stamp={stamp}/>}
       {!demoOnly && tab === 'account' && <AccountScreen key={session.current?.deviceId || 'unpaired'}
         auth={session.current} Action={Action} s={s} stamp={stamp}
@@ -417,10 +423,10 @@ function Desk() {
           onPress={busy || live ? () => reset() : refresh}/>
         </>}
       </>}
-      {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '全部为虚构数据 · 不连接账户'}　仅供研究</Text>}
+      {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '演示数据均为虚构'}　仅供研究</Text>}
     </ScrollView>
-    <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
-      selected={active === i} onPress={() => open(i)}/>)}</View>
+    {!keyboardOpen && <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
+      selected={active === i} onPress={() => open(i)}/>)}</View>}
   </SafeAreaView>;
 }
 
@@ -455,7 +461,9 @@ const s = StyleSheet.create({
   warning: {fontSize: 14, lineHeight: 22, color: red, marginVertical: 4},
   body: {fontSize: 16, lineHeight: 24, color: ink},
   input: {borderColor: '#86a49c', borderWidth: 1, borderRadius: 10, color: ink,
-    fontSize: 16, padding: 14, marginBottom: 14},
+    fontSize: 16, padding: 14, marginBottom: 14,
+    ...Platform.select({android: {minHeight: 52, paddingVertical: 8,
+      includeFontPadding: false, textAlignVertical: 'center'}})},
   footer: {color: '#466562', fontSize: 13, marginVertical: 25},
 });
 

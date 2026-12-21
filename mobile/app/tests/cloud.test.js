@@ -10,7 +10,7 @@ const identity = auth.id + ':' + 'b'.repeat(32);
 const sealed = 'a'.repeat(80);
 const reply = (data, status=200) => new Response(JSON.stringify(data), {status});
 
-test('cloud access requires an enabled live paired account', () => {
+test('vault access requires an enabled live paired account', () => {
   const session = {paired:true, accountId:'a'.repeat(32)};
   assert.equal(cloudProfile(true, session), session.accountId);
   assert.equal(cloudProfile(false, session), null);
@@ -21,6 +21,14 @@ test('cloud access requires an enabled live paired account', () => {
     assert.equal(loginEmail(invalid), '');
 });
 
+test('cloud account works without pairing and never requests a private vault', async () => {
+  const api = {me:async () => auth, devices:async () => [], vault:() => assert.fail('unexpected vault read')};
+  for (const session of [null, {offline:true}, {paired:false}, {paired:true}]) {
+    const result = await cloudOverview(api, auth, cloudProfile(true, session));
+    assert.deepEqual(result, {user:auth, devices:[], vault:null});
+  }
+});
+
 test('overview reads only account metadata, sessions and ciphertext, failing as a unit', async () => {
   const devices = [{device:auth.device, expires:auth.expires}];
   const vault = {version:2, sealed:null};
@@ -28,8 +36,8 @@ test('overview reads only account metadata, sessions and ciphertext, failing as 
     assert.equal(init.method, 'GET');
     return reply({me:auth, devices:{devices}, vault}[url.split('/').pop()]);
   });
-  assert.deepEqual(await cloudOverview(api, auth), {user:auth, devices, vault});
-  await assert.rejects(cloudOverview({...api, vault:async () => { throw Error('401'); }}, auth), /401/);
+  assert.deepEqual(await cloudOverview(api, auth, 'b'.repeat(32)), {user:auth, devices, vault});
+  await assert.rejects(cloudOverview({...api, vault:async () => { throw Error('401'); }}, auth, 'b'.repeat(32)), /401/);
 });
 
 test('cloud test package stays separate from personal and preview builds', t => {

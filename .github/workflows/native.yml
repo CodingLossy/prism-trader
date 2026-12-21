@@ -97,6 +97,7 @@ jobs:
           assert ('访问令牌'.encode('utf-16le') in bundle) == (sys.argv[2] != 'preview')
           assert ('选择快照文件'.encode('utf-16le') in bundle) == (sys.argv[2] != 'preview')
           if sys.argv[2] == 'cloudtest':
+              assert '邮箱登录 / 注册'.encode('utf-16le') in bundle
               assert '发送邮箱验证码'.encode('utf-16le') in bundle
               assert b'prism-api.lossy.top' in bundle
           PY
