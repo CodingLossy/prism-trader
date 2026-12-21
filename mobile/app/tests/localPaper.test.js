@@ -41,3 +41,12 @@ test('only a selected offline file can populate simulated details', async () => 
   file.text = async () => JSON.stringify({...data,local_paper:[{}]});
   await assert.rejects(readPickedFile(file,'cache','bad.prism.json'),/snapshot/);
 });
+
+test('closing marks are optional, ordered, finite and never from future dates',()=>{
+  const point={date:'2020-01-01',equity:100};
+  const check=US=>validAccounts([{...a,history:{US,HK:[]}}],now);
+  assert.ok(check([point]));
+  assert.equal(check([point,point]),false);
+  assert.equal(check([{...point,equity:Infinity}]),false);
+  assert.equal(check([{...point,date:'2999-01-01'}]),false);
+});

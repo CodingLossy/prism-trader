@@ -915,3 +915,34 @@ def test_budget_counts_other_orders_and_allows_exit(paper_env):
         sell = next(item for item in plan.orders if item.intent.side == "SELL")
         assert sell.decision.approved
         assert not any(c["name"] == "risk_budget" for c in sell.decision.checks)
+
+
+@pytest.mark.parametrize("mode", ["halt", "close_only"])
+def test_halt_prevents_pending_simulated_buys_at_settlement(paper_env, mode):
+    _, pools, db, ledger, _, _, audit, switch, guard, broker, _ = paper_env
+    with BarStore(db) as store:
+        first = _run(store, ledger, broker, guard, pools, "2025-01-02 12:00")
+        assert len(first.receipts) == 3
+        switch.trip("test", mode=mode)
+        _add_next_day(store, date(2025, 1, 2))
+        second = _run(store, ledger, broker, guard, pools, "2025-01-03 12:00")
+        assert len(second.fills) == 3
+        assert all(f["status"] == "CANCELLED" and f["quantity"] == 0 for f in second.fills)
+        assert not broker.snapshot({}).positions and not broker.snapshot({}).pending_orders
+        assert not any(r["event"] == "order_filled" for r in audit.entries())
+
+
+def test_paper_marks_only_known_closes(paper_env):
+    from prism_trader.paper.engine import closing_equity
+
+    _, pools, db, ledger, _, _, audit, _, guard, broker, _ = paper_env
+    with BarStore(db) as store:
+        _run(store, ledger, broker, guard, pools, "2025-01-02 12:00")
+        _add_next_day(store, date(2025, 1, 2))
+        plan = _run(store, ledger, broker, guard, pools, "2025-01-03 12:00")
+    records = [e for e in audit.entries() if e["event"] == "paper_close"]
+    assert len(records) == 2
+    assert records[-1]["markets"]["HK"]["equity"] == plan.account.equity["HK"]
+    assert not closing_equity(plan, pd.Timestamp("2025-03-10", tz="UTC"), 4)
+    plan.signals = [s for s in plan.signals if s["symbol"] != "SPY.US"]
+    assert "US" not in closing_equity(plan, pd.Timestamp("2025-01-03", tz="UTC"), 4)

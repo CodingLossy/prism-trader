@@ -1,9 +1,26 @@
 import React, {useState} from 'react';
 import {Text, View} from 'react-native';
+import Svg, {Polyline} from 'react-native-svg';
 import {marketView} from './localPaper';
 
 const money = n => n == null ? '缺少报价' : n.toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:4});
 const time = t => t ? new Date(t).toLocaleString('zh-CN',{hour12:false}) : '无运行记录';
+
+function ClosingHistory({rows, s}) {
+  if (!rows?.length) return <Text style={s.note}>暂无可核实的收盘权益</Text>;
+  const last=rows[rows.length-1];
+  if (rows.length===1) return <Text style={s.note}>{last.date} 收盘权益 {money(last.equity)} · 等待下一条记录</Text>;
+  const values=rows.map(p => p.equity);
+  const lo=Math.min(...values), hi=Math.max(...values);
+  const points=values.map((v,i) => [300*i/(rows.length-1),hi===lo ? 40 : 76-72*(v-lo)/(hi-lo)].join(',')).join(' ');
+  return <View>
+    <Text style={s.note}>收盘权益 · {rows.length} 条记录 · 区间变化 {money(last.equity-values[0])}</Text>
+    <Svg height={80} width="100%" viewBox="0 0 300 80">
+      <Polyline points={points} stroke={s.colors.green} fill="none" strokeWidth="2"/>
+    </Svg>
+    <Text style={s.note}>{rows[0].date} 至 {last.date} · 末值 {money(last.equity)}</Text>
+  </View>;
+}
 
 export default function LocalPaper({ctx}) {
   const {data, s, Action, now} = ctx;
@@ -21,11 +38,12 @@ export default function LocalPaper({ctx}) {
     </View>)}
     {account && <>
       <Text style={s.section}>{account.id} · 账户记录</Text>
-      <Text style={s.note}>更新于 {time(account.updated)}。运行记录不代表当前调度已开启。没有连续净值，不计算累计收益。</Text>
+      <Text style={s.note}>更新于 {time(account.updated)}。运行记录不代表当前调度已开启。曲线按已有记录排列，缺失交易日不补值。</Text>
       {['US','HK'].map(m => {
         const v = marketView(account,data,m,now);
         return <View key={m} style={s.entry}>
           <Text style={s.label}>{v.currency} · 模拟现金 {money(v.cash)}</Text>
+          <ClosingHistory rows={account.history?.[m]} s={s}/>
           <Text style={s.body}>估算权益 {money(v.equity)}</Text>
           {!!v.missing && <Text style={s.warning}>{v.missing} 只缺有效报价，暂停该市场合计估值。</Text>}
           {v.rows.map(p => <View key={p.symbol} style={s.entry}>
