@@ -1,7 +1,7 @@
 import { registerRootComponent } from 'expo';
 import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Image, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Image, Keyboard, useColorScheme, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
 import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
@@ -15,7 +15,11 @@ import {cloudProfile as getCloudProfile} from './cloud';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
-const ink = '#102e32', green = '#007563', paper = '#f6f6ef', red = '#ac4330';
+import {light, dark, fieldProps} from './theme';
+
+function useStyles() {
+  return useColorScheme() === 'dark' ? darkStyles : lightStyles;
+}
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const cloudEnabled = !demoOnly && process.env.EXPO_PUBLIC_PRISM_CLOUD === '1';
 const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
@@ -25,6 +29,7 @@ const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
 function Action({ title, onPress, selected, disabled, compact }) {
+  const s = useStyles();
   return <Pressable accessibilityRole="button" accessibilityState={{selected, disabled}}
     onPress={onPress} disabled={disabled} style={({pressed}) =>
       [s.action, compact && {paddingHorizontal:5}, selected && s.selected, (pressed || disabled) && {opacity: 0.55}]}>
@@ -33,6 +38,7 @@ function Action({ title, onPress, selected, disabled, compact }) {
 }
 
 function Research({ daily, now, write }) {
+  const s = useStyles();
   const [market, setMarket] = useState('全部');
   const counts = breadth(daily, now, market);
   if (!fresh(daily, now)) return <Text style={s.note}>日报缺失或过期，请检查采集状态。</Text>;
@@ -65,9 +71,9 @@ function Research({ daily, now, write }) {
               <Text style={s.symbol}>{r.symbol}</Text>
               <Text style={s.value}>{r.score.toFixed(1)} 分</Text>
             </View>
-            <View style={s.track}><View style={{backgroundColor: green, height: 4,
+            <View style={s.track}><View style={{backgroundColor: s.colors.green, height: 4,
               width: Math.min(100, Math.max(0, r.score)) + '%'}}/></View>
-            <Text style={s.note}>20 日涨跌  <Text style={{fontWeight: '700', color: r.change_20_pct < 0 ? red : ink}}>
+            <Text style={s.note}>20 日涨跌  <Text style={{fontWeight: '700', color: r.change_20_pct < 0 ? s.colors.red : s.colors.ink}}>
               {pct(r.change_20_pct)}</Text>　{r.strengths.join(' · ')}</Text>
             {!!r.risks.length && <Text style={s.warning}>留意  {r.risks.join(' · ')}</Text>}
             {!!r.event && <Text style={s.body}>{String(r.event)}</Text>}
@@ -82,6 +88,7 @@ function Research({ daily, now, write }) {
 }
 
 function Watch({ watch, now }) {
+  const s = useStyles();
   if (!fresh(watch, now)) return <Text style={s.note}>暂无有效盯盘快照。</Text>;
   return <>
     {(watch.stocks || []).map((r,i) => {
@@ -104,6 +111,7 @@ function Watch({ watch, now }) {
 }
 
 function Health({ data, now }) {
+  const s = useStyles();
   return ['daily', 'watch', 'research'].map((key,i) => {
     const part = data[key], ok = fresh(part, now);
     return <View style={s.entry} key={key}>
@@ -120,6 +128,7 @@ function Health({ data, now }) {
 }
 
 function Assistant({ data, now }) {
+  const s = useStyles();
   const [input, setInput] = useState('');
   const [question, setQuestion] = useState('');
   function ask(value) {
@@ -128,9 +137,9 @@ function Assistant({ data, now }) {
   }
   return <>
     <Text style={s.note}>本地规则查询，仅使用当前快照。可输入完整股票代码查询风险或资讯。公告解读按标题给出核查提示。</Text>
-    <TextInput accessibilityLabel="研究问题" style={[s.input, {marginTop: 12}]}
+    <TextInput {...s.fieldProps} accessibilityLabel="研究问题" style={[s.input, {marginTop: 12}]}
       value={input} maxLength={150} autoCorrect={false} returnKeyType="search"
-      placeholder="例如，港股有哪些风险？" placeholderTextColor="#597572"
+      placeholder="例如，港股有哪些风险？"
       onChangeText={setInput} onSubmitEditing={() => ask(input)}/>
     <Action title="查询快照" selected disabled={!input.trim()} onPress={() => ask(input)}/>
     {!!question && <View style={s.entry}>
@@ -144,6 +153,7 @@ function Assistant({ data, now }) {
 }
 
 function Desk() {
+  const s = useStyles();
   const [tab, setTab] = useState(0);
   const [data, setData] = useState(sample);
   const [now, setNow] = useState(Date.now);
@@ -293,8 +303,8 @@ function Desk() {
     if (!demoOnly && syncDue(session.current, autoSync, AppState.currentState === 'active', now)) refresh();
   }, [autoSync, now]);
 
-  return <SafeAreaView style={{flex: 1, backgroundColor: paper}}>
-    <StatusBar barStyle="dark-content"/>
+  return <SafeAreaView style={{flex: 1, backgroundColor: s.colors.paper}}>
+    <StatusBar barStyle={s.colors === dark ? 'light-content' : 'dark-content'}/>
     <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled"
       automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}>
       <View style={s.row}>
@@ -398,17 +408,17 @@ function Desk() {
         </> : <>
         <Text style={s.note}>仅连接你信任的 Prism 服务。令牌只保留在本次会话中，断开后回到虚构演示。</Text>
         <Text style={s.section}>服务地址</Text>
-        <TextInput style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
+        <TextInput {...s.fieldProps} style={s.input} accessibilityLabel="服务地址" value={address} editable={!live && !busy}
           onChangeText={setAddress} autoCapitalize="none" autoCorrect={false} keyboardType="url"
-          placeholder="https://prism.example.com" placeholderTextColor="#597572"/>
+          placeholder="https://prism.example.com"/>
         {!live && <>
           <Text style={s.section}>一次性配对码或访问令牌</Text>
           <Text style={s.note}>账户配对码用 --invite-account 生成；旧配对码用 --serve --pair 生成。请勿输入行情 API Key 或券商密钥。</Text>
-          <TextInput style={s.input} accessibilityLabel="访问令牌" value={key} onChangeText={setKey}
+          <TextInput {...s.fieldProps} style={s.input} accessibilityLabel="访问令牌" value={key} onChangeText={setKey}
             secureTextEntry autoCorrect={false} autoCapitalize="none" autoComplete="off" editable={!busy}/>
           {key.trim().startsWith('pt2_') && <>
             <Text style={s.section}>设备名称</Text>
-            <TextInput style={s.input} accessibilityLabel="设备名称" value={deviceName}
+            <TextInput {...s.fieldProps} style={s.input} accessibilityLabel="设备名称" value={deviceName}
               onChangeText={setDeviceName} maxLength={48} editable={!busy}/>
           </>}
         </>}
@@ -430,41 +440,47 @@ function Desk() {
   </SafeAreaView>;
 }
 
-const s = StyleSheet.create({
-  page: {padding: 21, width: '100%', maxWidth: 700, alignSelf: 'center'},
-  guide: {padding:16, gap:10, borderRadius:16, marginTop:12, backgroundColor:'#ffffff',
-    borderWidth:1, borderColor:'#d2dcd5'},
-  row: {flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8},
-  wordmark: {flexDirection: 'row', gap: 9, alignItems: 'center'},
-  logo: {width: 34, height: 34, borderRadius: 9},
-  brand: {color: ink, fontSize: 19, fontWeight: '800', letterSpacing: -0.5},
-  title: {color: ink, fontSize: 32, fontWeight: '800', marginTop: 23},
-  meta: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginVertical: 12},
-  hero: {backgroundColor: ink, padding: 18, borderRadius: 16, marginTop: 16},
-  distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
-  count: {color: 'white', fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
-  caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
-  nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 8, borderTopWidth: 1,
-    width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: '#d2dcd5'},
-  action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
-    paddingHorizontal: 12, backgroundColor: '#d9eee2', borderRadius: 12},
-  selected: {backgroundColor: green},
-  label: {color: ink, fontSize: 15, fontWeight: '700'},
-  link: {minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start'},
-  linkText: {color: green, fontSize: 15, fontWeight: '700'},
-  section: {fontSize: 16, fontWeight: '700', color: green, marginTop: 25, marginBottom: 6},
-  entry: {borderBottomWidth: 1, borderColor: '#d2dcd5', paddingVertical: 16, gap: 6},
-  symbol: {color: ink, fontSize: 20, fontWeight: '800', flexShrink: 1},
-  value: {color: green, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums']},
-  track: {backgroundColor: '#d6e1dc', marginVertical: 6},
-  note: {fontSize: 14, lineHeight: 22, color: '#466562'},
-  warning: {fontSize: 14, lineHeight: 22, color: red, marginVertical: 4},
-  body: {fontSize: 16, lineHeight: 24, color: ink},
-  input: {borderColor: '#86a49c', borderWidth: 1, borderRadius: 10, color: ink,
-    fontSize: 16, padding: 14, marginBottom: 14,
-    ...Platform.select({android: {minHeight: 52, paddingVertical: 8,
-      includeFontPadding: false, textAlignVertical: 'center'}})},
-  footer: {color: '#466562', fontSize: 13, marginVertical: 25},
-});
+function makeStyles(colors) {
+  const {ink, green, red} = colors;
+  const styles = StyleSheet.create({
+    page: {padding: 21, width: '100%', maxWidth: 700, alignSelf: 'center'},
+    guide: {padding:16, gap:10, borderRadius:16, marginTop:12, backgroundColor:colors.surface,
+      borderWidth:1, borderColor:colors.divider},
+    row: {flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'center', gap: 8},
+    wordmark: {flexDirection: 'row', gap: 9, alignItems: 'center'},
+    logo: {width: 34, height: 34, borderRadius: 9},
+    brand: {color: ink, fontSize: 19, fontWeight: '800', letterSpacing: -0.5},
+    title: {color: ink, fontSize: 32, fontWeight: '800', marginTop: 23},
+    meta: {flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginVertical: 12},
+    hero: {backgroundColor: '#102e32', padding: 18, borderRadius: 16, marginTop: 16},
+    distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
+    count: {color: 'white', fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
+    caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
+    nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 8, borderTopWidth: 1,
+      width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: colors.divider},
+    action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
+      paddingHorizontal: 12, backgroundColor: colors.control, borderRadius: 12},
+    selected: {backgroundColor: '#007563'},
+    label: {color: ink, fontSize: 15, fontWeight: '700'},
+    link: {minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start'},
+    linkText: {color: green, fontSize: 15, fontWeight: '700'},
+    section: {fontSize: 16, fontWeight: '700', color: green, marginTop: 25, marginBottom: 6},
+    entry: {borderBottomWidth: 1, borderColor: colors.divider, paddingVertical: 16, gap: 6},
+    symbol: {color: ink, fontSize: 20, fontWeight: '800', flexShrink: 1},
+    value: {color: green, fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums']},
+    track: {backgroundColor: colors.track, marginVertical: 6},
+    note: {fontSize: 14, lineHeight: 22, color: colors.muted},
+    warning: {fontSize: 14, lineHeight: 22, color: red, marginVertical: 4},
+    body: {fontSize: 16, lineHeight: 24, color: ink},
+    input: {backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: 10, color: ink,
+      fontSize: 16, padding: 14, marginBottom: 14,
+      ...Platform.select({android: {minHeight: 52, paddingVertical: 8,
+        includeFontPadding: false, textAlignVertical: 'center'}})},
+    footer: {color: colors.muted, fontSize: 13, marginVertical: 25},
+  });
+  return {...styles, colors, fieldProps: fieldProps(colors)};
+}
+const lightStyles = makeStyles(light);
+const darkStyles = makeStyles(dark);
 
 registerRootComponent(() => <SafeAreaProvider><Desk/></SafeAreaProvider>);
