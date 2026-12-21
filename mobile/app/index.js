@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Keyboard, useColorScheme, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
-import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
+import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue, retrySync } from './bridge';
 import { answer, examples } from './assistant';
 import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
@@ -293,7 +293,7 @@ function Desk() {
       const result = await requestSummary(fetch, auth, controller.signal);
       if (pending.current !== controller) return;
       if (!session.current) open(landingTab(result, Date.now()));
-      session.current = {...auth, syncedAt:Date.now()};
+      session.current = {...auth, syncedAt:Date.now(), retryAt:null, retryDelay:0};
       setNow(Date.now());
       setData(result);
     } catch (err) {
@@ -307,8 +307,15 @@ function Desk() {
           route:'未找到配对接口，请核对服务版本和转发路径。'})[err.message] ||
         messages[err.message] || '请检查网络、证书和服务地址。';
       if (live && err.message !== 'auth') {
-        setAutoSync(false);
-        setError(reason + '同步已暂停，旧快照按原有效期显示。请到数据来源重试。');
+        const kind = controller.signal.aborted ? 'timeout' : err instanceof TypeError ? 'network' : err.message;
+        const retry = autoSync && retrySync(auth,kind,Date.now());
+        if (retry) {
+          session.current = retry;
+          setError(reason + '前台将在 '+stamp(retry.retryAt)+' 重试，旧快照按原有效期显示。');
+        } else {
+          setAutoSync(false);
+          setError(reason + '同步已暂停，旧快照按原有效期显示。请到数据来源重试。');
+        }
       } else {
         reset(reason + (auth.paired && !auth.syncedAt ? '已完成配对但快照读取失败，请使用新配对码。' : '') + '已回到演示。');
       }
@@ -457,7 +464,11 @@ function Desk() {
         {live && <View style={{gap:10}}>
           <Text style={s.note}>{session.current.accountId ? '账户配对 · 最长 12 小时' : session.current.paired ? '临时配对 · 最长 12 小时' : '移动令牌连接'} · 最近同步 {stamp(session.current.syncedAt)}</Text>
           <Text style={s.note}>私人服务只读取研究快照，不接收自选、持仓或日记。前台自动同步每 5 分钟检查一次。</Text>
-          <Action title={autoSync ? '关闭前台自动同步' : '开启前台自动同步'} onPress={() => setAutoSync(!autoSync)}/>
+          <Action title={autoSync ? '关闭前台自动同步' : '开启前台自动同步'} onPress={() => {
+            session.current = {...session.current, retryAt:null, retryDelay:0};
+            setAutoSync(!autoSync);
+            setError('');
+          }}/>
           <Action title="立即同步" disabled={busy} onPress={refresh}/>
         </View>}
         {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}

@@ -8,12 +8,12 @@ const time = t => t ? new Date(t).toLocaleString('zh-CN',{hour12:false}) : '无�
 export default function LocalPaper({ctx}) {
   const {data, s, Action, now} = ctx;
   const [id, setId] = useState(null);
-  const accounts = data.local_paper;
+  const accounts = data.local_paper || data.paired_paper;
   if (!accounts) return null;
   const account = accounts.find(a => a.id === id);
   return <View style={[s.guide,{marginBottom:16}]}>
     <Text style={s.symbol}>本地模拟策略 · 只读</Text>
-    <Text style={s.note}>来自离线文件，非实盘。点击策略查看或收起详情。</Text>
+    <Text style={s.note}>{data.paired_paper ? '来自已配对私人服务' : '来自离线文件'}，非实盘。点击策略查看或收起详情。</Text>
     {accounts.map(a => <View key={a.id}>
       <Action selected={id===a.id} title={a.id+'　持仓 '+a.positions.length+'　成交 '+a.fill_count+'　挂单 '+a.pending}
         onPress={() => setId(id===a.id ? null : a.id)}/>

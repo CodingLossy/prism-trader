@@ -368,3 +368,46 @@ def test_local_paper_export_only(tmp_path):
     with pytest.raises(ValueError):
         api.export_json(tmp_path, bad, NOW, paper=["H111"])
     assert not bad.exists()
+
+
+def test_private_paper_grants_are_isolated(root, tmp_path):
+    from prism_trader.mobile_accounts import Accounts
+
+    accounts = Accounts(tmp_path / "private.sqlite")
+    def device(name):
+        return accounts.exchange(("Pair " + accounts.invite(name)).encode(), "phone")
+
+    owner, other = device("alice"), device("bob")
+    token = "Bearer " + owner["session"]
+    base = root / "data/paper"
+    (base / "accounts").mkdir(parents=True)
+    (base / "audit.jsonl").write_text("")
+    account = dict(updated_at="2020-01-01T00:00:00Z", cash={"US": 10, "HK": 0},
+                   positions={}, pending_orders=[])
+    (base / "accounts/H123.json").write_text(json.dumps(account))
+    for grant in ["missing:H123", "alice:../", "alice:"]:
+        with pytest.raises(ValueError):
+            api.handler(root, TOKEN, accounts=accounts, paper_access=[grant])
+    service = api.handler(root, TOKEN, accounts=accounts, paper_access=["alice:H123"])
+    with ThreadingHTTPServer(("127.0.0.1", 0), service) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def get(header, path="/v1/summary"):
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+                client.request("GET", path, headers={"Authorization": header})
+                response = client.getresponse()
+                return response.status, json.loads(response.read())
+
+        try:
+            result = get(token)[1]["paired_paper"]
+            assert result["account"] == owner["account_id"]
+            assert [r["id"] for r in result["records"]] == ["H123"]
+            assert "paired_paper" not in get("Bearer " + TOKEN)[1]
+            assert "paired_paper" not in get("Bearer " + other["session"])[1]
+            assert "paired_paper" not in get(token, "/v1/health")[1]
+            accounts.revoke(token.encode(), owner["device_id"])
+            assert get(token)[0] == 401
+        finally:
+            server.shutdown()
+            thread.join()

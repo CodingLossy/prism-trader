@@ -205,7 +205,7 @@ export function Portfolio({ctx, selected}) {
   }
   return <>
     <LocalPaper ctx={ctx}/>
-    {!!data.local_paper && <Text style={s.section}>手动持仓 · 与模拟账户分开记录</Text>}
+    {!!(data.local_paper || data.paired_paper) && <Text style={s.section}>手动持仓 · 与模拟账户分开记录</Text>}
     <Action title="＋ 录入持仓" selected disabled={disabled} onPress={() => setEditing(true)}/>
     <Text style={s.note}>按市场分别计算持仓市值占比，不含现金。手动设置的目标权重单独展示。</Text>
     {!book.positions.length && <Text style={s.section}>还没有本地持仓</Text>}
