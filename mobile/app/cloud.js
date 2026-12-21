@@ -123,8 +123,8 @@ function loginEmail(input) {
   return email.length <= 254 && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email) ? email : '';
 }
 
-async function cloudOverview(api, auth) {
-  const [user, devices, vault] = await Promise.all([api.me(auth), api.devices(auth), api.vault(auth)]);
+async function cloudOverview(api, auth, profile) {
+  const [user, devices, vault] = await Promise.all([api.me(auth), api.devices(auth), profile ? api.vault(auth) : null]);
   return {user, devices, vault};
 }
 

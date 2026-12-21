@@ -53,7 +53,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
       setDevices([]);
       setShow(false);
       setSecret('');
-      const overview = await cloudOverview(api, auth);
+      const overview = await cloudOverview(api, auth, profile);
       if (!active.current) return;
       setAuth(overview.user);
       setDevices(overview.devices);
@@ -112,13 +112,13 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
     })}/>
     {note}
   </View>;
-  const identity = auth.id + ':' + profile;
+  const identity = profile && auth.id + ':' + profile;
   return <View style={{gap:12}}>
     <Text style={s.section}>云账户 · {plans[auth.plan].zh}</Text>
     <Text selectable style={s.note}>账户 ID · {auth.id}</Text>
     {!!auth.until && <Text style={s.body}>会员到期 · {stamp(auth.until)}</Text>}
-    <Text style={s.note}>当前会话到 {stamp(auth.expires)}。本机默认不上传。手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
-    <Action title="刷新权益、设备和备份" disabled={busy} onPress={refresh}/>
+    <Text style={s.note}>当前会话到 {stamp(auth.expires)}。切换数据来源不会退出云账户。</Text>
+    <Action title={profile ? '刷新权益、设备和备份' : '刷新权益和设备'} disabled={busy} onPress={refresh}/>
     {note}
     <Text style={s.section}>兑换会员</Text>
     <Text style={s.note}>兑换码限用一次。同等级续期，不同等级请在当前会员到期后兑换。不会扣款或自动续费。</Text>
@@ -137,7 +137,9 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
           throw e;
         }
       })}/>
-    {vault && <>
+    {!profile && <Text style={s.note}>如需加密备份或恢复自选和持仓，请在「我的 → 数据来源」使用 pt2_ 配对码连接对应私人账户。会员和设备管理无需配对。</Text>}
+    {profile && vault && <>
+      <Text style={s.note}>手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
       <Text style={s.section}>{vault.sealed ? '加密备份 · 版本 '+vault.version : '云端暂无备份'}</Text>
       <Text style={s.note}>本机 · {count(book)}</Text>
       {!vault.sealed && <Action title="生成新恢复密钥" disabled={busy} onPress={() => run(async () => {
