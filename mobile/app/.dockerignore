@@ -12,6 +12,8 @@
 !cloud.js
 !assistant.js
 !desk.js
+!archive.js
+!SnapshotReview.js
 !study.js
 !StudyScreen.js
 !bridge.js
