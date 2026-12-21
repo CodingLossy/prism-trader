@@ -103,12 +103,23 @@ class Accounts:
                FROM devices JOIN accounts ON devices.account_id = accounts.id
                WHERE devices.digest = ? AND devices.expires > ?""", (digest(header), now)).fetchone()
 
+    def account_id(self, name):
+        with closing(sqlite3.connect(self.path, timeout=3)) as db:
+            row = db.execute("SELECT id FROM accounts WHERE name = ?", (name,)).fetchone()
+            if row is None:
+                raise ValueError("未找到指定的私人账户，请先签发配对码")
+            return row[0]
+
     def authorized(self, header):
+        return self.authenticated_id(header) is not None
+
+    def authenticated_id(self, header):
         if not BEARER.fullmatch(header):
-            return False
+            return None
         with closing(sqlite3.connect(self.path, timeout=3)) as db:
             db.row_factory = sqlite3.Row
-            return self._identity(db, header, int(self.clock())) is not None
+            identity = self._identity(db, header, int(self.clock()))
+            return identity["account_id"] if identity else None
 
     def devices(self, header):
         now = int(self.clock())
