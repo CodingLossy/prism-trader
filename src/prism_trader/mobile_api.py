@@ -267,13 +267,16 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def export_json(root, target, now, study=None):
+def export_json(root, target, now, study=None, *, paper=None):
     """Export only the filtered mobile summary, preserving source timestamps."""
     if not target.name.endswith(".prism.json"):
         raise ValueError("请使用 .prism.json 文件名")
     data = summary(root, now)
     if study is not None:
         data["study"] = study
+    if paper:
+        from prism_trader.mobile_paper import paper_accounts
+        data["local_paper"] = paper_accounts(root, paper, now)
     payload = encode(data).encode("utf-8")
     if len(payload) > MAX_TRANSFER:
         raise ValueError("快照超过 2 MiB，请缩小自选范围")
@@ -439,6 +442,8 @@ def main():
     parser.add_argument("--account-db", type=Path, help="私有 SQLite 账户库路径")
     parser.add_argument("--port", type=int, default=8877)
     parser.add_argument("--pair", action="store_true", help="仅在交互终端生成一次性手机配对码")
+    parser.add_argument("--paper-account", action="append", metavar="H010",
+                        help="仅离线导出指定本地模拟账户的明文现金、持仓和成交，可重复")
     parser.add_argument("--study", action="append", metavar="SYMBOL", help="增加研究面板，最多 6 个标的")
     parser.add_argument("--daily-file", type=Path, help="研究面板只读导入本地 CSV / Parquet 日线")
     parser.add_argument("--daily-source", help="研究面板行情库来源")
@@ -447,6 +452,8 @@ def main():
     parser.add_argument("--weights", type=Path, help="指定本地组合权重，摘要会包含组合标的")
     parser.add_argument("--journal", type=Path, help="仅离线导出时加入日记复盘汇总")
     args = parser.parse_args()
+    if args.paper_account and not args.export_json:
+        parser.error("--paper-account 仅可用于 --export-json")
     if args.pair and (not args.serve or not sys.stderr.isatty()):
         parser.error("--pair 需要在交互终端配合 --serve 使用")
     if args.account_db is not None and not (args.serve or args.invite_account is not None):
@@ -483,7 +490,7 @@ def main():
     if args.export_json:
         try:
             study = provider() if provider else None
-            state = export_json(args.root, args.export_json, datetime.now(mobile.BJ), study)
+            state = export_json(args.root, args.export_json, datetime.now(mobile.BJ), study, paper=args.paper_account)
         except FileExistsError:
             parser.error("目标已存在，请更换文件名")
         except (OSError, ValueError) as exc:
