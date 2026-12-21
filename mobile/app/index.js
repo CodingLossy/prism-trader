@@ -1,7 +1,7 @@
 import { registerRootComponent } from 'expo';
 import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Image, Keyboard, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { breadth, connection, fresh, sample } from './desk';
 import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue } from './bridge';
@@ -155,6 +155,14 @@ function Desk() {
   const [autoSync, setAutoSync] = useState(false);
   const [guide, setGuide] = useState(true);
   const [source, setSource] = useState('online');
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    // Let adjustResize handle the keyboard. Give the form the navigation bar's space.
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
   const [cloud, setCloud] = useState(null);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
@@ -288,7 +296,7 @@ function Desk() {
   return <SafeAreaView style={{flex: 1, backgroundColor: paper}}>
     <StatusBar barStyle="dark-content"/>
     <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets>
+      automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}>
       <View style={s.row}>
         <View style={s.wordmark}>
           <Image source={require('./icon.png')} style={s.logo}/>
@@ -417,8 +425,8 @@ function Desk() {
       </>}
       {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '演示数据均为虚构'}　仅供研究</Text>}
     </ScrollView>
-    <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
-      selected={active === i} onPress={() => open(i)}/>)}</View>
+    {!keyboardOpen && <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
+      selected={active === i} onPress={() => open(i)}/>)}</View>}
   </SafeAreaView>;
 }
 
@@ -453,7 +461,9 @@ const s = StyleSheet.create({
   warning: {fontSize: 14, lineHeight: 22, color: red, marginVertical: 4},
   body: {fontSize: 16, lineHeight: 24, color: ink},
   input: {borderColor: '#86a49c', borderWidth: 1, borderRadius: 10, color: ink,
-    fontSize: 16, padding: 14, marginBottom: 14},
+    fontSize: 16, padding: 14, marginBottom: 14,
+    ...Platform.select({android: {minHeight: 52, paddingVertical: 8,
+      includeFontPadding: false, textAlignVertical: 'center'}})},
   footer: {color: '#466562', fontSize: 13, marginVertical: 25},
 });
 
