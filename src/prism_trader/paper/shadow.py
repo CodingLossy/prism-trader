@@ -1,0 +1,136 @@
+"""Isolated next-open replay of precomputed, close-dated strategy snapshots."""
+from __future__ import annotations
+
+import json
+from datetime import date
+from math import fsum, isfinite
+from statistics import fmean
+
+import numpy as np
+import pandas as pd
+
+from prism_trader.paper.decision import decide
+
+
+def _rebalance(nav, current, weights, prices, cost_bps):
+    target = {s: nav * w for s, w in weights.items() if w}
+    traded = fsum(abs(target.get(s, 0) - current.get(s, 0) * prices[s])
+                  for s in target.keys() | current.keys())
+    fee = traded * cost_bps / 10000
+    remaining = nav - fee - fsum(target.values())
+    if remaining < -nav * 1e-12:
+        raise ValueError("目标仓位没有给交易费用留足现金")
+    return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee
+
+
+def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
+    """Fractional research portfolios, rebalance only on supplied decision dates."""
+    if not isfinite(cost_bps) or not 0 <= cost_bps <= 100:
+        raise ValueError("单边费用须在 0 至 100 个基点之间")
+    if (not opens.index.equals(closes.index) or not opens.columns.equals(closes.columns)
+            or not closes.index.is_unique or not closes.index.is_monotonic_increasing
+            or not closes.columns.is_unique or not snapshots
+            or not set(snapshots).issubset(closes.index)
+            or not set([benchmark, *universe]).issubset(closes.columns)):
+        raise ValueError("开收盘与信号交易日或标的未对齐")
+    for frame in (opens, closes):
+        prices = frame.to_numpy(dtype=float, na_value=np.nan)
+        if not np.isfinite(prices).all() or (prices <= 0).any():
+            raise ValueError("回放需要完整的正价格")
+    first = snapshots[min(snapshots)]
+    if not first:
+        raise ValueError("缺少策略")
+    for group in snapshots.values():
+        if (group.keys() != first.keys() or any(not weights or weights.keys() != first[k].keys()
+                or not set(weights).issubset(closes.columns) for k, weights in group.items())):
+            raise ValueError("策略或标的覆盖不一致，零权重也须保留")
+    names = ["dynamic", "static", "benchmark", "cash", *("strategy:"+k for k in first)]
+    cash = dict.fromkeys(names, 1.)
+    units = {k: {} for k in names}
+    curves = {k: [1.] for k in names}
+    costs = dict.fromkeys(names, 0.)
+    log = []
+    reviews = []
+    checkpoints = {}
+    pending = {}
+
+    def value(name, prices):
+        return cash[name] + fsum(q * prices[s] for s, q in units[name].items())
+
+    for i in range(closes.index.get_loc(min(snapshots)), len(closes)):
+        day = closes.index[i]
+        if pending:
+            prices = opens.iloc[i]
+            # Independent frozen portfolios for attribution, never input to decide().
+            nav_before = value("dynamic", prices)
+            unchanged = (cash["dynamic"], units["dynamic"])
+            alt_cash, alt_units, _ = _rebalance(
+                nav_before, units["dynamic"], pending["static"], prices, cost_bps)
+            for name, weights in pending.items():
+                nav = value(name, prices)
+                cash[name], units[name], fee = _rebalance(nav, units[name], weights, prices, cost_bps)
+                costs[name] += fee
+            log[-1]["execution"] = day.isoformat()
+            frozen = {"unchanged": unchanged, "ungated": (alt_cash, alt_units),
+                      "chosen": (cash["dynamic"], units["dynamic"])}
+            for horizon in (5, 20, 60):
+                checkpoints.setdefault(i + horizon - 1, []).append(
+                    (log[-1]["session"], horizon, nav_before, frozen))
+            pending = {}
+        prices = closes.iloc[i]
+        for signal, horizon, base, frozen in checkpoints.pop(i, []):
+            outcomes = {label: float((money + fsum(q * prices[s] for s, q in portfolio.items())) / base - 1)
+                        for label, (money, portfolio) in frozen.items()}
+            reviews.append(dict(signal=signal, horizon=horizon, as_of=day.isoformat(), **outcomes))
+        for name in names:
+            curves[name].append(float(value(name, prices)))
+        if day not in snapshots:
+            continue
+        group = snapshots[day]
+        held = {s: float(q * prices[s] / curves["dynamic"][-1]) for s, q in units["dynamic"].items()}
+        plan = decide(session=day, closes=closes.iloc[:i+1], benchmark=benchmark,
+                      universe=universe, strategies=group, held=held)
+        if plan["status"] != "evaluated":
+            raise ValueError("历史不足，无法公平对照")
+        plan["execution"] = None
+        log.append(plan)
+        pending["dynamic"] = {s: d["target"] for s, d in plan["positions"].items()}
+        pending["static"] = {s: min(.33, fmean(d["votes"].values())) for s, d in plan["positions"].items()}
+        for key, weights in group.items():
+            pending["strategy:"+key] = weights
+        if len(log) == 1:
+            pending["benchmark"] = {benchmark: .98}
+    results = {}
+    for name, path in curves.items():
+        drawdown = np.array(path) / np.maximum.accumulate(path) - 1
+        results[name] = dict(net_return=path[-1]-1, drawdown=float(drawdown.min()),
+                             costs=float(costs[name]))
+    return dict(start=log[0]["session"], end=closes.index[-1].isoformat(),
+                cost_bps=cost_bps, results=results, decisions=log, reviews=reviews)
+
+
+def demo():
+    from prism_trader.data.demo_source import demo_daily_bars
+
+    universe = ["XLF.US", "XLK.US", "XLV.US", "XLE.US", "XLI.US"]
+    benchmark = "SPY.US"
+    bars = {s: demo_daily_bars(s, date(2020, 1, 1), date(2025, 12, 31)).set_index("trade_date")
+            for s in [*universe, benchmark]}
+    opens, closes = [pd.DataFrame({s: f[col] for s, f in bars.items()}) for col in ("open", "close")]
+    snapshots = {}
+    for i in range(126, len(closes)):
+        day = closes.index[i]
+        if day.month == closes.index[i-1].month:
+            continue
+        group = {}
+        for days in (63, 126):
+            scores = closes.iloc[i][universe] / closes.iloc[i-days][universe]
+            top = scores.nlargest(3).index
+            group[str(days)] = {s: .32 if s in top else 0. for s in universe}
+        snapshots[day] = group
+    return dict(source="合成行情示例，不代表真实表现",
+                **replay(opens, closes, snapshots, benchmark, universe))
+
+
+if __name__ == "__main__":
+    print(json.dumps(demo(), ensure_ascii=False, allow_nan=False))
