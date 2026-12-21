@@ -19,6 +19,7 @@ const messages = {
 
 export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
   const {s, Action, update, book, disabled} = ctx;
+  const [remember, setRemember] = useState(false);
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [retryAt, setRetryAt] = useState(0);
@@ -110,9 +111,12 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
     <TextInput {...s.fieldProps} style={[s.input, formInput, {fontSize: 18, fontWeight: '600'}]}
       accessibilityLabel="8 位邮箱验证码" placeholder="输入邮件中的验证码" value={code}
       maxLength={8} keyboardType="number-pad" editable={!busy} onChangeText={setCode}/>
+    <Action title={remember ? '✓ 记住本机 · 点击取消' : '记住本机（可选）'} selected={remember}
+      disabled={busy} onPress={() => setRemember(!remember)}/>
+    <Text style={s.note}>仅在自己的设备上开启。重启后联网核验，最长 12 小时有效。</Text>
     <Action title="验证并登录" disabled={busy || !address || !/^\d{8}$/.test(code)} onPress={() => run(async api => {
       const user = await api.login(address, code);
-      if (active.current) setAuth(user);
+      if (active.current) setAuth(user, remember);
     })}/>
     {note}
   </View>;

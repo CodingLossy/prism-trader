@@ -12,7 +12,8 @@ import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
 import SnapshotReview from './SnapshotReview';
 import CloudScreen from './CloudScreen';
-import {cloudProfile as getCloudProfile} from './cloud';
+import {sessionStore} from './sessionStore';
+import {cloudClient, cloudProfile as getCloudProfile} from './cloud';
 import PlanScreen from './PlanScreen';
 import StudyScreen from './StudyScreen';
 
@@ -23,6 +24,7 @@ function useStyles() {
 }
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const cloudEnabled = !demoOnly && process.env.EXPO_PUBLIC_PRISM_CLOUD === '1';
+const savedSession = cloudEnabled ? sessionStore(require('expo-secure-store')) : null;
 const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
 const titles = {history:'快照历史', connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
   cloud:'云账户与加密同步', account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
@@ -174,7 +176,32 @@ function Desk() {
     const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
     return () => { show.remove(); hide.remove(); };
   }, []);
-  const [cloud, setCloud] = useState(null);
+  const [cloud, updateCloud] = useState(null);
+  const [restoring, setRestoring] = useState(cloudEnabled);
+  const [sessionNote, setSessionNote] = useState('');
+  function setCloud(user, remember) {
+    updateCloud(user);
+    if (!user || remember !== undefined) {
+      setSessionNote('');
+      savedSession?.save(remember ? user : null).catch(() =>
+        setSessionNote('安全存储更新失败，请在其他可信设备上撤销旧会话。'));
+    }
+  }
+  useEffect(() => {
+    if (!savedSession) return;
+    let active = true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    savedSession.restore(cloudClient(fetch,controller.signal))
+      .then(user => { if (active) updateCloud(user); })
+      .catch(() => {
+        if (active) setSessionNote('未能核验上次登录。联网后重启重试，或重新登录。');
+      }).finally(() => {
+        clearTimeout(timeout);
+        if (active) setRestoring(false);
+      });
+    return () => { active = false; clearTimeout(timeout); controller.abort(); };
+  }, []);
   const [seed, setSeed] = useState('');
   const demoJournal = useRef(null);
   const [section, setSection] = useState(0);
@@ -384,7 +411,9 @@ function Desk() {
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
       {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)} current={cloud?.plan}/>}
-      {cloudEnabled && tab === 'cloud' && <CloudScreen key={(cloud?.device || 'login') + ':' + (cloudProfile || 'none')}
+      {!!sessionNote && (tab === 4 || tab === 'cloud') && <Text style={s.warning}>{sessionNote}</Text>}
+      {restoring && tab === 'cloud' && <Text style={s.note}>正在核验上次登录…</Text>}
+      {cloudEnabled && !restoring && tab === 'cloud' && <CloudScreen key={(cloud?.device || 'login') + ':' + (cloudProfile || 'none')}
         auth={cloud} setAuth={setCloud} profile={cloudProfile} ctx={ctx} stamp={stamp}/>}
       {!demoOnly && tab === 'account' && <AccountScreen key={session.current?.deviceId || 'unpaired'}
         auth={session.current} Action={Action} s={s} stamp={stamp}
