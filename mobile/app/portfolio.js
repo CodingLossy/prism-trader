@@ -91,6 +91,8 @@ function studySymbol(data, symbol, now) {
 }
 
 function quote(data, symbol, now) {
+  const live = data.quotes?.stocks?.find(r => r.symbol === symbol);
+  if (live) return live.status === 'ok' && Date.parse(live.expires_at)>now ? live : null;
   if (!fresh(data.watch, now)) return null;
   const row = data.watch.stocks?.find(r => canonical(r.symbol) === symbol);
   return Number.isFinite(row?.price) && row.price > 0 && Date.parse(row.expires_at) > now ? row : null;
@@ -98,6 +100,7 @@ function quote(data, symbol, now) {
 
 function universe(data, book, now) {
   const symbols = new Set([...book.watch, ...book.positions.map(p => p.symbol)]);
+  for (const row of data.quotes?.stocks || []) symbols.add(row.symbol);
   if (fresh(data.watch, now)) for (const row of data.watch.stocks || []) symbols.add(canonical(row.symbol));
   if (fresh(data.daily, now)) for (const g of Object.values(data.daily.markets || {})) {
     if (g.status === 'ok') for (const row of g.rows) symbols.add(canonical(row.symbol));

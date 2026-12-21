@@ -388,7 +388,9 @@ def test_private_paper_grants_are_isolated(root, tmp_path):
     for grant in ["missing:H123", "alice:../", "alice:"]:
         with pytest.raises(ValueError):
             api.handler(root, TOKEN, accounts=accounts, paper_access=[grant])
-    service = api.handler(root, TOKEN, accounts=accounts, paper_access=["alice:H123"])
+    from prism_trader.mobile_quotes import QuoteFeed
+    feed = QuoteFeed(accounts, ["alice:ABC.US"], lambda: None)
+    service = api.handler(root, TOKEN, accounts=accounts, paper_access=["alice:H123"], quotes=feed)
     with ThreadingHTTPServer(("127.0.0.1", 0), service) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -400,6 +402,11 @@ def test_private_paper_grants_are_isolated(root, tmp_path):
                 return response.status, json.loads(response.read())
 
         try:
+            assert "paired_quotes" not in get("Bearer " + TOKEN)[1]
+            assert "paired_quotes" not in get("Bearer " + other["session"])[1]
+            assert "paired_quotes" not in get(token, "/v1/health")[1]
+            assert not feed.cache
+            assert get(token)[1]["paired_quotes"] == {"status":"unavailable","account":owner["account_id"]}
             result = get(token)[1]["paired_paper"]
             assert result["account"] == owner["account_id"]
             assert [r["id"] for r in result["records"]] == ["H123"]

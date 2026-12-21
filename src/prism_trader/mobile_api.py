@@ -323,7 +323,7 @@ class Pairing:
             return True
 
 
-def handler(root, token, study_provider=None, pairing=None, accounts=None, *, paper_access=None):
+def handler(root, token, study_provider=None, pairing=None, accounts=None, *, paper_access=None, quotes=None):
     grants = {}
     for spec in paper_access or ():
         name, _, code = spec.partition(":")
@@ -400,6 +400,11 @@ def handler(root, token, study_provider=None, pairing=None, accounts=None, *, pa
                     return self.reply(503, {"error": "paper_unavailable"})
                 data["paired_paper"] = {"account": account_id, "records": rows}
                 data["generated"] = now.isoformat()
+            if quotes is not None and account_id:
+                feed = quotes.read(account_id)
+                if feed:
+                    data["paired_quotes"] = {"account": account_id, **feed}
+                    data["generated"] = datetime.now(mobile.BJ).isoformat()
             return self.reply(200, data)
 
     class PairingHandler(Handler):
@@ -462,6 +467,8 @@ def main():
     parser.add_argument("--account-db", type=Path, help="私有 SQLite 账户库路径")
     parser.add_argument("--port", type=int, default=8877)
     parser.add_argument("--pair", action="store_true", help="仅在交互终端生成一次性手机配对码")
+    parser.add_argument("--quote-symbol", action="append", metavar="OWNER:SYMBOL",
+                        help="仅在指定私人账户请求时读取已授权的长桥行情，默认关闭")
     parser.add_argument("--share-paper", action="append", metavar="OWNER:H010",
                         help="仅向指定的已配对私人账户同步本地模拟明细，可重复")
     parser.add_argument("--paper-account", action="append", metavar="H010",
@@ -474,6 +481,8 @@ def main():
     parser.add_argument("--weights", type=Path, help="指定本地组合权重，摘要会包含组合标的")
     parser.add_argument("--journal", type=Path, help="仅离线导出时加入日记复盘汇总")
     args = parser.parse_args()
+    if args.quote_symbol and not (args.serve and args.account_db):
+        parser.error("--quote-symbol 需要 --serve 和 --account-db")
     if args.share_paper and not (args.serve and args.account_db):
         parser.error("--share-paper 需要 --serve 和 --account-db")
     if args.paper_account and not args.export_json:
@@ -526,7 +535,10 @@ def main():
         pairing = Pairing() if args.pair else None
         try:
             accounts = Accounts(args.account_db) if args.account_db is not None else None
-            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider, pairing, accounts, paper_access=args.share_paper)
+            from prism_trader.mobile_quotes import QuoteFeed
+            quotes = QuoteFeed(accounts, args.quote_symbol) if args.quote_symbol else None
+            service = handler(args.root, os.environ.get("PRISM_MOBILE_TOKEN", ""), provider, pairing,
+                              accounts, paper_access=args.share_paper, quotes=quotes)
         except (ValueError, OSError, sqlite3.Error) as exc:
             parser.error(str(exc))
         with ThreadingHTTPServer(("127.0.0.1", args.port), service) as http:

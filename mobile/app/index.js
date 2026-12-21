@@ -190,7 +190,8 @@ function Desk() {
 
   const scope = storageScope(session.current);
   const local = useBook(scope, session.current?.book);
-  const ctx = {...local, s, Action, data, now,
+  const ctx = {...local, s, Action, data, now, live, offline, demoOnly,
+    connect: () => open('connection'),
     detail: symbol => open(1, symbol), discover: () => open(1),
     position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
     research: (page, symbol) => open('study', symbol, page)};
