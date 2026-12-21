@@ -134,7 +134,7 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
   function field(label, value, set, code = false) {
     return <>
       <Text style={s.label}>{label}</Text>
-      <TextInput style={[s.input, !code && {minHeight: 84, textAlignVertical: 'top'}]}
+      <TextInput {...s.fieldProps} style={[s.input, !code && {minHeight: 84, textAlignVertical: 'top'}]}
         value={value} accessibilityLabel={label} editable={!saving} onChangeText={set}
         maxLength={code ? 25 : 500} multiline={!code} autoCorrect={false}
         autoCapitalize={code ? 'characters' : 'none'}/>
@@ -200,14 +200,14 @@ export default function Journal({ endpoint, offline, demo, seed, Action, s, stam
         <View style={s.row}>
           <Action title={Platform.OS === 'web' ? '下载备份 JSON' : '分享 / 保存备份'} selected disabled={saving} onPress={shareBackup}/>
         </View>
-        <TextInput style={[s.input, {minHeight: 96, textAlignVertical: 'top'}]}
+        <TextInput {...s.fieldProps} style={[s.input, {minHeight: 96, textAlignVertical: 'top'}]}
           value={exportBackup(entries)} editable={false} selectTextOnFocus multiline
           accessibilityLabel="当前日记备份 JSON"/>
       </> : <Text style={s.note}>当前还没有日记记录可导出。</Text>}
       <Text style={s.label}>导入备份（按股票代码与时间戳去重合并，不覆盖已有记录）</Text>
-      <TextInput style={[s.input, {minHeight: 112, textAlignVertical: 'top'}]}
+      <TextInput {...s.fieldProps} style={[s.input, {minHeight: 112, textAlignVertical: 'top'}]}
         value={backupInput} editable={!saving} onChangeText={setBackupInput}
-        placeholder="粘贴 prism.journal.backup.v1 格式的 JSON" placeholderTextColor="#7a9392"
+        placeholder="粘贴 prism.journal.backup.v1 格式的 JSON"
         multiline autoCorrect={false} autoCapitalize="none" accessibilityLabel="导入日记备份 JSON"/>
       {!!notice && <Text style={s.body}>{notice}</Text>}
       {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}

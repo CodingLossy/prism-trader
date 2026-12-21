@@ -5,7 +5,7 @@
     "version": "0.1.0",
     "icon": "./icon.png",
     "platforms": ["ios", "android", "web"],
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": { "bundleIdentifier": "com.codinglossy.prismtrader" },
     "android": { "package": "com.codinglossy.prismtrader", "allowBackup": false }
   }
