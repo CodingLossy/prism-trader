@@ -10,6 +10,7 @@ import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
+import SnapshotReview from './SnapshotReview';
 import CloudScreen from './CloudScreen';
 import {cloudProfile as getCloudProfile} from './cloud';
 import PlanScreen from './PlanScreen';
@@ -23,7 +24,7 @@ function useStyles() {
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const cloudEnabled = !demoOnly && process.env.EXPO_PUBLIC_PRISM_CLOUD === '1';
 const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
-const titles = {connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
+const titles = {history:'快照历史', connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
   cloud:'云账户与加密同步', account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
@@ -193,7 +194,7 @@ function Desk() {
     detail: symbol => open(1, symbol), discover: () => open(1),
     position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
     research: (page, symbol) => open('study', symbol, page)};
-  const active = typeof tab === 'number' ? tab : tab === 'study' && seed ? 1 :
+  const active = typeof tab === 'number' ? tab : tab === 'history' ? 0 : tab === 'study' && seed ? 1 :
     tab === 'watch' || tab === 'study' && section !== 5 ? 0 : 4;
 
   function open(i, symbol = '', page = 0) {
@@ -229,7 +230,7 @@ function Desk() {
       session.current = {offline: true, book: {current:null}, journal: {current:null}};
       setNow(Date.now());
       setData(result);
-      open(landingTab(result, Date.now()));
+      open(0);
     } catch (err) {
       if (pending.current === controller) {
         setError(err.message === 'clock' ? '文件来自未来，请核对两台设备的时间。' :
@@ -331,6 +332,7 @@ function Desk() {
         {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
       {tab === 0 && <>
+        {offline && <SnapshotReview ctx={ctx} stamp={stamp} open={open}/>}
         {!demoOnly && !live && !offline && guide && <View style={s.guide}>
           <Text style={s.symbol}>从哪里开始？</Text>
           <Text style={s.note}>当前是虚构演示。你可以先体验，也可以选择自己的研究数据。</Text>
@@ -378,6 +380,7 @@ function Desk() {
         </StudyScreen>
       </>}
       {tab === 'watch' && <Watch watch={data.watch} now={now}/>}
+      {offline && tab === 'history' && <SnapshotReview ctx={ctx} stamp={stamp} open={open} history/>}
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
       {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)} current={cloud?.plan}/>}
