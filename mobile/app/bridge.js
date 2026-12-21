@@ -165,7 +165,13 @@ async function revoke(fetch, auth) {
 }
 
 function syncDue(session, enabled, active, now) {
-  return !!(enabled && active && session?.key && !session.offline && now - session.syncedAt >= 300000);
+  return !!(enabled && active && session?.key && !session.offline && now >= (session.retryAt ?? session.syncedAt + 300000));
+}
+
+function retrySync(session, reason, now) {
+  if (!['network','limited','unavailable','timeout'].includes(reason)) return null;
+  const delay = Math.min(900000, (session.retryDelay || 150000) * 2);
+  return {...session, retryDelay:delay, retryAt:now+delay};
 }
 
 async function requestSummary(fetch, auth, signal) {
@@ -179,6 +185,13 @@ async function requestSummary(fetch, auth, signal) {
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
   const data = snapshot(await response.text());
   delete data.local_paper;
+  const paired = data.paired_paper;
+  delete data.paired_paper;
+  if (paired !== undefined) {
+    check(auth.paired && validId(auth.accountId) && validId(auth.deviceId) &&
+      auth.accountId === paired?.account && validAccounts(paired.records,timestamp(data.generated)));
+    data.paired_paper = paired.records;
+  }
   if (data.study) delete data.study.journal;
   return data;
 }
@@ -193,6 +206,7 @@ async function readPickedFile(file, cache, name) {
     check(name.endsWith('.prism.json'));
     check(file.size > 0 && file.size <= MAX_BYTES);
     const data = snapshot(await file.text());
+    delete data.paired_paper;
     if (data.local_paper !== undefined) check(validAccounts(data.local_paper, timestamp(data.generated)));
     return data;
   } finally {
@@ -219,4 +233,4 @@ function diagnosis(part, now) {
   return part.status === 'partial' ? '部分记录不可用。' : '';
 }
 
-module.exports = { MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope, connectionHint };
+module.exports = { retrySync, MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope, connectionHint };

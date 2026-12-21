@@ -1,4 +1,4 @@
-"""Explicit, offline-only projection of local simulated accounts. No broker access."""
+"""Explicit, operator-selected projection of local simulated accounts. No broker access."""
 import json
 import math
 import re
