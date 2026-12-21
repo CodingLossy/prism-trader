@@ -12,6 +12,7 @@
 !AccountScreen.js
 !CloudScreen.js
 !cloud.js
+!sessionStore.js
 !assistant.js
 !desk.js
 !archive.js
