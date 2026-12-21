@@ -10,6 +10,7 @@ import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
+import {todayBrief} from './today';
 import SnapshotReview from './SnapshotReview';
 import CloudScreen from './CloudScreen';
 import {sessionStore} from './sessionStore';
@@ -153,6 +154,22 @@ function Assistant({ data, now }) {
     <Text style={s.section}>常用问题</Text>
     <View style={s.row}>{['公告解读', ...examples].map(q => <Action key={q} title={q} onPress={() => ask(q)}/>)}</View>
   </>;
+}
+
+function Today({ctx, offline, live}) {
+  const {data, book, now, s, detail} = ctx;
+  if (!live && !offline) return null;
+  const rows = todayBrief(data, book, now, offline);
+  if (!rows.length) return null;
+  return <View style={s.guide}>
+    <Text style={s.symbol}>{offline ? '离线回顾' : '今日关注'}</Text>
+    {rows.map(row => row.symbol ?
+      <Pressable key={row.symbol} accessibilityRole="button" style={s.entry}
+        onPress={() => detail(row.symbol)}>
+        <Text style={s.body}>{row.text} ›</Text>
+        <Text style={s.note}>报价时间 {stamp(row.at)} · 仅反映价格变化</Text>
+      </Pressable> : <Text key={row.text} style={s.note}>{row.text}</Text>)}
+  </View>;
 }
 
 function Desk() {
@@ -366,6 +383,7 @@ function Desk() {
         {!!local.error && <Text accessibilityRole="alert" style={s.warning}>{local.error}</Text>}
       </>}
       {tab === 0 && <>
+        <Today ctx={ctx} live={live} offline={offline}/>
         {offline && <SnapshotReview ctx={ctx} stamp={stamp} open={open}/>}
         {!demoOnly && !live && !offline && guide && <View style={s.guide}>
           <Text style={s.symbol}>从哪里开始？</Text>
