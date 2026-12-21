@@ -10,6 +10,15 @@ const a = {id:'H111', updated, cash:{US:100,HK:200}, last_run:null, pending:0,
   positions:[{...row,cost:10}], fill_count:1,
   fills:[{...row,date:updated.slice(0,10),side:'BUY',fee:1,price:10}]};
 
+test('closing marks are optional, ordered, finite and never from future dates',()=>{
+  const point={date:'2020-01-01',equity:100};
+  const check=US=>validAccounts([{...a,history:{US,HK:[]}}],now);
+  assert.ok(check([point]));
+  assert.equal(check([point,point]),false);
+  assert.equal(check([{...point,equity:Infinity}]),false);
+  assert.equal(check([{...point,date:'2999-01-01'}]),false);
+});
+
 test('reject invalid and duplicate simulated records before rendering', () => {
   assert.ok(validAccounts([a],now));
   for (const data of [null,[],[null],[a,a],[{...a,cash:{US:0,HK:-1}}],

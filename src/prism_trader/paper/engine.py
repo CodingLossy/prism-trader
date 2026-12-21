@@ -646,6 +646,29 @@ def plan_orders(
     )
 
 
+def closing_equity(plan: ExecutionPlan, now: pd.Timestamp, max_age: int) -> dict:
+    """Only mark a market when every holding has a matching, recent close."""
+    result = {}
+    for market in ("US", "HK"):
+        signals = {s["symbol"]: s for s in plan.signals if s["market"] == market}
+        positions = [p for p in plan.account.positions.values() if p.market == market]
+        days = {s["last_date"] for s in signals.values()}
+        if len(days) != 1 or any(p.symbol not in signals for p in positions):
+            continue
+        day = days.pop()
+        tz = split_symbol(next(iter(signals)))[1].tz
+        age = (now.tz_convert(tz).date() - pd.Timestamp(day).date()).days
+        if not 0 <= age <= max_age or any(
+                not np.isfinite(s["last_close"]) or s["last_close"] <= 0 for s in signals.values()):
+            continue
+        if any(p.market_price != signals[p.symbol]["last_close"] for p in positions):
+            continue
+        equity = plan.account.equity[market]
+        if np.isfinite(equity) and equity > 0:
+            result[market] = {"date": day, "equity": float(equity)}
+    return result
+
+
 def execute_plan(
     hypothesis_id: str,
     *,
@@ -664,7 +687,13 @@ def execute_plan(
     """
     fills: list[dict[str, Any]] = []
     if execute:
-        fills = broker.settle(next_open_lookup(store, registered_adjust(hypothesis_id, ledger)))
+        next_open = next_open_lookup(store, registered_adjust(hypothesis_id, ledger))
+        if isinstance(broker, LocalPaperBroker):
+            switch = risk_guard.kill_switch.status()
+            mode = switch["mode"] if switch["active"] else "normal"
+            fills = broker.settle(next_open, halt_mode=mode)
+        else:
+            fills = broker.settle(next_open)
         for f in fills:
             risk_guard.audit.append("order_filled" if f["quantity"] > 0 else "order_cancelled",
                                     broker=broker.mode_label, **f)
@@ -724,6 +753,11 @@ def execute_plan(
             status=receipt.status,
         )
 
+    if isinstance(broker, LocalPaperBroker):
+        marks = closing_equity(plan, now_utc or pd.Timestamp.now(tz="UTC"), risk_guard.config.max_data_age_days)
+        if marks:
+            risk_guard.audit.append("paper_close", hypothesis_id=hypothesis_id,
+                                    broker=broker.mode_label, markets=marks)
     return plan
 
 

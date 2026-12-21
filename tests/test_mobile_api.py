@@ -347,6 +347,8 @@ def test_local_paper_export_only(tmp_path):
     rows = [dict(fill, price=i+1) for i in range(31)]
     rows.extend([dict(fill, broker="longbridge-paper"), dict(fill, hypothesis_id="H222"),
                  dict(fill, event="paper_run", at=NOW.isoformat())])
+    for value in (120, 140):
+        rows.append(dict(fill, event="paper_close", markets={"US":{"date":"2026-12-11","equity":value}}))
     (base / "audit.jsonl").write_text("".join(json.dumps(x)+"\n" for x in rows))
     target = tmp_path / "out.prism.json"
     assert "local_paper" not in api.summary(tmp_path, NOW)
@@ -354,6 +356,7 @@ def test_local_paper_export_only(tmp_path):
     raw = target.read_text(encoding="utf8")
     assert "do-not-copy" not in raw
     record, = json.loads(raw)["local_paper"]
+    assert record["history"] == {"US":[{"date":"2026-12-11","equity":120}], "HK":[]}
     assert record["pending"] == 1 and record["last_run"] == NOW.isoformat()
     assert record["fill_count"] == 31 and len(record["fills"]) == 30
     assert record["fills"][0]["price"] == 31
