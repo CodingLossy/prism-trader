@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Platform, Pressable, Share, Text, TextInput, View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, {Line, Polyline} from 'react-native-svg';
+import LocalPaper from './LocalPaperPanel';
 import {paperChart} from './portfolio';
 import {allocation, bookStore, canonical, studySymbol, change, code, empty, parseBackup, quote, universe} from './portfolio';
 import {fresh, closeBriefs} from './desk';
@@ -69,6 +70,7 @@ export function Home({ctx}) {
   const markets = usable(data.study,now) ? data.study.radar : {};
   const brief = closeBriefs(data, now);
   return <>
+    <LocalPaper ctx={ctx}/>
     <Pressable accessibilityRole="button" onPress={() => research(1)} style={[s.hero,{marginTop:0}]}>
       <Text style={s.caption}>市场雷达　/　近 20 日  ›</Text>
       {['US','HK'].map(key => {
@@ -154,7 +156,7 @@ function PaperCurve({ctx, market}) {
   if (!chart) return null;
   const label = market === 'US' ? '美股 · SPY' : '港股 · 2800';
   return <View style={s.entry}>
-    <Text style={s.symbol}>模拟账户 · {label}</Text>
+    <Text style={s.symbol}>每日研究模拟 · {label}</Text>
     <Text style={s.note}>历史结算 · {chart.start} 至 {chart.end}，共 {chart.count} 日</Text>
     <View style={s.row}>{[5,20,60].map(n => <Action key={n} title={n+' 日'}
       selected={n===length} onPress={() => setLength(n)}/>)}</View>
@@ -202,6 +204,8 @@ export function Portfolio({ctx, selected}) {
     </View>;
   }
   return <>
+    <LocalPaper ctx={ctx}/>
+    {!!data.local_paper && <Text style={s.section}>手动持仓 · 与模拟账户分开记录</Text>}
     <Action title="＋ 录入持仓" selected disabled={disabled} onPress={() => setEditing(true)}/>
     <Text style={s.note}>按市场分别计算持仓市值占比，不含现金。手动设置的目标权重单独展示。</Text>
     {!book.positions.length && <Text style={s.section}>还没有本地持仓</Text>}

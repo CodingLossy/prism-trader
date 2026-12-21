@@ -1,6 +1,8 @@
 const { validate, fresh, validBrief, serviceOrigin } = require('./desk');
 const { validateStudy, usable } = require('./study');
 
+const {validAccounts} = require('./localPaper');
+
 const MAX_BYTES = 2 * 1024 * 1024;
 const isObject = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const timestamp = value => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -176,6 +178,7 @@ async function requestSummary(fetch, auth, signal) {
   if (!response.ok) throw Error('http');
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
   const data = snapshot(await response.text());
+  delete data.local_paper;
   if (data.study) delete data.study.journal;
   return data;
 }
@@ -189,7 +192,9 @@ async function readPickedFile(file, cache, name) {
   try {
     check(name.endsWith('.prism.json'));
     check(file.size > 0 && file.size <= MAX_BYTES);
-    return snapshot(await file.text());
+    const data = snapshot(await file.text());
+    if (data.local_paper !== undefined) check(validAccounts(data.local_paper, timestamp(data.generated)));
+    return data;
   } finally {
     file.delete();
   }
