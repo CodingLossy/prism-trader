@@ -185,6 +185,27 @@ async function requestSummary(fetch, auth, signal) {
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
   const data = snapshot(await response.text());
   delete data.local_paper;
+  delete data.quotes;
+  const feed = data.paired_quotes;
+  delete data.paired_quotes;
+  if (feed !== undefined) {
+    check(auth.paired && validId(auth.accountId) && validId(auth.deviceId) && feed?.account === auth.accountId);
+    if (feed.status === 'unavailable') data.quotes = {status:'unavailable'};
+    else {
+      check(feed.status === 'ok' && Array.isArray(feed.stocks) && feed.stocks.length <= 50);
+      const seen = new Set();
+      for (const row of feed.stocks) {
+        check(typeof row?.symbol === 'string' && /^(?:[A-Z][A-Z0-9.-]{0,19}\.US|[1-9][0-9]{0,4}\.HK)$/.test(row.symbol));
+        check(!seen.has(row.symbol) && ['ok','expired','missing','blocked'].includes(row.status));
+        seen.add(row.symbol);
+        if (row.status !== 'ok') { check(row.price == null); continue; }
+        const at=timestamp(row.quote_at), end=timestamp(row.expires_at);
+        check(at <= timestamp(data.generated) && end > at && end-at <= 900000 &&
+          Number.isFinite(row.price) && row.price > 0 && Number.isFinite(row.change_pct));
+      }
+      data.quotes = {status:'ok',stocks:feed.stocks};
+    }
+  }
   const paired = data.paired_paper;
   delete data.paired_paper;
   if (paired !== undefined) {
@@ -207,6 +228,8 @@ async function readPickedFile(file, cache, name) {
     check(file.size > 0 && file.size <= MAX_BYTES);
     const data = snapshot(await file.text());
     delete data.paired_paper;
+    delete data.quotes;
+    delete data.paired_quotes;
     if (data.local_paper !== undefined) check(validAccounts(data.local_paper, timestamp(data.generated)));
     return data;
   } finally {
