@@ -29,6 +29,14 @@ def test_reentry_only_after_confirmation_with_frozen_monthly_selection():
     assert list(books["fast"]) == [100,108,111,130]
     assert books["fast"][111][POOL[1]] == .15
     assert books["dynamic"][108][POOL[1]] == 0
+    assert books["combined"][108] == books["gradual"][108]
+    assert 111 not in books["combined"]
+    assert not any(books["combined"][130].values())
+    prices.iloc[132:] = 121.
+    resumed = _schedule(prices, POOL, B, decisions)["combined"]
+    assert list(resumed) == [100, 108, 130, 132]
+    assert resumed[132][POOL[2]] == .15
+    prices.iloc[132:] = 110.
     opens = prices.copy()
     opens.loc[days[112], POOL[1]] = 220.
     curve, info = _simulate(opens, prices, 100, books["fast"], 10)
@@ -47,7 +55,7 @@ def test_baselines_reconcile_and_future_cannot_change_previous_orders():
         replay = momentum_replay(frames, POOL, B)
         return replay, compare(frames, POOL, B, replay)
     replay, original = run()
-    assert len(original) == 5
+    assert len(original) == 6
     broken = deepcopy(replay)
     broken["results"]["static"]["turnover"] += .1
     with pytest.raises(ValueError, match="复算"):
