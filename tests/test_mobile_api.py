@@ -428,3 +428,28 @@ def test_private_paper_grants_are_isolated(root, tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_replay_is_filtered_history_independent_of_screen_expiry(root):
+    path = root / "results/daily/2026-12-12.json"
+    data = json.loads(path.read_text())
+    brief = data["brief"]
+    row = dict(previous="2026-11-02", prior_budget=1, budget=0, cash=1, benchmark=-.04,
+               breadth=.2, synthetic=True, positions="secret")
+    brief["research"] = dict(session="2026-12-01", market="US", count=7, snapshot=row,
+                             title="secret", items=["secret"])
+    path.write_text(json.dumps(data))
+    current = api.summary(root, NOW)["daily"]
+    assert current["halted"] and current["replay"]["budget"] == 0
+    assert "secret" not in api.encode(current)
+    expired = api.summary(root, NOW+timedelta(hours=2))["daily"]
+    assert expired["status"] == "expired" and "markets" not in expired
+    assert expired["replay"] == current["replay"]
+    del brief["expires_at"]
+    path.write_text(json.dumps(data))
+    assert api.daily(path.parent, NOW)["replay"] == current["replay"]
+    for bad in (dict(previous="2027-01-01"), dict(cash=.9), dict(budget=True),
+                dict(benchmark=float("nan")), dict(budget=1)):
+        brief["research"]["snapshot"] = dict(row, **bad)
+        path.write_text(json.dumps(data))
+        assert "replay" not in api.daily(path.parent, NOW)

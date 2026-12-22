@@ -70,7 +70,11 @@ def summarize(replay, today):
             raise ValueError("收益异常")
         items.append(f"策略 {key.removeprefix('strategy:')} · {row['message']}")
     source = replay.get("source") or "来源未标注"
-    return dict(session=plan["session"], market=market, count=history["count"], items=items,
+    snapshot = dict(budget=budget, cash=plan["cash"], breadth=obs["breadth"],
+                    benchmark=obs["benchmark_return"], synthetic=source == "合成行情示例，不代表真实表现")
+    if len(plans) > 1:
+        snapshot.update(previous=plans[-2]["session"], prior_budget=old)
+    return dict(snapshot=snapshot, session=plan["session"], market=market, count=history["count"], items=items,
                 title=f"{market} 历史回测 · 决策日 {days[-1]} · {source}",
                 note="仅观察，缺少独立样本外验证，未准入日常模拟。历史目标不改变模拟仓位或熔断状态。")
 
