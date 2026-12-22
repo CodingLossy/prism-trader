@@ -174,16 +174,64 @@ function retrySync(session, reason, now) {
   return {...session, retryDelay:delay, retryAt:now+delay};
 }
 
+// Metadata lives only as long as its validated in-memory snapshot.
+const revisions = new WeakMap();
+const sections = ['daily','watch','research','coverage','study','paper_curves','close_briefs'];
+
+function restore(packet, base, previous) {
+  check(packet.base === base && typeof packet.cursor === 'string' &&
+    /^v1(?:\.[a-f0-9]{32}){7}$/.test(packet.cursor) && isObject(packet.data) &&
+    Array.isArray(packet.reuse) && packet.reuse.length <= sections.length);
+  const payload = {...packet.data};
+  const before = base.split('.'), after = packet.cursor.split('.');
+  for (const name of packet.reuse) {
+    const index = sections.indexOf(name) + 1;
+    check(index > 0 && before[index] === after[index] && previous &&
+      Object.prototype.hasOwnProperty.call(previous,name) && !Object.prototype.hasOwnProperty.call(payload,name));
+    payload[name] = previous[name];
+  }
+  const raw = JSON.stringify(payload);
+  if (raw.length > MAX_BYTES || new TextEncoder().encode(raw).length > MAX_BYTES) throw Error('size');
+  return raw;
+}
+
 async function requestSummary(fetch, auth, signal) {
-  const response = await fetch(auth.endpoint, {
-    headers: { Authorization: 'Bearer ' + auth.key },
-    redirect: 'error', credentials: 'omit', cache: 'no-store', signal,
-  });
-  if ([401, 403].includes(response.status)) throw Error('auth');
-  availability(response.status);
-  if (!response.ok) throw Error('http');
-  if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
-  const data = snapshot(await response.text());
+  const previous = auth.snapshots?.[0]?.data;
+  const saved = revisions.get(previous);
+  const base = saved && saved.key === auth.key && saved.endpoint === auth.endpoint &&
+    saved.account === auth.accountId && saved.device === auth.deviceId ? saved.cursor : 'v1';
+  async function read(version) {
+    const headers = {Authorization:'Bearer ' + auth.key};
+    if (version) headers['X-Prism-Sync'] = version;
+    const response = await fetch(auth.endpoint, {
+      headers, redirect:'error', credentials:'omit', cache:'no-store', signal,
+    });
+    if ([401, 403].includes(response.status)) throw Error('auth');
+    availability(response.status);
+    if (!response.ok) throw Error('http');
+    if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
+    const raw = await response.text();
+    if (raw.length > MAX_BYTES || new TextEncoder().encode(raw).length > MAX_BYTES) throw Error('size');
+    return raw;
+  }
+  const raw = await read(base);
+  let packet;
+  try { packet = JSON.parse(raw); } catch { throw Error('snapshot'); }
+  if (packet?.schema !== 'prism.sync.v1') return remoteSnapshot(raw,auth);
+  try {
+    const result = remoteSnapshot(restore(packet,base,previous),auth);
+    revisions.set(result,{cursor:packet.cursor,key:auth.key,endpoint:auth.endpoint,
+      account:auth.accountId,device:auth.deviceId});
+    return result;
+  } catch (e) {
+    if (e.message !== 'snapshot' || signal?.aborted) throw e;
+    // One ordinary full read. No retries on authentication, clock or network failures.
+    return remoteSnapshot(await read(null),auth);
+  }
+}
+
+function remoteSnapshot(raw, auth) {
+  const data = snapshot(raw);
   delete data.local_paper;
   delete data.quotes;
   const feed = data.paired_quotes;
