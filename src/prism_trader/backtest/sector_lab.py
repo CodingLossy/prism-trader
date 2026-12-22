@@ -38,7 +38,7 @@ def _targets(closes, i, window):
     return weights
 
 
-def _simulate(dates, opens, closes, signals, end, window, bps):
+def _simulate(dates, opens, closes, signals, end, window, bps, *, targets=_targets):
     shares = np.zeros(len(SYMBOLS))
     cash = CAPITAL
     equity = [cash]
@@ -54,7 +54,7 @@ def _simulate(dates, opens, closes, signals, end, window, bps):
                 weights = np.full(len(SYMBOLS), .99 / len(SECTORS))
                 weights[-1] = 0
             else:
-                weights = _targets(closes, i, window)
+                weights = targets(closes, i, window)
             value = cash + shares @ opens[j]
             target = weights * value
             trade = target - shares * opens[j]
@@ -95,21 +95,32 @@ def compare(bars):
     signals = [int(i) for i in changes if i >= max(LOOKBACKS) and i + 1 < len(dates)]
     if not signals or len(dates) - signals[0] - 1 < 252:
         return {"status": "证据不足", "runs": []}
+    return _compare_models(dates, opens, closes, signals, LOOKBACKS, _targets, "126")
+
+
+def _compare_models(dates, opens, closes, signals, models, targets, primary, *, blocks=False):
     runs = []
     for bps in (10, 20):
         series = {}
-        for name in ("SPY", "equal", *LOOKBACKS):
-            curve, info = _simulate(dates, opens, closes, signals, len(dates), name, bps)
+        for name in ("SPY", "equal", *models):
+            curve, info = _simulate(dates, opens, closes, signals, len(dates), name, bps, targets=targets)
             series[name] = curve
             metrics = _metrics(curve, series["SPY"])
             runs.append(dict(model=str(name), cost_bps=bps, **metrics, **info,
                              excess_spy=float((curve[-1] - series["SPY"][-1]) / CAPITAL)))
         for row, v in zip(runs[-len(series):], series.values(), strict=True):
             row["excess_equal"] = row["net_return"] - float(series["equal"][-1] / CAPITAL - 1)
+            if blocks:
+                # Carry positions and costs across boundaries. Never reset to cash.
+                row["forward_63"] = [
+                    dict(base_close=str(dates[signals[0]+k].date()),
+                         end=str(dates[signals[0]+k+63].date()),
+                         net_return=float(v[k+63]/v[k]-1))
+                    for k in range(252, len(v)-63, 63)]
             row["rolling_252"] = [dict(end=str(dates[signals[0]+k].date()),
                                        net_return=float(v[k]/v[k-252]-1))
                                   for k in range(252, len(v), 21)]
-    return dict(status="仅供研究，未通过样本外验证", primary="126", currency="USD",
+    return dict(status="仅供研究，未通过样本外验证", primary=primary, currency="USD",
                 start=str(dates[signals[0]+1].date()), end=str(dates[-1].date()), runs=runs)
 
 
