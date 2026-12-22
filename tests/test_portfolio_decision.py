@@ -167,3 +167,25 @@ def test_existing_global_signal_snapshot_flows_into_advisory_only():
     assert result["status"] == "evaluated"
     assert set(result["positions"]) == set(names)
     assert sum(d["target"] for d in result["positions"].values()) <= 1
+
+
+def test_evidence_as_of_same_open_costs_and_veto():
+    days = pd.bdate_range("2025-01-02", periods=35).date
+    opens = pd.DataFrame(100., index=days, columns=[B, *POOL])
+    closes = opens.copy()
+    closes.loc[days[26], A] = 110
+    snapshots = {d: {"pick": {A: .3}, "flat": {A: 0.}} for d in days[[21, 25, 26]]}
+    r = replay(opens, closes, snapshots, B, POOL)
+    before, mature = r["decisions"][1:]
+    assert before["evidence"]["5"]["count"] == 0
+    assert mature["evidence"]["5"]["count"] == 1
+    assert mature["evidence"]["20"]["comparisons"] == {}
+    pick = mature["evidence"]["5"]["comparisons"]["strategy:pick"]
+    assert pick["gross_edge"] == pytest.approx(.015)
+    assert pick["extra_cost"] == pytest.approx(.00015)
+    assert pick["double_cost_edge"] == pytest.approx(.0147)
+    assert pick["vs_benchmark"] == pytest.approx(.03068)
+    assert mature["cash"] == 1
+    assert r["reviews"][0]["trials"]["equal"]["turnover"] == pytest.approx(.98)
+    closes.iloc[27:] = 999
+    assert replay(opens, closes, snapshots, B, POOL)["decisions"] == r["decisions"]
