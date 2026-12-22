@@ -11,3 +11,15 @@
 主要比较单边 10 基点整股即时可用模式，并检查双倍费用、卖款延迟及次日补单。按各期累计收益、最大回撤、换手和买入不足次数分别报告，不根据结果更换主对照。该实验不更改现金判断、熔断或模拟交易行为。复现命令如下，输入与 sector-lab.md 的整股实验一致。
 
     uv run --offline --frozen --with exchange-calendars python scripts/execution_validation.py INPUT core.json --core-satellite
+
+## 分离开盘成交和收盘信号的价格敏感性
+
+    uv run --offline --frozen --with exchange-calendars python scripts/sector_sensitivity.py YAHOO TENCENT output.json
+
+沿用双源核对的两个目录和容差。以 Yahoo 为基线，只针对两侧均有效且超差的字段在内存副本中试算。缺日与无效记录继续沿用原值。若任一标的没有共同有效记录或原始文件摘要不符则中止。
+
+- open_only 只替换开盘成交价，保留原始决策。
+- signal_only 只将替代收盘价乘以原复权因子后用于信号，不改变成交开盘或收盘估值。该方法不能验证复权因子本身。
+- both 同时替换上述两个输入。三种试算均与 baseline 对照，绝不写回输入。
+
+changes.votes 逐月比较策略权重，即使预算为零也检查选股变化。budgets 记录预算变化。targets 逐组记录计划有差异的日期、原目标、新目标及总仓位变化，包含月中新增或取消的计划。trials 只比较动态卫星与等仓位宽基的累计净收益及差额。没有变化不代表行情完全正确。
