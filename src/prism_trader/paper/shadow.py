@@ -9,6 +9,7 @@ from statistics import fmean
 import numpy as np
 import pandas as pd
 
+from prism_trader.paper.attribution import attribution, evidence
 from prism_trader.paper.decision import decide
 
 
@@ -20,7 +21,7 @@ def _rebalance(nav, current, weights, prices, cost_bps):
     remaining = nav - fee - fsum(target.values())
     if remaining < -nav * 1e-12:
         raise ValueError("目标仓位没有给交易费用留足现金")
-    return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee
+    return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee, traded
 
 
 def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
@@ -63,25 +64,28 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
             prices = opens.iloc[i]
             # Independent frozen portfolios for attribution, never input to decide().
             nav_before = value("dynamic", prices)
-            unchanged = (cash["dynamic"], units["dynamic"])
-            alt_cash, alt_units, _ = _rebalance(
-                nav_before, units["dynamic"], pending["static"], prices, cost_bps)
+            alternatives = {"chosen": pending["dynamic"], "ungated": pending["static"],
+                            "benchmark": {benchmark: .98},
+                            "equal": {s: .98 / len(universe) for s in universe},
+                            **{k: w for k, w in pending.items() if k.startswith("strategy:")}}
+            frozen = {k: _rebalance(nav_before, units["dynamic"], w, prices, cost_bps)
+                      for k, w in alternatives.items()}
+            frozen["unchanged"] = (cash["dynamic"], units["dynamic"], 0., 0.)
             for name, weights in pending.items():
                 nav = value(name, prices)
-                cash[name], units[name], fee = _rebalance(nav, units[name], weights, prices, cost_bps)
+                cash[name], units[name], fee, _ = _rebalance(nav, units[name], weights, prices, cost_bps)
                 costs[name] += fee
             log[-1]["execution"] = day.isoformat()
-            frozen = {"unchanged": unchanged, "ungated": (alt_cash, alt_units),
-                      "chosen": (cash["dynamic"], units["dynamic"])}
             for horizon in (5, 20, 60):
                 checkpoints.setdefault(i + horizon - 1, []).append(
                     (log[-1]["session"], horizon, nav_before, frozen))
             pending = {}
         prices = closes.iloc[i]
         for signal, horizon, base, frozen in checkpoints.pop(i, []):
-            outcomes = {label: float((money + fsum(q * prices[s] for s, q in portfolio.items())) / base - 1)
-                        for label, (money, portfolio) in frozen.items()}
-            reviews.append(dict(signal=signal, horizon=horizon, as_of=day.isoformat(), **outcomes))
+            trials = attribution(frozen, prices, base)
+            outcomes = {k: trials[k]["net"] for k in ("chosen", "unchanged", "ungated")}
+            reviews.append(dict(signal=signal, horizon=horizon, as_of=day.isoformat(),
+                                trials=trials, **outcomes))
         for name in names:
             curves[name].append(float(value(name, prices)))
         if day not in snapshots:
@@ -93,6 +97,7 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
         if plan["status"] != "evaluated":
             raise ValueError("历史不足，无法公平对照")
         plan["execution"] = None
+        plan["evidence"] = evidence(reviews)
         log.append(plan)
         pending["dynamic"] = {s: d["target"] for s, d in plan["positions"].items()}
         pending["static"] = {s: min(.33, fmean(d["votes"].values())) for s, d in plan["positions"].items()}
@@ -106,7 +111,8 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
         results[name] = dict(net_return=path[-1]-1, drawdown=float(drawdown.min()),
                              costs=float(costs[name]))
     return dict(start=log[0]["session"], end=closes.index[-1].isoformat(),
-                cost_bps=cost_bps, results=results, decisions=log, reviews=reviews)
+                cost_bps=cost_bps, results=results, decisions=log, reviews=reviews,
+                evidence=evidence(reviews))
 
 
 def demo():
