@@ -92,18 +92,26 @@ def simulate(market, start, schedule, cost_bps, mode):
                                    shortfalls=sum(bool(x["missing"]) and x["fresh"] for x in log))
 
 
-def compare(frames, universe, benchmark, replay):
+def compare(frames, universe, benchmark, replay, *, variants=None):
     adjusted = pd.DataFrame({s: frames[s]["adj_close"] for s in [*universe, benchmark]})
     schedules = _schedule(adjusted, universe, benchmark, replay["decisions"])
     start = min(schedules["dynamic"])
     cost = replay["cost_bps"]
     market = {s: frames[s] for s in universe}
+    extra = {}
+    if variants is not None:
+        extra = variants(schedules, benchmark)
+        if schedules.keys() & extra.keys():
+            raise ValueError("实验不得替换原有对照组")
+        schedules = {**schedules, **extra}
+    extended = {**market, benchmark:frames[benchmark]}
     reference, _ = simulate({benchmark:frames[benchmark]}, start, {start:{benchmark:.98}},
                             cost, "fractional")
     labels = states(adjusted[benchmark], start)
     runs = {k: {} for k in schedules}
     for mode in ("fractional", "whole", "delayed", "retry"):
-        books = {k: simulate(market, start, orders, cost, mode) for k, orders in schedules.items()}
+        books = {k: simulate(extended if k in extra else market, start, orders, cost, mode)
+                 for k, orders in schedules.items()}
         baseline = books["dynamic"][0]
         for key, (path, details) in books.items():
             runs[key][mode] = dict(**_metrics(path, reference), **details,

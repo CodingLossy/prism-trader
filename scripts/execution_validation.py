@@ -53,13 +53,13 @@ def load_market(folder, days):
     return frames, hashes
 
 
-def evaluate(frames, first):
+def evaluate(frames, first, *, experiment=compare):
     adjusted = {s: f[["adj_open", "adj_close"]].rename(
         columns={"adj_open":"open", "adj_close":"close"}) for s, f in frames.items()}
     results = {}
     for cost in (10, 20):
         run = momentum_replay(adjusted, POOL, BENCHMARK, cost_bps=cost, first_signal=first)
-        results[str(cost)] = compare(frames, POOL, BENCHMARK, run)
+        results[str(cost)] = experiment(frames, POOL, BENCHMARK, run)
     return results
 
 
@@ -69,14 +69,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--core-satellite", action="store_true", help="附加固定核心与卫星方案")
     args = parser.parse_args()
+    experiment = compare
+    if args.core_satellite:
+        from prism_trader.backtest.core_satellite import evaluate as experiment
     days = exchange_days("US", WINDOWS["early"][0], WINDOWS["late"][2])
     frames, hashes = load_market(args.folder, days)
     result = {"sha256": hashes}
     for name, (start, cutoff, end) in dict(WINDOWS, seen=(date(2019,1,1), None, date(2025,12,31))).items():
         subset = {s: f.loc[start:end] for s,f in frames.items()}
         first = next(day for day in days if day >= cutoff) if cutoff else None
-        result[name] = evaluate(subset, first)
+        result[name] = evaluate(subset, first, experiment=experiment)
     content = json.dumps(result, ensure_ascii=False, allow_nan=False)
     with args.output.open("x", encoding="utf8") as stream:
         stream.write(content)
