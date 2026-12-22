@@ -32,6 +32,7 @@ table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}td,th{
 <p><small>收盘时拟定目标，下一开盘才模拟成交。预算限制策略参与比例，最终仓位还受个股上限与策略留白影响。</small></p></section>
 <section><h2>风险与机会</h2><div id="risk"></div></section>
 </div>
+<section id="allocation"><h2>如果暂停落后的策略</h2><div id="sizing"></div></section>
 <section id="study"><h2>最近哪些策略在赚钱</h2><div id="strategies"></div></section>
 <section><div class="line"><h2>当时的选择，后来怎样了</h2><select id="horizon" aria-label="观察期"><option value="5">5 个交易日</option><option selected value="20">20 个交易日</option><option value="60">60 个交易日</option></select></div>
 <p><small>仅展示截至所选收盘已经到期的决策。三种方案从相同资产出发，模拟成交后保持不动。</small></p>
@@ -85,6 +86,25 @@ function show(i){
  const skipped=f.rows.filter(r=>r.vote>0 && r.target===0);
  if(skipped.length)add(el('risk'),'p',skipped.map(r=>r.symbol).join('、')+' 有策略支持，但本期基础目标仍为零。','delta');
  if(f.stress){add(el('risk'),'p','独立情景组合','delta');add(el('risk'),'p',f.stress)}
+ const life=f.lifecycle, sizing=el('sizing');
+ el('allocation').hidden=!life;sizing.replaceChildren();
+ if(life){
+  add(sizing,'p','独立实验组合 · 目标现金 '+pct(life.cash)+'　基础组合 '+pct(f.cash),'delta');
+  add(sizing,'p','已观察 '+life.count+' 个不重叠的 20 日区间，距下次评估还需 '+life.remaining+' 段。');
+  for(const [name,scale] of Object.entries(life.scales)){
+   const assessment=life.assessments[name];
+   add(sizing,'p',name+' 日动量 · '+(scale===0?'暂停':scale===.5?'减半':assessment?'正常':'观察中'),'delta');
+   if(assessment)add(sizing,'p',assessment.message);
+  }
+  const table=add(sizing,'table','');
+  const head=add(table,'tr','');
+  for(const v of ['标的','基础','按策略调整','等仓位对照'])add(head,'th',v);
+  for(const r of f.rows){
+   const tr=add(table,'tr','');
+   for(const v of [r.symbol,pct(r.target),pct(life.target[r.symbol]),pct(life.matched[r.symbol])])add(tr,'td',v);
+  }
+  add(sizing,'small','前 12 段维持原配置。此后每 3 段评估一次，暂停期间继续观察。等仓位对照按相同比例缩减所有标的，保持与实验组合相同的总目标仓位。');
+ }
  el('study').hidden=!f.note;el('strategies').replaceChildren();
  for(const [name,msg] of Object.entries(f.strategies))add(el('strategies'),'p',name.split(':')[1]+' 日动量 · '+msg);
  add(el('strategies'),'p',f.note||'');
