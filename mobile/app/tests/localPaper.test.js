@@ -78,3 +78,28 @@ test('retry only temporary failures with bounded foreground backoff',()=>{
     assert.equal(syncDue(session,true,true,now+ms),true);
   }
 });
+
+test('validate and explain signal snapshots without guessing legacy reasons',()=>{
+  const {fillExplanation}=require('../localPaper');
+  const f={...a.fills[0],date:'2020-03-02'};
+  const signal={date:'2020-02-28',reference:9,requested:4,rule:'ma_cross',fast:9,slow:8};
+  const ok=x=>validAccounts([{...a,fills:[{...f,signal:x}]}],now);
+  assert.ok(ok(signal));
+  assert.match(fillExplanation({...f,signal}),/快线 9 高于 慢线 8.*仅成交 2 股/);
+  assert.match(fillExplanation(f),/缺少信号/);
+  for(const bad of [{fast:7},{reference:-1},{requested:0},{date:f.date},{date:'2020-02-30'},
+      {rule:'text'},{rule:'low_vol_defense',weight:1.1}]) assert.equal(ok({...signal,...bad}),false);
+});
+
+test('fully exited accounts still have an offline review with actual evidence',()=>{
+  const {todayBrief}=require('../today');
+  const {landingTab}=require('../bridge');
+  const signal={date:'2020-01-02',reference:9,requested:2,rule:'low_vol_defense',weight:0};
+  const record={...a,positions:[],fills:[{...a.fills[0],side:'SELL',signal}]};
+  assert.ok(validAccounts([record],now));
+  const rows=todayBrief({local_paper:[record]},{positions:[],watch:[]},now,true);
+  assert.equal(rows.length,1);
+  assert.match(rows[0].explanation,/低波防守.*0.00%/);
+  assert.equal(landingTab({paired_paper:[record]},now),0);
+  assert.equal(landingTab({quotes:{stocks:[{status:'ok',expires_at:new Date(now+1000).toISOString()}]}},now),0);
+});

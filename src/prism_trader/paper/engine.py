@@ -58,6 +58,7 @@ class ExecutionPlan:
     receipts: list[OrderReceipt] = field(default_factory=list)
     fills: list[dict[str, Any]] = field(default_factory=list)  # 本次运行结算的待成交订单
     executed: bool = False
+    strategy_id: str = ""
 
 
 def _ma_cross_state(close: pd.Series, fast: int, slow: int) -> dict[str, Any] | None:
@@ -493,7 +494,7 @@ def plan_orders(
             if not sig["hold"] and cur_qty > 0:
                 intents.append(OrderIntent(
                     **common, side="SELL", quantity=cur_qty, target_quantity=0,
-                    reason=f"{hypothesis_id} 信号为空仓（收盘 {px:.2f} <= {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
+                    reason=f"{hypothesis_id} 信号为空仓（{params['fast_period']} 日均线 {sig['fast_ma']:.4f} <= {params['slow_period']} 日均线 {sig['slow_ma']:.4f}）",
                 ))
             elif sig["hold"] and cur_qty == 0:
                 fee_buf = 1.0 + risk_guard.config.fee_rate.get(mkt_code, 0.0015)
@@ -503,7 +504,7 @@ def plan_orders(
                     projected_buy_cash[mkt_code] -= qty * px * fee_buf
                     intents.append(OrderIntent(
                         **common, side="BUY", quantity=qty, target_quantity=qty,
-                        reason=f"{hypothesis_id} 信号为持有（收盘 {px:.2f} > {params['slow_period']} 日均线 {sig['slow_ma']:.2f}）",
+                        reason=f"{hypothesis_id} 信号为持有（{params['fast_period']} 日均线 {sig['fast_ma']:.4f} > {params['slow_period']} 日均线 {sig['slow_ma']:.4f}）",
                     ))
     else:
         # global_tsmom：首次建仓或每月初第一个交易日按目标权重先卖后买调仓
@@ -636,6 +637,7 @@ def plan_orders(
     return ExecutionPlan(
         hypothesis_id=hypothesis_id,
         strategy=spec.describe(params),
+        strategy_id=strategy_name,
         pool=pool.name,
         broker=broker.mode_label,
         account=account,
@@ -742,6 +744,14 @@ def execute_plan(
                 reasons=item.decision.failed_reasons,
             )
             continue
+        evidence = {}
+        if isinstance(broker, LocalPaperBroker):
+            sig = next(s for s in plan.signals if s["symbol"] == intent.symbol)
+            if plan.strategy_id == "ma_cross":
+                basis = dict(rule=plan.strategy_id, fast=sig["fast_ma"], slow=sig["slow_ma"])
+            else:
+                basis = dict(rule=plan.strategy_id, weight=sig["target_weight"])
+            evidence["basis"] = basis
         receipt = broker.submit_order(intent)
         plan.receipts.append(receipt)
         risk_guard.audit.append(
@@ -751,6 +761,7 @@ def execute_plan(
             broker=receipt.broker,
             fee=receipt.fee,
             status=receipt.status,
+            **evidence,
         )
 
     if isinstance(broker, LocalPaperBroker):

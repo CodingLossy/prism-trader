@@ -156,6 +156,16 @@ function Assistant({ data, now }) {
   </>;
 }
 
+function FillNote({row, s}) {
+  const [expanded, setExpanded] = useState(false);
+  return <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+    onPress={() => setExpanded(!expanded)} style={s.entry}>
+    <Text style={s.body}>{row.text}</Text>
+    <Text style={s.linkText}>{expanded ? '收起依据' : '查看成交依据 ›'}</Text>
+    {expanded && <Text style={s.note}>{row.explanation}</Text>}
+  </Pressable>;
+}
+
 function Today({ctx, offline, live}) {
   const {data, book, now, s, detail} = ctx;
   if (!live && !offline) return null;
@@ -168,7 +178,8 @@ function Today({ctx, offline, live}) {
         onPress={() => detail(row.symbol)}>
         <Text style={s.body}>{row.text} ›</Text>
         <Text style={s.note}>报价时间 {stamp(row.at)} · 仅反映价格变化</Text>
-      </Pressable> : <Text key={row.text} style={s.note}>{row.text}</Text>)}
+      </Pressable> : row.explanation ? <FillNote key={row.text} row={row} s={s}/> :
+        <Text key={row.text} style={s.note}>{row.text}</Text>)}
   </View>;
 }
 

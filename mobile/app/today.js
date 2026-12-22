@@ -1,3 +1,4 @@
+const {fillExplanation} = require('./localPaper');
 const {canonical, quote} = require('./portfolio');
 
 // Never persist the brief. Re-evaluate prices on every dashboard clock tick.
@@ -11,7 +12,7 @@ function todayBrief(data, book, now, offline) {
   for (const p of book.positions) add(p.symbol,'你的持仓');
   for (const a of accounts) for (const p of a.positions) add(p.symbol,a.id+' 模拟持仓');
   for (const name of book.watch) add(name,'你的自选');
-  if (!focus.size) return [];
+  if (!focus.size && !accounts.length) return [];
   const moves = [];
   let missing = 0, unknown = 0;
   for (const [symbol, reason] of focus) {
@@ -37,13 +38,15 @@ function todayBrief(data, book, now, offline) {
     lines.push({text:focus.size+' 只关注标的中，'+gaps.join('，')+'。'+
       (offline?'离线文件不会自动更新。':'数据不全，无法判断全部走势。')});
   }
-  if (!moves.length && missing && accounts.length) {
+  if (focus.size && !lines.length && !moves.length) {
+    lines.push({text:'关注的 '+focus.size+' 只标的中，报价较昨收涨跌均未达到 2%。'});
+  }
+  if (!moves.length && accounts.length) {
     const last = accounts.flatMap(a=>a.fills.map(f=>({...f,id:a.id})))
       .sort((a,b)=>b.date.localeCompare(a.date))[0];
     if (last) lines.push({text:'历史模拟 · '+last.date+' '+last.id+
-      (last.side==='BUY'?' 买入 ':' 卖出 ')+last.symbol+' '+last.quantity+' 股。'});
+      (last.side==='BUY'?' 买入 ':' 卖出 ')+last.symbol+' '+last.quantity+' 股。', explanation:fillExplanation(last)});
   }
-  if (!lines.length && !moves.length) lines.push({text:'关注的 '+focus.size+' 只标的中，报价较昨收涨跌均未达到 2%。'});
   return [...lines,...moves].slice(0,3);
 }
 module.exports = {todayBrief};

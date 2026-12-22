@@ -1,7 +1,7 @@
 import React, {useState} from 'react';
 import {Text, View} from 'react-native';
 import Svg, {Polyline} from 'react-native-svg';
-import {marketView} from './localPaper';
+import {marketView, fillExplanation} from './localPaper';
 
 const money = n => n == null ? '缺少报价' : n.toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:4});
 const time = t => t ? new Date(t).toLocaleString('zh-CN',{hour12:false}) : '无运行记录';
@@ -56,6 +56,7 @@ export default function LocalPaper({ctx}) {
       {account.fills.map((f,i) => <View key={i} style={s.entry}>
         <Text style={s.label}>{f.date}　{f.side === 'BUY' ? '买入' : '卖出'} {f.symbol}</Text>
         <Text style={s.note}>{f.quantity} 股 × {money(f.price)}　费用 {money(f.fee)} {f.symbol.endsWith('.HK') ? 'HKD' : 'USD'}</Text>
+        <Text style={s.note}>{fillExplanation(f)}</Text>
       </View>)}
       <Action title="收起模拟详情" onPress={() => setId(null)}/>
     </>}
