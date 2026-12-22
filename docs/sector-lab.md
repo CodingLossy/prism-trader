@@ -64,3 +64,22 @@ combined 先执行 gradual 的月度规则。若已经保留上月一半目标�
     uv run --frozen --with exchange-calendars python scripts/reentry_holdout.py INPUT holdout.json
 
 sessions 从首次成交日起计。annual 在年末收盘切分净值，下一年沿用上年持仓和成本基础。首年和末年可能不完整。differences 中 net 为组合方案减对照组的累计净收益，drawdown 为带负号的最大回撤之差，负值表示组合方案回撤更深。报告保留各期成交和输入摘要，便于核对。
+
+## 整股与卖款可用时间
+
+在项目根目录运行以下命令，使用 2007 年初至 2026 年 11 月底的专用六只 ETF CSV。沿用留出区间及原样本，所有研究账户从 10 万美元现金独立启动。
+
+    uv run --frozen --with exchange-calendars python scripts/execution_validation.py INPUT results.json
+
+文件名同留出检验。列为 trade_date、open、close、volume、adj_open、adj_close、split、dividend。原价用于成交、估值与股数，统一复权价用于信号。split 为当日股数倍数，无事件为 1。dividend 为按当时股数口径的每股分派，无事件为 0。按交易日历、开收盘复权比例及隐含分派复核，分派差额超过一美分拒绝输入。输出记录输入摘要及逐次成交汇总。
+
+| 模式 | 买卖与资金假设 |
+|---|---|
+| fractional | 允许碎股，卖款当场可用 |
+| whole | 按开盘价将目标股数向下取整，卖款当场可用 |
+| delayed | 整股，卖款次日开盘才可用，未买到的部分放弃 |
+| retry | 与 delayed 一致，但次日按未买到的股数补一次，新的调仓信号优先 |
+
+卖款和分派在锁定期间计入净值，不能用于当次买入。现金不足时按统一比例缩小所有买单再向下取整，不按代码抢占资金。补单遇拆股同步换算，补单剩余部分不再顺延。收盘不强制平仓。比较时用当前实验的碎股组作参考，避免把现金分红与复权再投资差异算作整股成本。
+
+拆股在开盘前处理。普通分红简化为除息日确认、下一交易日可用，不等同实际支付日。针对 Yahoo 数据的 XLF 2016-09-19 事件，用 [公开披露的 XLRE 分派比例](https://www.sec.gov/Archives/edgar/data/886982/000110465916148813/a16-17821_38424b3.htm) 0.139146 乘 XLRE 当日开盘价 31.99 美元估算现金等值，不增加 XLF 股数。其他非整数事件须另行核对。未模拟支付日价格、税费、成交队列和券商特定购买力规则。所有条件均为研究假设，不改变模拟账户设置。
