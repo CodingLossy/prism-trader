@@ -11,6 +11,7 @@ import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
 import {advanceSession, eventKey, mark} from './todaySession';
+import {replayCard} from './replay';
 import {todayBrief} from './today';
 import SnapshotReview from './SnapshotReview';
 import CloudScreen from './CloudScreen';
@@ -188,6 +189,21 @@ function FillNote({row, s}) {
     <Text style={s.body}>{row.text}</Text>
     <Text style={s.linkText}>{expanded ? '收起依据' : '查看成交依据 ›'}</Text>
     {expanded && <Text style={s.note}>{row.explanation}</Text>}
+  </Pressable>;
+}
+
+function HistoryCard({daily, now}) {
+  const s = useStyles();
+  const [expanded, setExpanded] = useState(false);
+  const card = replayCard(daily, now);
+  if (!card) return null;
+  return <Pressable accessibilityRole="button" accessibilityState={{expanded}}
+    style={s.entry} onPress={() => setExpanded(!expanded)}>
+    <Text style={s.label}>{card.title}</Text>
+    <Text style={s.body}>{card.change}</Text>
+    <Text style={s.warning}>仅观察 · 未准入模拟，不能解除熔断</Text>
+    {expanded && card.details.map(line => <Text key={line} style={s.note}>{line}</Text>)}
+    <Text style={s.linkText}>{expanded ? '收起回测依据' : '查看条件与证据 ›'}</Text>
   </Pressable>;
 }
 
@@ -422,6 +438,7 @@ function Desk() {
       </>}
       {tab === 0 && <>
         <Today ctx={ctx} live={live} offline={offline}/>
+        <HistoryCard key={data.daily.at} daily={data.daily} now={now}/>
         {offline && <SnapshotReview ctx={ctx} stamp={stamp} open={open}/>}
         {!demoOnly && !live && !offline && guide && <View style={s.guide}>
           <Text style={s.symbol}>从哪里开始？</Text>

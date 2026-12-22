@@ -33,6 +33,36 @@ def read(path):
     return json.loads(raw.decode("utf-8-sig"))
 
 
+def decision_snapshot(research, seen):
+    """Keep arbitrary report text, positions and identifiers off the phone."""
+    if not isinstance(research, dict) or "snapshot" not in research:
+        return {}
+    try:
+        row = research["snapshot"]
+        day = date.fromisoformat(research["session"])
+        market, count = research["market"], research["count"]
+        if (market not in ("US", "HK") or day > seen.astimezone(mobile.BJ).date()
+                or type(count) is not int or count < 0 or type(row["synthetic"]) is not bool):
+            return {}
+        values = {k: row[k] for k in ("budget", "cash", "breadth", "benchmark")}
+        if (any(type(v) not in (int, float) or not math.isfinite(v) for v in values.values())
+                or row["budget"] not in (0, .5, 1) or not 0 <= row["breadth"] <= 1
+                or not 1 - row["budget"] - 1e-9 <= row["cash"] <= 1 or row["cash"] < 0
+                or (row["budget"] == 0) != (row["benchmark"] <= 0 or row["breadth"] < .4)
+                or (row["budget"] == 1 and row["breadth"] < .6)):
+            return {}
+        if "previous" in row:
+            previous = date.fromisoformat(row["previous"])
+            old = row["prior_budget"]
+            if previous >= day or type(old) not in (int, float) or old not in (0, .5, 1):
+                return {}
+            values.update(previous=previous.isoformat(), prior_budget=old)
+        return dict(replay=dict(session=day.isoformat(), market=market, count=count,
+                                synthetic=row["synthetic"], **values))
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {}
+
+
 def daily(folder, now):
     files = [p for p in folder.glob("????-??-??.json") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.stem)]
     if not files:
@@ -44,12 +74,13 @@ def daily(folder, now):
     seen = datetime.fromisoformat(data["as_of"])
     if seen > now or type(data["halted"]) is not bool:
         raise ValueError("invalid daily metadata")
+    history = decision_snapshot(data.get("research"), seen)
     if not data.get("expires_at"):
-        return dict(status="unverified", at=seen.isoformat())
+        return dict(status="unverified", at=seen.isoformat(), **history)
     expiry = datetime.fromisoformat(data["expires_at"])
     if expiry > seen + TTL:
         raise ValueError("invalid expiry")
-    out = dict(at=seen.isoformat(), expires_at=expiry.isoformat(), halted=data["halted"])
+    out = dict(at=seen.isoformat(), expires_at=expiry.isoformat(), halted=data["halted"], **history)
     if expiry <= now:
         return dict(out, status="expired")
     markets = {}

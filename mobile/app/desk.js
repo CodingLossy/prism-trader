@@ -11,7 +11,10 @@ function sample(now = Date.now()) {
     ({ symbol, score, change_20_pct, price, change_pct, strengths: [strength], risks: [risk], event }));
   return {
     schema: 'prism.desk.v1', generated: at, study: require('./study').demoStudy(at, expires_at),
-    daily: { ...base, halted: false, markets: {
+    daily: { ...base, halted: false,
+      replay: {session: at.slice(0,10), market: 'US', synthetic: true, count: 7,
+        budget: 0, cash: 1, breadth: .2, benchmark: -.012},
+      markets: {
       US: { status: 'ok', rows: rows.slice(0, 2).map((r, i) => ({...r, rank: i + 1})) },
       HK: { status: 'ok', rows: [{...rows[2], rank: 1}] },
     } },
