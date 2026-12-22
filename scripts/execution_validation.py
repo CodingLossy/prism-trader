@@ -69,11 +69,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--core-satellite", action="store_true", help="附加固定核心与卫星方案")
+    experiments = parser.add_mutually_exclusive_group()
+    experiments.add_argument("--risk-balance", action="store_true", help="对照相同仓位下的风险分配")
+    experiments.add_argument("--core-satellite", action="store_true", help="附加固定核心与卫星方案")
     args = parser.parse_args()
     experiment = compare
     if args.core_satellite:
         from prism_trader.backtest.core_satellite import evaluate as experiment
+    elif args.risk_balance:
+        from prism_trader.backtest.risk_balance import evaluate as experiment
     days = exchange_days("US", WINDOWS["early"][0], WINDOWS["late"][2])
     frames, hashes = load_market(args.folder, days)
     result = {"sha256": hashes}
