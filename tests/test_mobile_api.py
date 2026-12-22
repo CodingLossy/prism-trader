@@ -112,6 +112,17 @@ def test_client_reads_export_and_https_with_same_freshness(root, monkeypatch):
       const auth = connection(process.argv[1], 'a'.repeat(40));
       const result = await requestSummary(fetch, auth);
       assert.deepEqual(result, file);
+      const sessionData = require('./todaySession').advanceSession(auth,result,now);
+      const refresh = async (url, options) => {
+        assert.match(options.headers['X-Prism-Sync'],/^v1[.]/);
+        const response = await fetch(url,options);
+        const packet = await response.clone().json();
+        assert.equal(packet.base,options.headers['X-Prism-Sync']);
+        assert.ok(packet.reuse.includes('daily') && packet.reuse.includes('watch'));
+        assert.ok(!packet.data.daily && !packet.data.watch);
+        return response;
+      };
+      assert.deepEqual(await requestSummary(refresh,sessionData),file);
       assert.equal(landingTab(result, now), 0);
       assert.equal(landingTab(file, now + 3600000), 'health');
       await assert.rejects(requestSummary(fetch, {...auth, key: 'b'.repeat(40)}), {message: 'auth'});

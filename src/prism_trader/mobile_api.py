@@ -335,6 +335,8 @@ def handler(root, token, study_provider=None, pairing=None, accounts=None, *, pa
         codes.append(code)
     if (token or (pairing is None and accounts is None)) and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise ValueError("PRISM_MOBILE_TOKEN must be 32-128 URL-safe characters")
+    from prism_trader.mobile_sync import transfer
+    sync_key = secrets.token_bytes(32)
     home = render().encode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -405,6 +407,11 @@ def handler(root, token, study_provider=None, pairing=None, accounts=None, *, pa
                 if feed:
                     data["paired_quotes"] = {"account": account_id, **feed}
                     data["generated"] = datetime.now(mobile.BJ).isoformat()
+            versions = self.headers.get_all("X-Prism-Sync", [])
+            if len(versions) == 1 and len(encode(data).encode()) <= MAX_TRANSFER:
+                packet = transfer(data, versions[0], auth, sync_key)
+                if packet is not data and len(encode(packet).encode()) <= MAX_TRANSFER:
+                    data = packet
             return self.reply(200, data)
 
     class PairingHandler(Handler):
