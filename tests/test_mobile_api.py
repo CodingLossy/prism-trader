@@ -344,7 +344,11 @@ def test_local_paper_export_only(tmp_path):
     path.write_text(json.dumps(account))
     fill = dict(broker="local", hypothesis_id="H111", event="order_filled", symbol="ABC.US",
                 side="BUY", quantity=1, price=10, fee=0, fill_date="2026-12-10", order_id="do-not-copy")
-    rows = [dict(fill, price=i+1) for i in range(31)]
+    rows = [dict(fill, price=i+1) for i in range(30)]
+    order = dict(fill, event="order_submitted", trade_date="2026-12-09", quantity=2, ref_price=30,
+                 reason="do-not-copy", basis=dict(rule="global_tsmom", weight=.2, note="do-not-copy"))
+    rows.extend([order, dict(order, hypothesis_id="H222", basis=dict(rule="low_vol_defense", weight=.8)),
+                 dict(fill, trade_date=order["trade_date"], ref_price=30, requested_quantity=2, price=31)])
     rows.extend([dict(fill, broker="longbridge-paper"), dict(fill, hypothesis_id="H222"),
                  dict(fill, event="paper_run", at=NOW.isoformat())])
     for value in (120, 140):
@@ -360,6 +364,9 @@ def test_local_paper_export_only(tmp_path):
     assert record["pending"] == 1 and record["last_run"] == NOW.isoformat()
     assert record["fill_count"] == 31 and len(record["fills"]) == 30
     assert record["fills"][0]["price"] == 31
+    assert record["fills"][0]["signal"] == dict(date="2026-12-09", reference=30, requested=2,
+                                                 rule="global_tsmom", weight=.2)
+    assert "signal" not in record["fills"][1]
     assert record["positions"] == [dict(symbol="ABC.US", quantity=2, cost=8)]
     assert json.loads(path.read_text()) == account
     bad = tmp_path / "bad.prism.json"

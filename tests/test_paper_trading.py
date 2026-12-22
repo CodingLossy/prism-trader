@@ -141,6 +141,12 @@ def test_dry_run_then_execute_and_idempotency(paper_env):
         live = execute_plan("P001", store=store, ledger=ledger, broker=broker, risk_guard=guard,
                             pools_file=pools, execute=True, now_utc=now_utc)
         assert live.executed and len(live.receipts) == 3
+        submitted = [r for r in audit.entries() if r["event"] == "order_submitted"]
+        assert len(submitted) == 3
+        for order in submitted:
+            assert order["basis"]["rule"] == "ma_cross"
+            assert order["basis"]["fast"] > order["basis"]["slow"]
+            assert "收盘 " not in order["reason"]
         assert all(r.status == "PENDING_NEXT_OPEN" for r in live.receipts)
         snap = broker.snapshot({})
         assert snap.positions == {} and len(snap.pending_orders) == 3

@@ -238,6 +238,8 @@ async function readPickedFile(file, cache, name) {
 }
 
 function landingTab(data, now) {
+  if (data.paired_paper?.length || data.quotes?.stocks?.some(r =>
+    r.status === 'ok' && Date.parse(r.expires_at) > now)) return 0;
   if (['US','HK'].some(code => {
     const row = data.close_briefs?.[code];
     return validBrief(row, timestamp(data.generated)) && fresh(row, now);

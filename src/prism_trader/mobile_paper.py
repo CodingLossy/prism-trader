@@ -48,6 +48,30 @@ def project(base, code, now):
     }
 
 
+def fill_context(row, submitted, day):
+    """Expose a numeric signal trace only. Never export order IDs or free text."""
+    if not {"trade_date", "ref_price", "requested_quantity"} <= row.keys():
+        return {}
+    signal = date.fromisoformat(row["trade_date"])
+    requested = number(row["requested_quantity"], quantity=True)
+    price = number(row["ref_price"])
+    require(signal < day and requested >= row["quantity"] and price > 0)
+    trace = dict(date=signal.isoformat(), reference=price, requested=requested)
+    if submitted and all(submitted.get(k) == row[k] for k in
+                         ("symbol", "side", "trade_date", "ref_price")) and submitted["quantity"] == requested:
+        basis = submitted["basis"]
+        rule = basis["rule"]
+        if rule == "ma_cross":
+            fast, slow = number(basis["fast"]), number(basis["slow"])
+            require(fast > 0 and slow > 0)
+            trace.update(rule=rule, fast=fast, slow=slow)
+        elif rule in ("global_tsmom", "low_vol_defense"):
+            weight = number(basis["weight"])
+            require(weight <= 1)
+            trace.update(rule=rule, weight=weight)
+    return {"signal": trace}
+
+
 def paper_accounts(root, codes, now):
     if not 1 <= len(codes) <= 10 or len(set(codes)) != len(codes) or not all(
             re.fullmatch(r"H[0-9]{3,6}", code) for code in codes):
@@ -57,12 +81,18 @@ def paper_accounts(root, codes, now):
     try:
         require(not any(p.is_symlink() for p in (base.parent, base, base / "accounts", audit)))
         accounts = {code: project(base, code, now) for code in codes}
+        pending = {}
         with audit.open(encoding="utf8") as stream:
             for line in stream:
                 row = json.loads(line)
                 account = accounts.get(row.get("hypothesis_id"))
                 if not account or row.get("broker") != "local":
                     continue
+                key = (account["id"], row.get("order_id"))
+                if row.get("event") == "order_submitted" and key[1] and row.get("basis"):
+                    pending[key] = row
+                if row.get("event") == "order_cancelled":
+                    pending.pop(key, None)
                 if row.get("event") == "paper_close":
                     for market, points in account["history"].items():
                         mark = row["markets"].get(market)
@@ -85,6 +115,7 @@ def paper_accounts(root, codes, now):
                     "date": day.isoformat(), "symbol": symbol(row["symbol"]), "side": row["side"],
                     "quantity": number(row["quantity"], quantity=True),
                     "price": number(row["price"]), "fee": number(row["fee"]),
+                    **fill_context(row, pending.pop(key, None), day),
                 })
                 account["fill_count"] += 1
         return [dict(a, fills=list(a["fills"])) for a in accounts.values()]
