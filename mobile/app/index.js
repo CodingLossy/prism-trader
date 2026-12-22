@@ -10,6 +10,7 @@ import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
+import {advanceSession, eventKey, mark} from './todaySession';
 import {todayBrief} from './today';
 import SnapshotReview from './SnapshotReview';
 import CloudScreen from './CloudScreen';
@@ -39,6 +40,30 @@ function Action({ title, onPress, selected, disabled, compact }) {
       [s.action, compact && {paddingHorizontal:5}, selected && s.selected, (pressed || disabled) && {opacity: 0.55}]}>
     <Text style={[s.label, selected && {color: 'white'}]}>{title}</Text>
   </Pressable>;
+}
+
+function renderFeedback(rows, ctx, renderRow) {
+  return <FeedbackRows rows={rows} ctx={ctx}>{renderRow}</FeedbackRows>;
+}
+
+function FeedbackRows({rows, ctx, children}) {
+  const {s, feedback, previous, book} = ctx;
+  const [, redraw] = useState(0);
+  const prior = previous && todayBrief(previous.data, book, previous.received, false);
+  const unchanged = prior && rows.length === prior.length &&
+    rows.every((row,i) => eventKey(row) === eventKey(prior[i]));
+  return <>
+    {unchanged && <Text style={s.note}>与上一份快照相比，关注内容没有变化。</Text>}
+    {rows.map(row => <View key={eventKey(row)}>
+      {children(row)}
+      <View style={s.row}>
+        {['有用','没看懂','无关'].map(label =>
+          <Action compact key={label} title={label} selected={feedback.get(eventKey(row)) === label}
+            onPress={() => { mark(feedback,row,label); redraw(n => n+1); }}/>)}
+      </View>
+    </View>)}
+    <Text style={s.note}>反馈仅本次连接可见，再点可取消，不上传。</Text>
+  </>;
 }
 
 function Research({ daily, now, write }) {
@@ -173,7 +198,7 @@ function Today({ctx, offline, live}) {
   if (!rows.length) return null;
   return <View style={s.guide}>
     <Text style={s.symbol}>{offline ? '离线回顾' : '今日关注'}</Text>
-    {rows.map(row => row.symbol ?
+    {renderFeedback(rows, ctx, row => row.symbol ?
       <Pressable key={row.symbol} accessibilityRole="button" style={s.entry}
         onPress={() => detail(row.symbol)}>
         <Text style={s.body}>{row.text} ›</Text>
@@ -246,6 +271,7 @@ function Desk() {
   const scope = storageScope(session.current);
   const local = useBook(scope, session.current?.book);
   const ctx = {...local, s, Action, data, now, live, offline, demoOnly,
+    feedback:session.current?.feedback, previous:session.current?.snapshots?.[1],
     connect: () => open('connection'),
     detail: symbol => open(1, symbol), discover: () => open(1),
     position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
@@ -283,7 +309,7 @@ function Desk() {
     try {
       const result = await require('./pickSnapshot').pickSnapshot();
       if (!result || pending.current !== controller) return;
-      session.current = {offline: true, book: {current:null}, journal: {current:null}};
+      session.current = {offline: true, feedback:new Map(), book: {current:null}, journal: {current:null}};
       setNow(Date.now());
       setData(result);
       open(0);
@@ -322,11 +348,11 @@ function Desk() {
       const result = await requestSummary(fetch, auth, controller.signal);
       if (pending.current !== controller) return;
       if (!session.current) open(landingTab(result, Date.now()));
-      session.current = {...auth, syncedAt:Date.now(), retryAt:null, retryDelay:0};
+      session.current = advanceSession(auth, result, Date.now());
       setNow(Date.now());
       setData(result);
     } catch (err) {
-      const messages = {device: '请填写设备名称。', pair: '配对码无效、已使用或已过期，请检查服务配对设置。', auth: '令牌无效或会话已过期。',
+      const messages = {rollback:'收到更早的快照，已保留当前版本。', device: '请填写设备名称。', pair: '配对码无效、已使用或已过期，请检查服务配对设置。', auth: '令牌无效或会话已过期。',
         http: '服务未返回快照，请检查代理路径。',
         snapshot: '服务返回的快照格式异常。', clock: '请核对两台设备的时间。', size: '快照超过 2 MiB。'};
       if (pending.current !== controller) return;
