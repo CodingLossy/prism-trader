@@ -47,7 +47,7 @@ jobs:
         run: uv run --frozen --with trustme python -m pytest -q tests/test_research_https.py tests/test_mobile_api.py
       - name: Test read-only research commands
         run: >-
-          uv run --frozen python -m pytest -q tests/test_radar.py tests/test_analog.py tests/test_sector_lab.py tests/test_strategy_monitor.py
+          uv run --frozen python -m pytest -q tests/test_radar.py tests/test_analog.py tests/test_sector_lab.py tests/test_strategy_monitor.py tests/test_lifecycle.py
           tests/test_portfolio.py tests/test_event_study.py tests/test_insights.py tests/test_mcp_server.py
           tests/test_mobile_study.py tests/test_daily_source.py tests/test_byok.py tests/test_daily_agent.py
           tests/test_agent_paper.py tests/test_agent_validation.py tests/test_agent_review.py tests/test_reversal_lab.py tests/test_market_review.py

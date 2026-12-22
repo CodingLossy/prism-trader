@@ -13,6 +13,7 @@ from prism_trader.paper.position_review import review_positions
 from prism_trader.paper.attribution import attribution, evidence
 from prism_trader.paper.decision import decide
 from prism_trader.paper.stress import stress_decision
+from prism_trader.paper.lifecycle import Lifecycle
 
 
 def _rebalance(nav, current, weights, prices, cost_bps):
@@ -26,7 +27,7 @@ def _rebalance(nav, current, weights, prices, cost_bps):
     return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee, traded
 
 
-def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_limit=None):
+def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_limit=None, lifecycle=False):
     """Fractional research portfolios, rebalance only on supplied decision dates."""
     if not isfinite(cost_bps) or not 0 <= cost_bps <= 100:
         raise ValueError("单边费用须在 0 至 100 个基点之间")
@@ -50,6 +51,9 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
     names = ["dynamic", "static", "benchmark", "cash", *("strategy:"+k for k in first)]
     if loss_limit is not None:
         names.append("stress")
+    tracker = Lifecycle(first) if lifecycle else None
+    if tracker:
+        names.extend(("lifecycle", "matched"))
     cash = dict.fromkeys(names, 1.)
     units = {k: {} for k in names}
     curves = {k: [1.] for k in names}
@@ -94,6 +98,8 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
             reviews.append(dict(signal=signal, horizon=horizon, as_of=day.isoformat(),
                                 execution=opens.index[entry].isoformat(), positions=positions,
                                 trials=trials, **outcomes))
+            if tracker:
+                tracker.observe(reviews[-1])
         for name in names:
             curves[name].append(float(value(name, prices)))
         if day not in snapshots:
@@ -114,6 +120,14 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
                 raise ValueError(stress["message"])
             plan["stress"] = stress
             pending["stress"] = stress["target"]
+        if tracker:
+            plan["lifecycle"] = tracker.allocation(plan)
+            pending["lifecycle"] = plan["lifecycle"]["target"]
+            # Match risky exposure at the next open without picking individual sleeves.
+            original = fsum(row["target"] for row in plan["positions"].values())
+            ratio = fsum(pending["lifecycle"].values()) / original if original else 0.
+            pending["matched"] = {s: row["target"] * ratio for s, row in plan["positions"].items()}
+            plan["lifecycle"]["matched"] = pending["matched"]
         plan["execution"] = None
         plan["evidence"] = evidence(reviews)
         log.append(plan)
@@ -154,7 +168,7 @@ def demo(*, cost_bps=10):
         snapshots[day] = group
     return dict(source="合成行情示例，不代表真实表现",
                 **replay(opens, closes, snapshots, benchmark, universe,
-                         cost_bps=cost_bps, loss_limit=.03))
+                         cost_bps=cost_bps, loss_limit=.03, lifecycle=True))
 
 
 if __name__ == "__main__":
