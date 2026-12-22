@@ -8,14 +8,20 @@ from prism_trader.paper.market_review import timeline
 from prism_trader.paper.shadow import demo
 
 
-def render():
+def render(run=None):
     history = ()
-    run = demo()
+    historical = run is not None
+    if not historical:
+        run = demo()
     if find_spec("prism_trader.paper.strategy_monitor"):
         from prism_trader.paper.strategy_monitor import monitor
         history = monitor(run)
     data = json.dumps(timeline(run, history), ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
-    return Path(__file__).with_suffix(".html").read_text(encoding="utf8").replace("__REPLAY__", data)
+    template = Path(__file__).with_suffix(".html").read_text(encoding="utf8")
+    if historical:
+        template = template.replace("合成行情 · 离线研究", "历史回测 · 美股行业 ETF")
+        template = template.replace("合成行情仅供流程验收", "输入为本地复权日线，未经独立交叉核验")
+    return template.replace("__REPLAY__", data)
 
 
 if __name__ == "__main__":

@@ -171,6 +171,12 @@ def demo(*, cost_bps=10):
     benchmark = "SPY.US"
     bars = {s: demo_daily_bars(s, date(2020, 1, 1), date(2025, 12, 31)).set_index("trade_date")
             for s in [*universe, benchmark]}
+    return dict(source="合成行情示例，不代表真实表现",
+                **momentum_replay(bars, universe, benchmark, cost_bps=cost_bps))
+
+
+def momentum_replay(bars, universe, benchmark, *, cost_bps=10):
+    """Replay both fixed momentum sleeves on aligned date-indexed frames."""
     opens, closes = [pd.DataFrame({s: f[col] for s, f in bars.items()}) for col in ("open", "close")]
     snapshots = {}
     for i in range(126, len(closes)):
@@ -183,9 +189,8 @@ def demo(*, cost_bps=10):
             top = scores.nlargest(3).index
             group[str(days)] = {s: .32 if s in top else 0. for s in universe}
         snapshots[day] = group
-    return dict(source="合成行情示例，不代表真实表现",
-                **replay(opens, closes, snapshots, benchmark, universe,
-                         cost_bps=cost_bps, loss_limit=.03, lifecycle=True, diagnostics=True))
+    return replay(opens, closes, snapshots, benchmark, universe, cost_bps=cost_bps,
+                  loss_limit=.03, lifecycle=True, diagnostics=True)
 
 
 if __name__ == "__main__":
