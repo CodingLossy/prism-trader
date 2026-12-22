@@ -167,3 +167,36 @@ def test_decision_brief_cash_and_invalid_budget(tmp_path):
     replay["decisions"][-1]["budget"] = 1
     brief.attach_replay(report, write(tmp_path, replay))
     assert report["research"]["items"] == []
+
+
+@pytest.mark.parametrize("active", [True, False, None])
+def test_daily_preserves_halt_when_screening_fails(tmp_path, monkeypatch, active):
+    import pandas as pd
+    from prism_trader.ops.daily import run_daily
+    from prism_trader import mobile_api
+
+    paper = tmp_path / "paper"
+    paper.mkdir()
+    (paper / "kill_switch.json").write_text("{" if active is None else json.dumps({"active": active}))
+    folder = tmp_path / "daily"
+    def missing_screen(_folder):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(brief, "latest", missing_screen)
+    result = run_daily(db_path=tmp_path / "bars.duckdb", ledger_path=tmp_path / "ledger.jsonl",
+                       paper_dir=paper, risk_file=Path("config/risk.toml"), fetcher=None, extra_pools=(),
+                       hypotheses=[], now_utc=pd.Timestamp(NOW), report_dir=folder)
+    assert result.brief["halted"] is active and not result.brief["candidates"]
+    assert brief.headline(result.brief) in (folder / "2026-12-12.html").read_text(encoding="utf8")
+    phone = mobile_api.daily(folder, NOW)
+    assert "markets" not in phone
+    if active is None:
+        assert "状态未知" in result.text() and phone["reason"] == "risk_unavailable"
+    else:
+        assert phone["status"] == "unverified" and phone["halted"] is active
+
+
+def test_unknown_halt_blocks_otherwise_valid_screen(tmp_path):
+    report = brief.build(write(tmp_path, packet()), NOW, halted=None)
+    assert not report["markets"] and not report["candidates"]
+    assert "状态未知" in brief.headline(report)
