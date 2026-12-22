@@ -72,11 +72,13 @@ def daily(folder, now):
         return dict(status="invalid", reason="brief_missing")
     data = report["brief"]
     seen = datetime.fromisoformat(data["as_of"])
-    if seen > now or type(data["halted"]) is not bool:
+    if seen > now or (data["halted"] is not None and type(data["halted"]) is not bool):
         raise ValueError("invalid daily metadata")
     history = decision_snapshot(data.get("research"), seen)
+    if data["halted"] is None:
+        return dict(status="invalid", reason="risk_unavailable", at=seen.isoformat(), **history)
     if not data.get("expires_at"):
-        return dict(status="unverified", at=seen.isoformat(), **history)
+        return dict(status="unverified", at=seen.isoformat(), halted=data["halted"], **history)
     expiry = datetime.fromisoformat(data["expires_at"])
     if expiry > seen + TTL:
         raise ValueError("invalid expiry")

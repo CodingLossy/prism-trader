@@ -505,11 +505,20 @@ def run_daily(
                                          verify_moves=verify_screen_moves)
         else:
             snapshot = brief.latest(folder)
-        as_of = now.to_pydatetime() if now_utc is not None else pd.Timestamp.now(tz="UTC").to_pydatetime()
-        report.brief = brief.build(snapshot, as_of, report.forward, ks.status()["active"], db_path.parent)
     except Exception as exc:
         report.add("警告", "研究简报", f"无法生成排名（{type(exc).__name__}）")
-        report.brief = brief.build(None, now.to_pydatetime(), report.forward)
+    # Screening and risk status have independent failure modes.
+    try:
+        halted = ks.status()["active"]
+    except Exception as exc:
+        halted = None
+        report.add("警告", "研究简报", f"无法读取模拟盘熔断状态（{type(exc).__name__}）")
+    as_of = now.to_pydatetime() if now_utc is not None else pd.Timestamp.now(tz="UTC").to_pydatetime()
+    try:
+        report.brief = brief.build(snapshot, as_of, report.forward, halted, db_path.parent)
+    except Exception as exc:
+        report.add("警告", "研究简报", f"无法复核排名（{type(exc).__name__}）")
+        report.brief = brief.build(None, as_of, report.forward, halted)
     brief.attach_replay(report.brief, replay_path)
     if report.brief.get("markets") and snapshot is not None:
         from prism_trader.cohorts import archive

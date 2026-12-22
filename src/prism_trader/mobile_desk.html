@@ -74,6 +74,8 @@ function draw(){
   add(panel,"p","状态取决于快照时效和完整性。休市时也可能过期。","muted");return
  }
  const source=view===0?d:w;
+ if(view===0&&d.reason==="risk_unavailable")add(panel,"p","日报生成时无法核对熔断状态，暂停候选。","warn");
+ if(view===0&&d.halted&&!["ok","partial"].includes(status(d)))add(panel,"p","日报记录 · "+fmt(d.at)+" 模拟盘熔断，当前状态需重新核对。","warn");
  if(!["ok","partial"].includes(status(source))){add(panel,"h2",names[status(source)],"warn");add(panel,"p","暂停显示该来源的数据，请检查采集与日报。","muted");return}
  if(view===0){
   const groups=Object.entries(d.markets),n=groups.flatMap(([,g])=>g.rows).filter(r=>r.candidate).length;

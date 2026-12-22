@@ -108,6 +108,9 @@ def build(path, now, forward=None, halted=False, data_dir=None):
     result = dict(as_of=now.astimezone(BJ).isoformat(), signals=forward.get("signals"),
                   settlement_issues=len(forward.get("issues", [])), halted=halted,
                   markets={}, candidates=[], state="没有筛选快照")
+    if halted is None:
+        result["state"] = "熔断状态未知，暂停复核排名"
+        return result
     if path is None:
         return result
     try:
@@ -152,6 +155,8 @@ def build(path, now, forward=None, halted=False, data_dir=None):
 
 
 def headline(data):
+    if data["halted"] is None:
+        return "模拟盘熔断状态未知，暂停列出候选"
     if data["halted"]:
         return "模拟盘已熔断，暂停列出候选"
     if data["candidates"]:
