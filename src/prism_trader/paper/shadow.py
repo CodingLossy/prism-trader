@@ -9,6 +9,7 @@ from statistics import fmean
 import numpy as np
 import pandas as pd
 
+from prism_trader.paper.position_review import review_positions
 from prism_trader.paper.attribution import attribution, evidence
 from prism_trader.paper.decision import decide
 
@@ -78,13 +79,15 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
             log[-1]["execution"] = day.isoformat()
             for horizon in (5, 20, 60):
                 checkpoints.setdefault(i + horizon - 1, []).append(
-                    (log[-1]["session"], horizon, nav_before, frozen))
+                    (log[-1]["session"], horizon, nav_before, frozen, i))
             pending = {}
         prices = closes.iloc[i]
-        for signal, horizon, base, frozen in checkpoints.pop(i, []):
+        for signal, horizon, base, frozen, entry in checkpoints.pop(i, []):
             trials = attribution(frozen, prices, base)
+            positions = review_positions(frozen, opens.iloc[entry], prices, base, cost_bps)
             outcomes = {k: trials[k]["net"] for k in ("chosen", "unchanged", "ungated")}
             reviews.append(dict(signal=signal, horizon=horizon, as_of=day.isoformat(),
+                                execution=opens.index[entry].isoformat(), positions=positions,
                                 trials=trials, **outcomes))
         for name in names:
             curves[name].append(float(value(name, prices)))

@@ -58,7 +58,7 @@ jobs:
       - run: npm audit --audit-level=moderate
         working-directory: mobile/app
       - name: Verify the journal backup and review contract
-        run: uv run --frozen python -m pytest -q tests/test_journal_review.py
+        run: uv run --frozen python -m pytest -q tests/test_journal_review.py tests/test_position_review.py
       - name: Check signed APK upgrades with disposable certificates
         run: |
           test -d "$ANDROID_HOME/build-tools"
