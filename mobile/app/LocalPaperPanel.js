@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {Text, View} from 'react-native';
 import Svg, {Polyline} from 'react-native-svg';
+import {canonical} from './portfolio';
 import {marketView, fillExplanation} from './localPaper';
 
 const money = n => n == null ? '缺少报价' : n.toLocaleString('zh-CN',{minimumFractionDigits:2, maximumFractionDigits:4});
@@ -22,15 +23,15 @@ function ClosingHistory({rows, s}) {
   </View>;
 }
 
-export default function LocalPaper({ctx}) {
+export default function LocalPaper({ctx, selected}) {
   const {data, s, Action, now} = ctx;
-  const [id, setId] = useState(null);
+  const [id, setId] = useState(selected || null);
   const accounts = data.local_paper || data.paired_paper;
   if (!accounts) return null;
   const account = accounts.find(a => a.id === id);
   return <View style={[s.guide,{marginBottom:16}]}>
     <Text style={s.symbol}>本地模拟策略 · 只读</Text>
-    <Text style={s.note}>{data.paired_paper ? '来自已配对私人服务' : '来自离线文件'}，非实盘。点击策略查看或收起详情。</Text>
+    <Text style={s.note}>{data.paired_paper ? '来自已配对私人服务' : ctx.offline ? '来自离线文件' : '虚构演示账户'}，非实盘。点击策略查看或收起详情。</Text>
     {accounts.map(a => <View key={a.id}>
       <Action selected={id===a.id} title={a.id+'　持仓 '+a.positions.length+'　成交 '+a.fill_count+'　挂单 '+a.pending}
         onPress={() => setId(id===a.id ? null : a.id)}/>
@@ -47,7 +48,7 @@ export default function LocalPaper({ctx}) {
           <Text style={s.body}>估算权益 {money(v.equity)}</Text>
           {!!v.missing && <Text style={s.warning}>{v.missing} 只缺有效报价，暂停该市场合计估值。</Text>}
           {v.rows.map(p => <View key={p.symbol} style={s.entry}>
-            <Text style={s.symbol}>{p.symbol}　{p.shares} 股</Text>
+            <Action title={p.symbol+'　'+p.shares+' 股 · 查看行情'} onPress={() => ctx.detail(p.symbol)}/>
             <Text style={s.note}>平均成本 {money(p.cost)}　浮动盈亏 {money(p.amount == null ? null : p.amount-p.basis)}</Text>
           </View>)}
         </View>;
@@ -57,6 +58,7 @@ export default function LocalPaper({ctx}) {
         <Text style={s.label}>{f.date}　{f.side === 'BUY' ? '买入' : '卖出'} {f.symbol}</Text>
         <Text style={s.note}>{f.quantity} 股 × {money(f.price)}　费用 {money(f.fee)} {f.symbol.endsWith('.HK') ? 'HKD' : 'USD'}</Text>
         <Text style={s.note}>{fillExplanation(f)}</Text>
+        <Action title={'查看 '+f.symbol+' 行情'} onPress={() => ctx.detail(canonical(f.symbol))}/>
       </View>)}
       <Action title="收起模拟详情" onPress={() => setId(null)}/>
     </>}

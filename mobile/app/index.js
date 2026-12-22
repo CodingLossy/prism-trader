@@ -3,10 +3,12 @@ import { fetch } from 'expo/fetch';
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState, Image, Keyboard, useColorScheme, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { breadth, connection, fresh, sample } from './desk';
+import Svg, {Path} from 'react-native-svg';
+import {activeRoute, destinations} from './navigation';
+import { breadth, connection, fresh, demoDesk } from './desk';
 import { connectionHint, diagnosis, landingTab, pair, requestSummary, revoke, storageScope, syncDue, retrySync } from './bridge';
 import { answer, examples } from './assistant';
-import { Backup, Discover, Home, Portfolio, useBook } from './PortfolioScreen';
+import { Backup, Discover, Home, Portfolio, Strategy, useBook } from './PortfolioScreen';
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
@@ -28,9 +30,23 @@ function useStyles() {
 const demoOnly = Platform.OS === 'web' || process.env.EXPO_PUBLIC_PRISM_PREVIEW === '1';
 const cloudEnabled = !demoOnly && process.env.EXPO_PUBLIC_PRISM_CLOUD === '1';
 const savedSession = cloudEnabled ? sessionStore(require('expo-secure-store')) : null;
-const tabs = ['首页', '发现', '持仓', 'AI 助手', '我的'];
-const titles = {history:'快照历史', connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
-  cloud:'云账户与加密同步', account:'账户与设备', backup:'自选与持仓备份', study:'研究快照', watch:'盯盘与公告'};
+function Navigation({s, route, open}) {
+  const active = activeRoute(route);
+  return <View style={s.nav}>{destinations.map(({route, label, path}) => {
+    const selected = route === active;
+    const color = selected ? s.colors.green : s.colors.muted;
+    return <Pressable key={route} accessibilityRole="tab" accessibilityState={{selected}}
+      style={[s.destination, selected && {backgroundColor:s.colors.control}]} onPress={() => open(route)}>
+      <Svg width={22} height={22} viewBox="0 0 24 24">
+        <Path d={path} stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" fill="none"/>
+      </Svg>
+      <Text style={{color,fontSize:13,fontWeight:selected?'800':'500'}}>{label}</Text>
+    </Pressable>;
+  })}</View>;
+}
+const titles = {...Object.fromEntries(destinations.map(d => [d.route,d.label])),
+  settings:'我的设置', assistant:'AI 助手', history:'快照历史', connection:'数据来源', plans:'会员权益', health:'采集状态', journal:'投资日记',
+  cloud:'云账户与加密同步', account:'账户与设备', backup:'自选与持仓备份', watch:'盯盘与公告'};
 const stamp = v => new Date(v).toLocaleString('zh-CN', { hour12: false });
 const pct = v => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '暂无';
 
@@ -63,7 +79,7 @@ function FeedbackRows({rows, ctx, children}) {
             onPress={() => { mark(feedback,row,label); redraw(n => n+1); }}/>)}
       </View>
     </View>)}
-    <Text style={s.note}>反馈仅本次连接可见，再点可取消，不上传。</Text>
+    <Text style={s.note}>反馈仅本次会话可见，再点可取消，不上传。</Text>
   </>;
 }
 
@@ -209,11 +225,11 @@ function HistoryCard({daily, now}) {
 
 function Today({ctx, offline, live}) {
   const {data, book, now, s, detail} = ctx;
-  if (!live && !offline) return null;
+
   const rows = todayBrief(data, book, now, offline);
   if (!rows.length) return null;
   return <View style={s.guide}>
-    <Text style={s.symbol}>{offline ? '离线回顾' : '今日关注'}</Text>
+    <Text style={s.symbol}>{offline ? '离线回顾' : live ? '今日关注' : '今日关注 · 虚构演示'}</Text>
     {renderFeedback(rows, ctx, row => row.symbol ?
       <Pressable key={row.symbol} accessibilityRole="button" style={s.entry}
         onPress={() => detail(row.symbol)}>
@@ -227,7 +243,7 @@ function Today({ctx, offline, live}) {
 function Desk() {
   const s = useStyles();
   const [tab, setTab] = useState(0);
-  const [data, setData] = useState(sample);
+  const [data, setData] = useState(demoDesk);
   const [now, setNow] = useState(Date.now);
   const [address, setAddress] = useState('');
   const [key, setKey] = useState('');
@@ -272,6 +288,7 @@ function Desk() {
     return () => { active = false; clearTimeout(timeout); controller.abort(); };
   }, []);
   const [seed, setSeed] = useState('');
+  const demoFeedback = useRef(new Map());
   const demoJournal = useRef(null);
   const [section, setSection] = useState(0);
   const session = useRef(null), pending = useRef(null), scroll = useRef(null);
@@ -287,13 +304,12 @@ function Desk() {
   const scope = storageScope(session.current);
   const local = useBook(scope, session.current?.book);
   const ctx = {...local, s, Action, data, now, live, offline, demoOnly,
-    feedback:session.current?.feedback, previous:session.current?.snapshots?.[1],
+    feedback:session.current?.feedback || demoFeedback.current, previous:session.current?.snapshots?.[1],
     connect: () => open('connection'),
+    strategy: id => open('strategy',id),
     detail: symbol => open(1, symbol), discover: () => open(1),
     position: symbol => open(2, symbol), write: symbol => open('journal', symbol),
     research: (page, symbol) => open('study', symbol, page)};
-  const active = typeof tab === 'number' ? tab : tab === 'history' ? 0 : tab === 'study' && seed ? 1 :
-    tab === 'watch' || tab === 'study' && section !== 5 ? 0 : 4;
 
   function open(i, symbol = '', page = 0) {
     if (i === 'connection' && !session.current && !pending.current) {
@@ -311,7 +327,8 @@ function Desk() {
     pending.current = session.current = null;
     setAutoSync(false);
     setBusy(false);
-    setData(sample());
+    demoFeedback.current.clear();
+    setData(demoDesk());
     setError(message);
     open(message ? 'connection' : 0);
   }
@@ -418,17 +435,26 @@ function Desk() {
           <Image source={require('./icon.png')} style={s.logo}/>
           <Text style={s.brand}>Prism Trader</Text>
         </View>
-        {demoOnly ? <Text style={s.label}>○ 虚构演示</Text> :
-          <Pressable accessibilityRole="button" style={s.link} onPress={() => open('connection')}>
-            <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
-          </Pressable>}
+        <View style={s.wordmark}>
+          {demoOnly ? <Text style={s.label}>○ 虚构演示</Text> :
+            <Pressable accessibilityRole="button" style={s.link} onPress={() => open('connection')}>
+              <Text style={s.linkText}>{offline ? '离线文件 ›' : live ? '私人服务 ›' : '演示 · 连接 ›'}</Text>
+            </Pressable>}
+          <Pressable accessibilityRole="button" accessibilityLabel="我的设置" style={s.avatar}
+            onPress={() => open('settings')}>
+            <Svg width={24} height={24} viewBox="0 0 24 24">
+              <Path d="M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21a8 7 0 0 1 16 0"
+                stroke={s.colors.green} strokeWidth={1.8} strokeLinecap="round" fill="none"/>
+            </Svg>
+          </Pressable>
+        </View>
       </View>
-      <Text style={s.title}>{tab === 'cloud' ? cloudTitle : titles[tab] || tabs[tab]}</Text>
+      <Text style={s.title}>{tab === 'cloud' ? cloudTitle : titles[tab]}</Text>
       {live && !!error && tab !== 'connection' && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
-      {(tab < 4 || ['study','watch','health'].includes(tab)) && <View style={s.meta}>
+      {(activeRoute(tab) !== null || tab === 'health') && <View style={s.meta}>
         <Text style={s.note}>快照生成于  {stamp(data.generated)}</Text>
         {live && <Action title={busy ? '刷新中' : '刷新'} disabled={busy} onPress={refresh}/>}
-        {!live && !offline && now >= Date.parse(data.daily.expires_at) &&
+        {!live && !offline && now >= Date.parse(data.watch.expires_at) &&
           <Action title="重置演示" onPress={() => reset()}/>}
       </View>}
       {[0,1,2,'backup'].includes(tab) && <>
@@ -462,8 +488,13 @@ function Desk() {
       </>}
       {tab === 1 && <Discover ctx={ctx} selected={seed}/>}
       {tab === 2 && <Portfolio key={seed} ctx={ctx} selected={seed}/>}
-      {tab === 3 && <Assistant data={data} now={now}/>}
-      {tab === 4 && <View style={{gap:10,marginTop:16}}>
+      {tab === 'strategy' && <>
+        <Strategy key={seed} ctx={ctx} selected={seed}/>
+        <HistoryCard key={data.daily.at} daily={data.daily} now={now}/>
+        <Action title="查看每日研究" onPress={() => ctx.research(0)}/>
+      </>}
+      {tab === 'assistant' && <Assistant data={data} now={now}/>}
+      {tab === 'settings' && <View style={{gap:10,marginTop:16}}>
         {!demoOnly && <View style={s.guide}>
           <Text style={s.label}>{offline ? '离线快照' : live ? '已连接私人服务' : '虚构演示'}</Text>
           <Text style={s.note}>{offline ? '退出文件后清空本次临时记录。' : live ?
@@ -481,7 +512,11 @@ function Desk() {
       </View>}
       {tab === 'study' && <>
         {!!seed && <Action title={'返回 '+seed} onPress={() => ctx.detail(canonical(seed))}/>}
-        <StudyScreen s={s} Action={Action} now={now} study={data.study}
+        <View style={s.row}>
+          <Action title="AI 助手" onPress={() => open('assistant')}/>
+          <Action title="投资日记" onPress={() => open('journal')}/>
+        </View>
+        <StudyScreen key={section+'-'+seed} s={s} Action={Action} now={now} study={data.study}
           initialPage={section} initialSymbol={seed}>
           <Research daily={data.daily} now={now} write={ctx.write}/>
         </StudyScreen>
@@ -490,8 +525,8 @@ function Desk() {
       {offline && tab === 'history' && <SnapshotReview ctx={ctx} stamp={stamp} open={open} history/>}
       {tab === 'health' && <Health data={data} now={now}/>}
       {tab === 'backup' && <Backup ctx={ctx}/>}
-      {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open(4)} current={cloud?.plan}/>}
-      {!!sessionNote && (tab === 4 || tab === 'cloud') && <Text style={s.warning}>{sessionNote}</Text>}
+      {tab === 'plans' && <PlanScreen Action={Action} s={s} back={() => open('settings')} current={cloud?.plan}/>}
+      {!!sessionNote && (tab === 'settings' || tab === 'cloud') && <Text style={s.warning}>{sessionNote}</Text>}
       {restoring && tab === 'cloud' && <Text style={s.note}>正在核验上次登录…</Text>}
       {cloudEnabled && !restoring && tab === 'cloud' && <CloudScreen key={(cloud?.device || 'login') + ':' + (cloudProfile || 'none')}
         auth={cloud} setAuth={setCloud} profile={cloudProfile} ctx={ctx} stamp={stamp}/>}
@@ -551,8 +586,7 @@ function Desk() {
       </>}
       {tab !== 'journal' && tab !== 'plans' && <Text style={s.footer}>{offline ? '离线文件 · 不自动刷新' : live ? (autoSync ? '前台每 5 分钟同步' : '手动刷新') + ' · 过期数据自动隐藏' : '演示数据均为虚构'}　仅供研究</Text>}
     </ScrollView>
-    {!keyboardOpen && <View style={s.nav}>{tabs.map((name,i) => <Action compact key={name} title={name}
-      selected={active === i} onPress={() => open(i)}/>)}</View>}
+    {!keyboardOpen && <Navigation s={s} route={tab} open={open}/>}
   </SafeAreaView>;
 }
 
@@ -572,7 +606,10 @@ function makeStyles(colors) {
     distribution: {flexDirection: 'row', gap: 3, height: 9, marginVertical: 15, borderRadius: 4, overflow: 'hidden'},
     count: {color: 'white', fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums']},
     caption: {color: '#abe7ce', fontSize: 13, letterSpacing: 1},
-    nav: {flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 8, borderTopWidth: 1,
+    avatar: {width:44,height:44,borderRadius:22,backgroundColor:colors.control,
+      alignItems:'center',justifyContent:'center'},
+    destination: {flex:1,minHeight:52,gap:3,alignItems:'center',justifyContent:'center',borderRadius:14},
+    nav: {flexDirection: 'row', gap: 4, padding: 8, borderTopWidth: 1,
       width: '100%', maxWidth: 700, alignSelf: 'center', borderColor: colors.divider},
     action: {flexGrow: 1, minHeight: 46, justifyContent: 'center', alignItems: 'center',
       paddingHorizontal: 12, backgroundColor: colors.control, borderRadius: 12},

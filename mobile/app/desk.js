@@ -2,6 +2,7 @@
 function sample(now = Date.now()) {
   const at = new Date(now).toISOString();
   const expires_at = new Date(now + 3600000).toISOString();
+  const watchExpiry = new Date(now + 900000).toISOString();
   const base = { status: 'ok', at, expires_at };
   const rows = [
     ['ORBIT.US', 87, 6.42, 108.62, 1.26, '订单增长', '估值偏高', '轨道科技公布季度订单数据'],
@@ -18,10 +19,25 @@ function sample(now = Date.now()) {
       US: { status: 'ok', rows: rows.slice(0, 2).map((r, i) => ({...r, rank: i + 1})) },
       HK: { status: 'ok', rows: [{...rows[2], rank: 1}] },
     } },
-    watch: { ...base, stocks: rows.map(r => ({ ...r, expires_at, quote_at: at })),
+    watch: { ...base, expires_at: watchExpiry,
+      stocks: rows.map(r => ({ ...r, expires_at: watchExpiry, quote_at: at })),
       news: rows.map(r => ({ symbol: r.symbol, title: r.event, source: '虚构公告' })) },
     research: { ...base, total: 60, usable: 54, gaps: 6, blocked: 2 },
   };
+}
+
+// Only the visible demo gets a fictitious ledger. Never merge it into an import or a connection.
+function demoDesk() {
+  const data = sample();
+  const updated = '2025-12-02T22:00:00Z';
+  data.local_paper = [{
+    id:'H000', updated, last_run:updated, pending:0, fill_count:1,
+    cash:{US:8999, HK:0}, positions:[{symbol:'ORBIT.US',quantity:10,cost:100}],
+    history:{US:[{date:'2025-12-01',equity:10000},{date:'2025-12-02',equity:10019}],HK:[]},
+    fills:[{symbol:'ORBIT.US',side:'BUY',date:'2025-12-02',quantity:10,price:100,fee:1,
+      signal:{date:'2025-12-01',reference:99,requested:10,rule:'ma_cross',fast:98,slow:96}}],
+  }];
+  return data;
 }
 
 function serviceOrigin(address) {
@@ -111,4 +127,4 @@ function closeBriefs(data, now, market = '全部') {
   return lines.join('\n');
 }
 
-module.exports = { sample, serviceOrigin, connection, fresh, validate, breadth, closeBriefs, validBrief };
+module.exports = { demoDesk, sample, serviceOrigin, connection, fresh, validate, breadth, closeBriefs, validBrief };

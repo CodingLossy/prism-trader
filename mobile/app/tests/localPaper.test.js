@@ -103,3 +103,26 @@ test('fully exited accounts still have an offline review with actual evidence',(
   assert.equal(landingTab({paired_paper:[record]},now),0);
   assert.equal(landingTab({quotes:{stocks:[{status:'ok',expires_at:new Date(now+1000).toISOString()}]}},now),0);
 });
+
+test('market detail links each matching paper account once, including closed positions', () => {
+  const {linkedAccounts} = require('../localPaper');
+  const recent = {...a,positions:[],fills:[{...a.fills[0],symbol:'00700.HK'}]};
+  const both = {...recent,id:'H222',positions:[{symbol:'700.HK',quantity:10,cost:1}]};
+  for (const field of ['local_paper','paired_paper']) {
+    const data = {[field]:[recent,both,{...a,id:'H333'}]};
+    assert.deepEqual(linkedAccounts(data,'700.HK'),['H111','H222']);
+    assert.deepEqual(linkedAccounts(data,'ORBIT.US'),['H333']);
+    assert.deepEqual(linkedAccounts(data,'BAY.US'),[]);
+  }
+  assert.deepEqual(linkedAccounts({},'700.HK'),[]);
+});
+
+test('demo links an explicitly synthetic fill without populating other snapshots', () => {
+  const {demoDesk} = require('../desk');
+  const {linkedAccounts,fillExplanation} = require('../localPaper');
+  const data = demoDesk();
+  assert.ok(validAccounts(data.local_paper,Date.parse(data.generated)));
+  assert.deepEqual(linkedAccounts(data,'ORBIT.US'),['H000']);
+  assert.match(fillExplanation(data.local_paper[0].fills[0]), /双均线/);
+  assert.equal(sample().local_paper,undefined);
+});

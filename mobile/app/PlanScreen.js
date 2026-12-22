@@ -35,6 +35,6 @@ export default function PlanScreen({ Action, s, back, current = 'free' }) {
         {item.available ? '已提供' : '规划中'}
       </Text>
     </View>)}
-    <Action title="返回我的" onPress={back}/>
+    <Action title="返回设置" onPress={back}/>
   </View>;
 }
