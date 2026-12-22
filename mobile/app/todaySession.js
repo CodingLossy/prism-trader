@@ -24,4 +24,10 @@ function mark(feedback, row, label) {
   if (feedback.size > 100) feedback.delete(feedback.keys().next().value);
 }
 
-module.exports = {advanceSession, eventKey, mark};
+function syncHistory(snapshots) {
+  const {syncReceipt} = require('./bridge');
+  return snapshots.slice(0,2).map(({data,received}) =>
+    ({generated:data.generated,received,receipt:syncReceipt(data)}));
+}
+
+module.exports = {syncHistory, advanceSession, eventKey, mark};
