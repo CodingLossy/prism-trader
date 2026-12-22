@@ -161,9 +161,19 @@ def headline(data):
     return "今日没有符合条件的研究候选"
 
 
+def attach_replay(data, path):
+    if path is not None:
+        from prism_trader.paper.decision_brief import read
+        data["research"] = read(path, stamp(data["as_of"]).date())
+
+
 def lines(data):
     yield headline(data)
     yield data["state"] + "。评分尚未通过完整前瞻验证，仅供研究。"
+    if research := data.get("research"):
+        yield research["title"]
+        yield from research["items"]
+        yield research["note"]
     for market, g in data["markets"].items():
         yield NAMES[market] + " · " + g.get("session", g["status"])
         for r in g["rows"]:
@@ -173,6 +183,10 @@ def lines(data):
 
 def page(data):
     parts = []
+    if research := data.get("research"):
+        parts.append(f'<h2>{escape(research["title"])}</h2>')
+        parts.extend(f'<article>{escape(item)}</article>' for item in research["items"])
+        parts.append(f'<p class="risk">{escape(research["note"])}</p>')
     for market, group in data["markets"].items():
         title = NAMES[market]
         if not group["rows"]:
@@ -222,11 +236,13 @@ def latest(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--replay", type=Path, help="只读 shadow 回放 JSON")
     parser.add_argument("--screen", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--data", type=Path, default=Path("data"))
     args = parser.parse_args()
     report = build(args.screen or latest(Path("results/screens")), datetime.now(timezone.utc), data_dir=args.data)
+    attach_replay(report, args.replay)
     with args.out.open("x", encoding="utf8") as f:
         f.write(page(report))
     print(json.dumps(report, allow_nan=False))

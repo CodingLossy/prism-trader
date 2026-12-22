@@ -351,6 +351,7 @@ def run_daily(
     today: date | None = None,
     now_utc: pd.Timestamp | None = None,
     report_dir: Path = Path("results/daily"),
+    replay_path: Path | None = None,
     screen_pool: Path | None = None,
     verify_screen_moves: bool = False,
 ) -> DailyReport:
@@ -509,6 +510,7 @@ def run_daily(
     except Exception as exc:
         report.add("警告", "研究简报", f"无法生成排名（{type(exc).__name__}）")
         report.brief = brief.build(None, now.to_pydatetime(), report.forward)
+    brief.attach_replay(report.brief, replay_path)
     if report.brief.get("markets") and snapshot is not None:
         from prism_trader.cohorts import archive
         try:

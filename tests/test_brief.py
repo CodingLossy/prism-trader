@@ -89,7 +89,8 @@ def test_daily_uses_saved_snapshot_offline(tmp_path, monkeypatch):
     result = run_daily(db_path=tmp_path / "bars.duckdb", ledger_path=tmp_path / "ledger.jsonl",
                        paper_dir=tmp_path / "paper", risk_file=Path("config/risk.toml"),
                        fetcher=None, extra_pools=(), hypotheses=[], now_utc=pd.Timestamp(NOW),
-                       report_dir=tmp_path / "daily")
+                       report_dir=tmp_path / "daily", replay_path=tmp_path / "missing.json")
+    assert "历史回测不可用" in result.text()
     assert result.cohort["counts"] == {"control": 3}
     assert result.brief["state"] == "已复核"
     assert "没有符合条件" in result.text()
@@ -124,3 +125,45 @@ def test_cohort_archive(tmp_path):
     path.write_bytes(b"{}")
     with pytest.raises(ValueError):
         archive(db, path, report)
+
+
+def test_decision_brief_as_of_and_halt(tmp_path):
+    from prism_trader.paper.shadow import demo
+
+    replay = demo()
+    replay["source"] = "<test>"
+    report = brief.build(None, NOW, halted=True)
+    brief.attach_replay(report, write(tmp_path, replay))
+    research = report["research"]
+    assert len(research["items"]) == 3 and "未准入" in research["note"]
+    assert "熔断" in brief.headline(report) and not report["candidates"]
+    assert "&lt;test&gt;" in brief.page(report)
+    assert research["items"][1] in list(brief.lines(report))
+    # Reviews maturing after the decision must not affect any displayed figures.
+    replay["reviews"] = [r for r in replay["reviews"] if r["as_of"] <= research["session"]]
+    brief.attach_replay(report, write(tmp_path, replay))
+    assert report["research"]["items"] == research["items"]
+
+    replay["decisions"] = replay["decisions"][:1]
+    brief.attach_replay(report, write(tmp_path, replay))
+    assert "首次记录" in report["research"]["items"][0]
+    assert "证据不足" in report["research"]["items"][1]
+    replay["end"] = "2099-01-01"
+    brief.attach_replay(report, write(tmp_path, replay))
+    assert report["research"]["items"] == []
+
+
+def test_decision_brief_cash_and_invalid_budget(tmp_path):
+    def plan(day):
+        obs = [dict(session=f"2025-01-{d:02}", breadth=.2, benchmark_return=-.02) for d in (day-1, day)]
+        return dict(session=obs[-1]["session"], observations=obs, status="evaluated", market="US",
+                    mode="normal", positions={"XLF.US": {"target": 0}}, budget=0, cash=1)
+
+    replay = dict(decisions=[plan(2), plan(3)], end="2025-01-03", reviews=[])
+    report = brief.build(None, NOW)
+    brief.attach_replay(report, write(tmp_path, replay))
+    change = report["research"]["items"][0]
+    assert "无新变化" in change and "现金 100.0%" in change and "40%" in change
+    replay["decisions"][-1]["budget"] = 1
+    brief.attach_replay(report, write(tmp_path, replay))
+    assert report["research"]["items"] == []
