@@ -42,6 +42,30 @@ function Action({ title, onPress, selected, disabled, compact }) {
   </Pressable>;
 }
 
+function renderFeedback(rows, ctx, renderRow) {
+  return <FeedbackRows rows={rows} ctx={ctx}>{renderRow}</FeedbackRows>;
+}
+
+function FeedbackRows({rows, ctx, children}) {
+  const {s, feedback, previous, book} = ctx;
+  const [, redraw] = useState(0);
+  const prior = previous && todayBrief(previous.data, book, previous.received, false);
+  const unchanged = prior && rows.length === prior.length &&
+    rows.every((row,i) => eventKey(row) === eventKey(prior[i]));
+  return <>
+    {unchanged && <Text style={s.note}>与上一份快照相比，关注内容没有变化。</Text>}
+    {rows.map(row => <View key={eventKey(row)}>
+      {children(row)}
+      <View style={s.row}>
+        {['有用','没看懂','无关'].map(label =>
+          <Action compact key={label} title={label} selected={feedback.get(eventKey(row)) === label}
+            onPress={() => { mark(feedback,row,label); redraw(n => n+1); }}/>)}
+      </View>
+    </View>)}
+    <Text style={s.note}>反馈仅本次连接可见，再点可取消，不上传。</Text>
+  </>;
+}
+
 function Research({ daily, now, write }) {
   const s = useStyles();
   const [market, setMarket] = useState('全部');
@@ -154,30 +178,6 @@ function Assistant({ data, now }) {
     </View>}
     <Text style={s.section}>常用问题</Text>
     <View style={s.row}>{['公告解读', ...examples].map(q => <Action key={q} title={q} onPress={() => ask(q)}/>)}</View>
-  </>;
-}
-
-function renderFeedback(rows, ctx, renderRow) {
-  return <FeedbackRows rows={rows} ctx={ctx}>{renderRow}</FeedbackRows>;
-}
-
-function FeedbackRows({rows, ctx, children}) {
-  const {s, feedback, previous, book} = ctx;
-  const [, redraw] = useState(0);
-  const prior = previous && todayBrief(previous.data, book, previous.received, false);
-  const unchanged = prior && rows.length === prior.length &&
-    rows.every((row,i) => eventKey(row) === eventKey(prior[i]));
-  return <>
-    {unchanged && <Text style={s.note}>与上一份快照相比，关注内容没有变化。</Text>}
-    {rows.map(row => <View key={eventKey(row)}>
-      {children(row)}
-      <View style={s.row}>
-        {['有用','没看懂','无关'].map(label =>
-          <Action compact key={label} title={label} selected={feedback.get(eventKey(row)) === label}
-            onPress={() => { mark(feedback,row,label); redraw(n => n+1); }}/>)}
-      </View>
-    </View>)}
-    <Text style={s.note}>反馈仅本次连接可见，再点可取消，不上传。</Text>
   </>;
 }
 
