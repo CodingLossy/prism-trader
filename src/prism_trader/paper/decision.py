@@ -64,6 +64,23 @@ def _breadth(closes, benchmark, universe, session):
     return observations
 
 
+REENTRY = "基准20日涨幅转正且上涨占比至少40%可参与，连续两个收盘均满足基准上涨、上涨占比至少60%才恢复全部预算。"
+
+
+def market_budget(observations):
+    current = observations[-1]
+    if current["benchmark_return"] <= 0 or current["breadth"] < .4:
+        budget = 0.
+        reason = "基准未上涨或上涨面不足，目标为全现金。"
+    elif all(o["benchmark_return"] > 0 and o["breadth"] >= .6 for o in observations):
+        budget = 1.
+        reason = "连续两次满足参与条件，允许按策略原权重配置。"
+    else:
+        budget = .5
+        reason = "市场参与度有限或恢复仍需确认，策略预算减半。"
+    return budget, reason
+
+
 def decide(*, session, closes, benchmark, universe, strategies, held, mode="normal",
            max_position=.33):
     """Close-of-day advisory weights. Caller supplies complete as-of snapshots."""
@@ -86,15 +103,7 @@ def decide(*, session, closes, benchmark, universe, strategies, held, mode="norm
                    closes.iloc[-1][sorted(required)].to_numpy(dtype=float, na_value=math.nan))):
         return dict(result, status="unknown", message="行情或策略快照不完整，保留原状态，暂停判断。")
     current = observations[-1]
-    if current["benchmark_return"] <= 0 or current["breadth"] < .4:
-        budget = 0.
-        reason = "基准未上涨或上涨面不足，目标为全现金。"
-    elif all(o["benchmark_return"] > 0 and o["breadth"] >= .6 for o in observations):
-        budget = 1.
-        reason = "连续两次满足参与条件，允许按策略原权重配置。"
-    else:
-        budget = .5
-        reason = "市场参与度有限或恢复仍需确认，策略预算减半。"
+    budget, reason = market_budget(observations)
     if mode == "close_only":
         reason += "只许减仓，不新增或加仓。"
     decisions = {}
@@ -115,4 +124,4 @@ def decide(*, session, closes, benchmark, universe, strategies, held, mode="norm
                f"{reason}目标现金占比 {cash:.1%}。")
     return dict(result, status="evaluated", observations=observations, budget=budget,
                 cash=cash, positions=decisions, message=message,
-                reentry="基准20日涨幅转正且上涨占比至少40%可参与，连续两个收盘均满足基准上涨、上涨占比至少60%才恢复全部预算。")
+                reentry=REENTRY)
