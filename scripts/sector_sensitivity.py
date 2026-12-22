@@ -85,25 +85,33 @@ def trial(prices, orders, cost, mode):
     return result
 
 
-def main():
+def paired_inputs(yahoo, tencent):
     from execution_validation import load_market, POOL, BENCHMARK
     from reentry_holdout import WINDOWS
     from sector_source_audit import read_file, audit
+
+    days = exchange_days("US", WINDOWS["early"][0], WINDOWS["late"][2])
+    original, hashes = load_market(yahoo, days)
+    report = {"symbols": {}}
+    for symbol in original:
+        left, a = read_file(yahoo, symbol)
+        right, b = read_file(tencent, symbol)
+        if a == b:
+            raise ValueError("核对数据不能是同一份文件")
+        report["symbols"][symbol] = dict(audit(symbol, left, right, days), sha256=dict(yahoo=a,tencent=b))
+    signals, fills, counts = alternatives(original, report, hashes)
+    return days, original, signals, fills, counts, report
+
+
+def main():
+    from execution_validation import POOL, BENCHMARK
+    from reentry_holdout import WINDOWS
 
     parser = argparse.ArgumentParser()
     for arg in ("yahoo", "tencent", "output"):
         parser.add_argument(arg, type=Path)
     args = parser.parse_args()
-    days = exchange_days("US", WINDOWS["early"][0], WINDOWS["late"][2])
-    original, hashes = load_market(args.yahoo, days)
-    report = {"symbols": {}}
-    for symbol in original:
-        left, a = read_file(args.yahoo, symbol)
-        right, b = read_file(args.tencent, symbol)
-        if a == b:
-            raise ValueError("核对数据不能是同一份文件")
-        report["symbols"][symbol] = dict(audit(symbol, left, right, days), sha256=dict(yahoo=a,tencent=b))
-    signals, fills, counts = alternatives(original, report, hashes)
+    days, original, signals, fills, counts, report = paired_inputs(args.yahoo, args.tencent)
     result = dict(replaced=counts, sha256={s:v["sha256"] for s,v in report["symbols"].items()})
     for name, (start, cutoff, end) in dict(WINDOWS, seen=(date(2019,1,1),None,date(2025,12,31))).items():
         base, prices, alternative = [{s:f.loc[start:end] for s,f in data.items()}
