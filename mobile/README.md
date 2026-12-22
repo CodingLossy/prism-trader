@@ -8,7 +8,7 @@
 
 个人版导出或启动服务时，可在 `--study` 后加 `--daily-file data/bars.csv` 或 `--daily-file data/bars.parquet`。电脑读取日线，手机仅接收研究快照。更新文件后重新导出，在线服务会在下一次授权请求时检测更新。[日线格式与校验](../docs/daily-research.md)
 
-新版 App 在「首页 → 每日简报」中提供六个栏目。旧版快照仍可查看日报。启用研究面板时，在项目根目录执行以下命令之一。
+新版 App 在「今日 → 每日简报」中提供六个栏目。旧版快照仍可查看日报。启用研究面板时，在项目根目录执行以下命令之一。
 
 ```sh
 uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --form 10-Q --export-json research.prism.json
@@ -21,7 +21,7 @@ uv run python -m prism_trader.mobile_api --study AAPL.US --study 700.HK --serve
 - `--study` 可重复指定 1 到 6 个标的。雷达使用 broad 池。走势默认展示本股历史，允许对照相似片段。每个交易日分别计算分位数，浅色范围并不保证未来收益落在其中。风控、交易和订阅状态不会因此改变。
 - 风险默认展示 global_multi_asset 等权示例，和个人持仓无关。指定 `--weights` 后显示[自定义组合](../research/portfolio_risk_validation.md)的风险摘要，含代码和风险贡献。只向可信设备提供。
 - 事件默认按归档首次发现统计。指定 `--form 10-Q`、`10-K` 或 `8-K` 时美股改用 SEC 接受时间重建，港股仍用本地事件归档。样本不足不计算比例。
-- `--journal` 只能与离线导出一起使用。复盘汇总含原备份的待办序号、结论计数及各市场统计，不含日记正文、证据、逐条代码或访问令牌。手机「我的 → 智能复盘」显示备份导出时的统计，与手机当前「日记」独立。勿向他人分享。
+- `--journal` 只能与离线导出一起使用。复盘汇总含原备份的待办序号、结论计数及各市场统计，不含日记正文、证据、逐条代码或访问令牌。手机「头像设置 → 智能复盘」显示备份导出时的统计，与手机当前「日记」独立。勿向他人分享。
 - 研究快照从计算时刻起 36 小时内可展示，查看时请核对各模块的行情截止日期。重新计算不意味着历史行情已更新。导入文件不具备来源认证，只使用自己生成的文件。旧快照、过期和无效研究模块会分别提示，不会以虚构数据替代。
 
 ## 手机研究页与只读 API
@@ -59,7 +59,7 @@ uv run python -m prism_trader.mobile_api --export-json $file
 
 ### 手机配对与同步
 
-使用个人版时，可在采集机交互终端运行 `uv run python -m prism_trader.mobile_api --serve --pair`，在「我的 → 数据来源」输入私人 HTTPS 根地址和终端显示的配对码。仅配对模式额外开放 POST 和 DELETE /v1/pair。详情见[个人行情源与手机配对](../docs/private-sync.md)。
+使用个人版时，可在采集机交互终端运行 `uv run python -m prism_trader.mobile_api --serve --pair`，在「头像设置 → 数据来源」输入私人 HTTPS 根地址和终端显示的配对码。仅配对模式额外开放 POST 和 DELETE /v1/pair。详情见[个人行情源与手机配对](../docs/private-sync.md)。
 
 ### 本机预览
 

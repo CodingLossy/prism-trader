@@ -20,7 +20,7 @@ export default function SnapshotReview({ctx, stamp, open, history}) {
   return <View style={{gap:12}}>
     <Text style={s.warning}>历史数据 · 只读 · 非实时行情</Text>
     <Text style={s.note}>文件生成于 {stamp(data.generated)}。仅显示文件内保留的记录，过期数据不会用于当前行情或估值。</Text>
-    <Action title="返回首页" onPress={() => open(0)}/>
+    <Action title="返回今日" onPress={() => open(0)}/>
     {[[data.daily,'每日候选',daily], [data.watch,'盯盘报价',stocks], [data.watch,'关联资讯',news]].map(([part,title,rows]) =>
       <View key={title}>
         <Text style={s.section}>{title} · {availability(part, now)}</Text>

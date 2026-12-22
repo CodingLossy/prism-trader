@@ -21,6 +21,6 @@ cloudflared tunnel --config ../state/research.yml run
 
 ## 验收与撤回
 
-在节点外运行 `python scripts/research_https.py --check`。检查默认系统信任链和域名，拒绝跳转，核对匿名请求的 401、禁止缓存和未开放路径的 404。不会提交真实配对码或修改设备。通过后在个人版 App 的「我的 → 数据来源」输入 HTTPS 根地址和新签发的 pt2 配对码，按[配对说明](private-sync.md)核对快照与设备撤销。匿名检查不能替代真机登录。
+在节点外运行 `python scripts/research_https.py --check`。检查默认系统信任链和域名，拒绝跳转，核对匿名请求的 401、禁止缓存和未开放路径的 404。不会提交真实配对码或修改设备。通过后在个人版 App 的「头像设置 → 数据来源」输入 HTTPS 根地址和新签发的 pt2 配对码，按[配对说明](private-sync.md)核对快照与设备撤销。匿名检查不能替代真机登录。
 
 如需撤回，先移除此域名的隧道路由，再停止对应的 cloudflared 进程，保留 SSH 和本机服务。

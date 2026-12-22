@@ -145,7 +145,7 @@ export default function CloudScreen({auth, setAuth, profile, ctx, stamp}) {
           throw e;
         }
       })}/>
-    {!profile && <Text style={s.note}>如需加密备份或恢复自选和持仓，请在「我的 → 数据来源」使用 pt2_ 配对码连接对应私人账户。会员和设备管理无需配对。</Text>}
+    {!profile && <Text style={s.note}>如需加密备份或恢复自选和持仓，请在「头像 → 数据来源」使用 pt2_ 配对码连接对应私人账户。会员和设备管理无需配对。</Text>}
     {profile && vault && <>
       <Text style={s.note}>手动备份仅包含当前私人账户的自选和持仓，密钥由你保管，遗失无法找回。</Text>
       <Text style={s.section}>{vault.sealed ? '加密备份 · 版本 '+vault.version : '云端暂无备份'}</Text>

@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Platform, Pressable, Share, Text, TextInput, View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, {Line, Polyline} from 'react-native-svg';
+import {linkedAccounts} from './localPaper';
 import LocalPaper from './LocalPaperPanel';
 import {paperChart} from './portfolio';
 import {allocation, bookStore, canonical, studySymbol, change, code, empty, parseBackup, quote, universe} from './portfolio';
@@ -116,7 +117,7 @@ export function Home({ctx}) {
   const brief = closeBriefs(data, now);
   return <>
     <Quotes ctx={ctx}/>
-    <LocalPaper ctx={ctx}/>
+
     <Pressable accessibilityRole="button" onPress={() => research(1)} style={[s.hero,{marginTop:0}]}>
       <Text style={s.caption}>市场雷达　/　近 20 日  ›</Text>
       {['US','HK'].map(key => {
@@ -133,7 +134,7 @@ export function Home({ctx}) {
         <Text style={s.linkText}>{sorting ? '完成' : '调整顺序'}</Text></Pressable>}
       <Pressable accessibilityRole="button" style={s.link} onPress={discover}><Text style={s.linkText}>＋ 添加自选</Text></Pressable>
     </View>
-    {!book.watch.length && <Text style={s.note}>在「发现」中添加代码，未收录的标的会等待同步。</Text>}
+    {!book.watch.length && <Text style={s.note}>在「市场」中添加代码，未收录的标的会等待同步。</Text>}
     {book.watch.map((name,i) => <View key={name}>
       <SymbolRow name={name} ctx={ctx}/>
       {sorting && <View style={[s.row,{paddingBottom:8}]}>
@@ -178,6 +179,8 @@ export function Discover({ctx, selected}) {
   return <View style={{gap:12}}>
     <Text style={s.symbol}>{selected}</Text>
     <QuoteLine name={selected} ctx={ctx}/>
+    {linkedAccounts(data,selected).map(id =>
+      <Action key={id} title={'查看 '+id+' 模拟记录'} onPress={() => ctx.strategy(id)}/>)}
     <View style={s.row}>
       <Action title={watched?'移出自选':'加入自选'} selected={!watched} disabled={disabled}
         onPress={() => update({type:watched?'unwatch':'watch',symbol:selected})}/>
@@ -190,7 +193,7 @@ export function Discover({ctx, selected}) {
     </View>
     {!analyzed && <Text style={s.note}>等待同步 · 请在采集机研究快照中加入 {selected}。</Text>}
     {news?.slice(0,5).map((n,i) => <Text key={i} style={s.body}>{n.title}</Text>)}
-    <Action title="返回发现" onPress={ctx.discover}/>
+    <Action title="返回市场" onPress={ctx.discover}/>
   </View>;
 }
 
@@ -217,6 +220,20 @@ function PaperCurve({ctx, market}) {
     </View>
     <Text style={s.note}>区间超额 {(chart.excess*100).toFixed(2)} 个百分点 · 与本机持仓独立</Text>
   </View>;
+}
+
+export function Strategy({ctx, selected}) {
+  const {s, data} = ctx;
+  const accounts = data.local_paper || data.paired_paper;
+  const markets = ['US','HK'].filter(m => paperChart(data.paper_curves?.[m],data.generated,20));
+  return <>
+    <Text style={s.section}>模拟账户</Text>
+    {accounts?.length ? <LocalPaper ctx={ctx} selected={selected}/> :
+      <Text style={s.note}>此快照没有模拟账户记录，无法判断持仓或运行状态。</Text>}
+    <Text style={s.section}>研究模拟与基准</Text>
+    {markets.length ? markets.map(m => <PaperCurve key={m} ctx={ctx} market={m}/>) :
+      <Text style={s.note}>尚无可核对的结算曲线。</Text>}
+  </>;
 }
 
 export function Portfolio({ctx, selected}) {
@@ -249,8 +266,7 @@ export function Portfolio({ctx, selected}) {
     </View>;
   }
   return <>
-    <LocalPaper ctx={ctx}/>
-    {!!(data.local_paper || data.paired_paper) && <Text style={s.section}>手动持仓 · 与模拟账户分开记录</Text>}
+    <Text style={s.note}>手动持仓 · 模拟账户请在「策略」中查看</Text>
     <Action title="＋ 录入持仓" selected disabled={disabled} onPress={() => setEditing(true)}/>
     <Text style={s.note}>按市场分别计算持仓市值占比，不含现金。手动设置的目标权重单独展示。</Text>
     {!book.positions.length && <Text style={s.section}>还没有本地持仓</Text>}
@@ -274,8 +290,7 @@ export function Portfolio({ctx, selected}) {
         </View>)}
       </View>;
     })}
-    <PaperCurve ctx={ctx} market="US"/>
-    <PaperCurve ctx={ctx} market="HK"/>
+
     <Text style={s.section}>采集机风险报告</Text>
     <Text style={s.warning}>本机持仓未同步，风险待重新计算。下方入口只查看独立快照。</Text>
     <Action title="查看快照风险" onPress={() => research(3)}/>

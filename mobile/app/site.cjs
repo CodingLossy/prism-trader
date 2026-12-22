@@ -13,7 +13,7 @@ const content = {
     steps: [
       ['看入榜依据', '切换美股和港股，对照评分、风险与公告。评分不代表胜率。'],
       ['写下反证条件', '从榜单选择「记录判断」，把当时的理由和可能推翻它的证据写在一起。'],
-      ['回看结果', '在「我的 → 投资日记」里补充证据，将结果标为支持、反驳或证据不足。原始判断保留。'],
+      ['回看结果', '在「研究 → 投资日记」里补充证据，将结果标为支持、反驳或证据不足。原始判断保留。'],
     ],
     setup: '在本机运行', setupText: '安装 Docker Compose，在仓库根目录运行下面的命令。浏览器打开 127.0.0.1:8080 即可体验虚构数据。',
     guide: '安装与手机端指南', ai: '使用 MCP 查询研究数据',
@@ -33,7 +33,7 @@ const content = {
     steps: [
       ['Read the evidence', 'Compare the scores, risks and announcements for each market. Scores do not measure the probability of a gain.'],
       ['Record a thesis', 'Select 记录判断 next to a symbol. Write down why you hold a view and what evidence would challenge it.'],
-      ['Review the outcome', 'Open 我的 → 投资日记 and record whether the evidence supports or contradicts your thesis, or remains inconclusive. Your original note stays intact.'],
+      ['Review the outcome', 'Open 研究 → 投资日记 and record whether the evidence supports or contradicts your thesis, or remains inconclusive. Your original note stays intact.'],
     ],
     setup: 'Run it locally', setupText: 'Install Docker Compose, then run this command from the repository root. Visit 127.0.0.1:8080 to explore the demo with fictional data.',
     guide: 'Installation and mobile guide (Chinese)', ai: 'MCP guide (Chinese)',

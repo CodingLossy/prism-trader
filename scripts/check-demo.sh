@@ -19,7 +19,7 @@ grep -q '虚构演示' "$dom"
 grep -q 'ORBIT.US' "$dom"
 grep -q '记录判断' "$dom"
 grep -q '雷达' "$dom"
-for label in 首页 发现 持仓 'AI 助手' 我的 每日简报 快照风险; do
+for label in 今日 市场 策略 研究 资产 我的设置 每日简报 快照风险; do
   grep -Fq "$label" "$dom"
 done
 if grep -qE '访问令牌|私人服务|演示 · 连接' "$dom"; then

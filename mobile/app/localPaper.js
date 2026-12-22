@@ -69,4 +69,9 @@ function marketView(account, data, market, now) {
   const cash = account.cash[market];
   return {...view, cash, equity:view.total == null ? null : cash + view.total};
 }
-module.exports = {validAccounts, marketView, fillExplanation};
+function linkedAccounts(data, symbol) {
+  return (data.local_paper || data.paired_paper || []).filter(account =>
+    account.positions.some(p => code(p.symbol) === symbol) ||
+    account.fills.some(f => code(f.symbol) === symbol)).map(a => a.id);
+}
+module.exports = {linkedAccounts, validAccounts, marketView, fillExplanation};
