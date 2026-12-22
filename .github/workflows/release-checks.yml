@@ -50,7 +50,7 @@ jobs:
           uv run --frozen python -m pytest -q tests/test_radar.py tests/test_analog.py tests/test_sector_lab.py tests/test_strategy_monitor.py tests/test_lifecycle.py
           tests/test_portfolio.py tests/test_event_study.py tests/test_insights.py tests/test_mcp_server.py
           tests/test_mobile_study.py tests/test_daily_source.py tests/test_byok.py tests/test_daily_agent.py
-          tests/test_agent_paper.py tests/test_agent_validation.py tests/test_agent_review.py tests/test_reversal_lab.py tests/test_sector_validation.py tests/test_reentry_lab.py tests/test_execution_lab.py tests/test_market_review.py tests/test_market_diagnostics.py
+          tests/test_agent_paper.py tests/test_agent_validation.py tests/test_agent_review.py tests/test_reversal_lab.py tests/test_sector_validation.py tests/test_reentry_lab.py tests/test_execution_lab.py tests/test_regime_attribution.py tests/test_market_review.py tests/test_market_diagnostics.py
           tests/test_agent_daily.py tests/test_node_backup.py tests/test_node_guard.py tests/test_node_check.py
           tests/test_paper_trading.py tests/test_portfolio_decision.py tests/test_portfolio_stress.py
       - run: uv build --out-dir dist/release-check
