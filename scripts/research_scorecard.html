@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Prism · 策略评估</title>
+<style>
+body{background:#eef3f2;color:#183c40;font:15px/1.65 system-ui,"Microsoft YaHei";font-variant-numeric:tabular-nums;max-width:1020px;margin:auto;padding:20px}
+section,header{border-radius:16px;padding:22px;background:white;margin:14px 0}header{background:#123842;color:white}
+small{color:#9edac9;letter-spacing:2px}h1,h2,p{margin:6px 0}h1{font-size:27px}h2{font-size:20px;display:inline-block;margin-right:14px}
+strong{display:inline-block;border-radius:6px;padding:3px 10px;color:#754917;background:#faf0db;font-size:13px}
+details{border-top:1px solid #deebe8;margin-top:10px}summary{cursor:pointer;color:#02645a;font-weight:600;padding:9px 0}
+div{overflow:auto}table{width:100%;font-size:14px;border-collapse:collapse;white-space:nowrap;text-align:right}
+td,th{padding:8px;border-bottom:1px solid #e6eeed}td:first-child,th:first-child{text-align:left}tr:nth-child(even){background:#f5f9f8}
+footer,section p{font-size:14px;color:#496569}
+@media(max-width:680px){body{padding:10px}section,header{padding:15px}h1{font-size:23px}td,th{padding:6px}}
+</style>
+<header><small>PRISM　/　离线研究</small><h1>风险规则与资金配置评估</h1>
+<p>三段历史 · 两档交易成本 · 四种成交方式。每张表只比较相邻规则，避免把多留现金的收益当作选股能力。</p></header>
+<section><h2>怎样读表</h2>
+<p>收益差和回撤改善均为百分点，正数表示改善。换手差为累计双边换手倍数之差。1 bp 为 0.01%。微升或微降表示差值不足 0.005 个百分点。默认展开整股即时成交，点开其他模式可核对变化。</p>
+<p>先看主对照的两档费用。没有差异时不能判断效果。任何区间收益或回撤退步都会标出，包括极小差异。其他模式用于检查执行敏感性。全部通过也只进入前瞻复核，不自动用于交易。</p>
+<p>原趋势风控以最近 60 个五日区间的最大损失限制仓位。逐只取低比较两套报价目标，交叉取价再测试较高起点和较低终点。波动限制采用 15% 年化阈值，多窗口取 20、60、120 日中较高的估计。资金配置两组保持原动态组的名单和目标总仓位。</p></section>
+__ROWS__
+<footer>输入为历史回测，部分区间已反复研究，非独立前瞻证据。两套口径共用复权因子。腾讯缺失或无效的参考价格沿用 Yahoo 值。窗口重叠且持仓可能延续，差异次数不是独立样本数。近期区间仅覆盖 2026 年前 11 个月。</footer></html>

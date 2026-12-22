@@ -12,3 +12,13 @@
     uv run --offline --frozen --with exchange-calendars python scripts/execution_validation.py INPUT balance.json --risk-balance
 
 输出各区间每档成本的 history 为每月评估，results 保留原动态组与所有对照。风险贡献由历史协方差估计，不承诺未来风险。
+
+## 只读策略评估页
+
+分别按 robust-risk.md 和 risk-balance.md 生成相同历史数据版本的两份 JSON，再执行以下命令。HTML 无需网络或脚本，可展开不同执行方式。
+
+    python scripts/research_scorecard.py risk.json balance.json review.html
+
+核对六只基金的 Yahoo 输入摘要、腾讯摘要格式、决策日及原趋势风控的收益、最大回撤、换手。缺少成本档或执行方式、重复记录、版本不符时停止。风险规则按月度目标变化计数，资金配置按月度调仓后实际股数变化计数，忽略缺省零持仓。差异次数不等同于独立观察次数。
+
+默认主模式为整股、卖款即时可用。主模式各区间和两档费用均无差异时不作有效判断。若任一主模式区间收益或回撤退步，列出退步；否则核对是否有未触发区间及其他执行模式的退步。即便全部条件稳定，也只列为需前瞻复核。该页面用于发现反例，不是统计显著性检验，不产生交易权限。
