@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Prism · 组合决策回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f4;color:#162e36;font:15px/1.65 system-ui,"Microsoft Yahei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1030px;margin:auto;padding:24px 22px 44px}header,nav,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}header b{letter-spacing:3px}small,footer{color:#526772;font-size:13px}
+select,button{font:inherit;background:white;border:1px solid #ccd8d9;padding:7px 12px;border-radius:9px;color:inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}button:hover:enabled{background:#dbefed}input{flex:1;min-width:80px;accent-color:#067d73}
+article,section{background:white;padding:22px;border:1px solid #dae4e3;border-radius:17px;margin-top:15px;min-width:0}
+article{background:#103643;color:white;border:0}article small{color:#b6d4d9}article b{color:#8ee7d3}
+h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:1px}h2{font-size:17px;margin-bottom:9px}p{margin-top:9px}
+.grid{display:grid;grid-template-columns:1.17fr 1fr;gap:15px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:18px 0}
+strong{font-size:24px;display:block;font-weight:600}.hint{border-left:3px solid #62d9c1;padding-left:12px}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}td,th{padding:9px 0;border-bottom:1px solid #e7eeee}th{font-weight:500;color:#516976}td:first-child,th:first-child{text-align:left}
+#bars{height:57px;display:flex;align-items:end;gap:3px;margin-top:16px}#bars i{flex:1;border-radius:3px 3px 0 0;background:#86aab2}#bars i:last-child{background:#71ebc7}
+.line{justify-content:space-between}footer{margin-top:22px}.delta{color:#006f66;font-weight:600}
+@media(max-width:760px){main{padding:16px 12px}.grid{display:block}.metrics{grid-template-columns:1fr 1fr}article,section{padding:16px}nav input{order:5;flex-basis:100%}button,select{padding:7px}nav{justify-content:space-between}table{font-size:13px}}
+</style>
+<main>
+<header><b>◢ PRISM</b><small>组合决策回放　/　合成行情 · 离线研究</small></header>
+<nav><button id="prev">上一期</button><select aria-label="决策日" id="date"></select><input aria-label="切换决策日期" type="range" id="slide" min="0"><button id="next">下一期</button></nav>
+<article aria-live="polite">
+<div class="line"><h1 id="state"></h1><b id="stamp"></b></div>
+<div id="metrics" class="metrics"></div>
+<p id="reason"></p><p id="change"></p><p class="hint" id="trigger"></p>
+<div id="bars"></div><small>最近最多 24 个决策日的上涨占比 · 亮色为本期</small>
+</article>
+<div class="grid">
+<section><h2>基础组合怎么调</h2><table><thead><tr><th>标的</th><th>原仓</th><th>策略均值</th><th>目标</th><th>意图</th></tr></thead><tbody id="rows"></tbody></table>
+<p><small>收盘时拟定目标，下一开盘才模拟成交。预算限制策略参与比例，最终仓位还受个股上限与策略留白影响。</small></p></section>
+<section><h2>风险与机会</h2><div id="risk"></div></section>
+</div>
+<section id="study"><h2>最近哪些策略在赚钱</h2><div id="strategies"></div></section>
+<section><div class="line"><h2>当时的选择，后来怎样了</h2><select id="horizon" aria-label="观察期"><option value="5">5 个交易日</option><option selected value="20">20 个交易日</option><option value="60">60 个交易日</option></select></div>
+<p><small>仅展示截至所选收盘已经到期的决策。三种方案从相同资产出发，模拟成交后保持不动。</small></p>
+<p><select id="signal" aria-label="已到期信号"></select></p><div id="outcome"></div></section>
+<footer id="foot"></footer></main>
+<script>
+const data=__REPLAY__;
+const el=id=>document.getElementById(id), frames=data.frames;
+const pct=x=>(100*x).toFixed(1)+'%', decimal=x=>(100*x).toFixed(2)+'%';
+const labels={enter:'买入',increase:'加仓',exit:'卖出',reduce:'减仓',skip:'跳过',hold:'持有'};
+function add(parent,tag,text,cls=''){
+ const node=document.createElement(tag);node.textContent=text;node.className=cls;parent.append(node);return node;
+}
+function option(id,value,text){add(el(id),'option',text).value=value}
+let eligible=[];
+function review(){
+ const root=el('outcome');root.replaceChildren();
+ const r=eligible[Number(el('signal').value)];
+ if(!r){add(root,'p','该观察期还没有到期记录。向后切换决策日再看。');return}
+ add(root,'p','信号日 '+r.signal+'　·　到期收盘 '+r.day,'delta');
+ add(root,'p','执行 '+decimal(r.chosen)+'　原仓不动 '+decimal(r.unchanged)+'　静态组合 '+decimal(r.static));
+ for(const msg of r.positions)add(root,'p',msg);
+}
+function mature(){
+ const cutoff=frames[Number(el('slide').value)].day;
+ eligible=data.reviews.filter(r=>r.day<=cutoff && r.horizon===Number(el('horizon').value)).reverse();
+ el('signal').replaceChildren();el('signal').hidden=!eligible.length;
+ eligible.forEach((r,i)=>option('signal',i,r.signal+' 的决策'));
+ el('signal').value='0';review();
+}
+function show(i){
+ const f=frames[i], m=f.market;
+ el('date').value=el('slide').value=String(i);el('prev').disabled=i===0;el('next').disabled=i===frames.length-1;
+ el('state').textContent=m.state;el('stamp').textContent=f.day+' 收盘';
+ el('metrics').replaceChildren();
+ for(const [name,v] of [['基准近 20 日',m.benchmark],['上涨占比',m.breadth],['策略预算',f.budget],['目标现金',f.cash]]){
+  const block=add(el('metrics'),'div','');add(block,'small',name);add(block,'strong',pct(v))
+ }
+ el('reason').textContent=f.reason;el('change').textContent=m.message;el('trigger').textContent=m.next_step;
+ el('bars').replaceChildren();
+ for(const a of frames.slice(Math.max(i-23,0),i+1)){
+  const bar=add(el('bars'),'i','');bar.style.height=Math.max(3,a.market.breadth*100)+'%';bar.title=a.day+' · '+pct(a.market.breadth)
+ }
+ el('rows').replaceChildren();
+ for(const r of f.rows){
+  const tr=add(el('rows'),'tr','');
+  for(const v of [r.symbol,pct(r.current),pct(r.vote),pct(r.target),labels[r.action]])add(tr,'td',v)
+ }
+ el('risk').replaceChildren();
+ add(el('risk'),'p','前一交易日 '+m.prior_session+' 的上涨占比为 '+pct(m.prior_breadth)+'，本期为 '+pct(m.breadth)+'。');
+ const skipped=f.rows.filter(r=>r.vote>0 && r.target===0);
+ if(skipped.length)add(el('risk'),'p',skipped.map(r=>r.symbol).join('、')+' 有策略支持，但本期基础目标仍为零。','delta');
+ if(f.stress){add(el('risk'),'p','独立情景组合','delta');add(el('risk'),'p',f.stress)}
+ el('study').hidden=!f.note;el('strategies').replaceChildren();
+ for(const [name,msg] of Object.entries(f.strategies))add(el('strategies'),'p',name.split(':')[1]+' 日动量 · '+msg);
+ add(el('strategies'),'p',f.note||'');
+ mature();
+}
+frames.forEach((f,i)=>option('date',i,f.day));
+el('slide').max=frames.length-1;
+el('slide').oninput=()=>show(+el('slide').value);el('date').onchange=()=>show(+el('date').value);
+el('prev').onclick=()=>show(+el('slide').value-1);el('next').onclick=()=>show(+el('slide').value+1);
+el('horizon').onchange=mature;el('signal').onchange=review;
+el('foot').textContent='月度决策 · 单边成本 '+data.cost+' 个基点 · 合成行情仅供流程验收，无法证明策略有效。页面不联网，不下单。';
+show(frames.length-1);
+</script></html>
