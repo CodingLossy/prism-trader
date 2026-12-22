@@ -175,12 +175,14 @@ def demo(*, cost_bps=10):
                 **momentum_replay(bars, universe, benchmark, cost_bps=cost_bps))
 
 
-def momentum_replay(bars, universe, benchmark, *, cost_bps=10):
+def momentum_replay(bars, universe, benchmark, *, cost_bps=10, first_signal=None):
     """Replay both fixed momentum sleeves on aligned date-indexed frames."""
     opens, closes = [pd.DataFrame({s: f[col] for s, f in bars.items()}) for col in ("open", "close")]
     snapshots = {}
     for i in range(126, len(closes)):
         day = closes.index[i]
+        if first_signal is not None and day < first_signal:
+            continue
         if day.month == closes.index[i-1].month:
             continue
         group = {}
@@ -189,6 +191,8 @@ def momentum_replay(bars, universe, benchmark, *, cost_bps=10):
             top = scores.nlargest(3).index
             group[str(days)] = {s: .32 if s in top else 0. for s in universe}
         snapshots[day] = group
+    if first_signal is not None and (not snapshots or min(snapshots) != first_signal):
+        raise ValueError("首个评估日必须是有完整预热历史的月初交易日")
     return replay(opens, closes, snapshots, benchmark, universe, cost_bps=cost_bps,
                   loss_limit=.03, lifecycle=True, diagnostics=True)
 

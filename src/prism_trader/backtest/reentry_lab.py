@@ -17,7 +17,7 @@ def _scaled(weights, fraction):
 def _schedule(closes, universe, benchmark, decisions):
     """Generate close signals only. Never re-rank individual securities between months."""
     plans = {d["session"]: d for d in decisions}
-    schedules = {k: {} for k in ("static", "dynamic", "gradual", "fast", "trend_risk")}
+    schedules = {k: {} for k in ("static", "dynamic", "gradual", "fast", "trend_risk", "combined")}
     previous_full = None
     watching = False
     for i, day in enumerate(closes.index):
@@ -36,6 +36,10 @@ def _schedule(closes, universe, benchmark, decisions):
             # Step down at most half a budget per month. Never initiate on a veto.
             schedules["gradual"][i] = (_scaled(previous_full, .5)
                                         if budget == 0 and previous_full else dynamic)
+            # Keep the previous sleeve on the first step down. Only a flat book
+            # may resume in the middle of a month, never replace a retained half.
+            schedules["combined"][i] = schedules["gradual"][i]
+            resume_flat = watching and not any(schedules["combined"][i].values())
             previous_full = dynamic if budget == 1 else None
             history = closes[benchmark].iloc[i-99:i+1]
             if len(history) != 100:
@@ -47,6 +51,8 @@ def _schedule(closes, universe, benchmark, decisions):
                            universe=universe, strategies={"frozen": static}, held={})
             if check["status"] == "evaluated" and check["budget"] > 0:
                 schedules["fast"][i] = _scaled(static, .5)
+                if resume_flat:
+                    schedules["combined"][i] = schedules["fast"][i]
                 watching = False
     return schedules
 
@@ -73,8 +79,15 @@ def _simulate(opens, closes, start, orders, cost_bps):
                             exposure=fsum(weights.values()), fee=float(fee)))
         flat += not shares
         curve.append(nav(closes.iloc[i]))
+    # Carry the account over year boundaries; the initial NAV is the first base.
+    years = {}
+    base = curve[0]
+    for offset, day in enumerate(closes.index[start+1:], 1):
+        if offset == len(curve)-1 or closes.index[start+offset+1].year != day.year:
+            years[str(day.year)] = float(curve[offset]/base - 1)
+            base = curve[offset]
     return np.array(curve)*CAPITAL, dict(turnover=float(turnover), fees=float(fees),
-                                          cash_days=flat, orders=log)
+                                         cash_days=flat, orders=log, annual=years)
 
 
 def compare(frames, universe, benchmark, replay):
