@@ -11,6 +11,7 @@ import pandas as pd
 
 from prism_trader.paper.attribution import attribution, evidence
 from prism_trader.paper.decision import decide
+from prism_trader.paper.stress import stress_decision
 
 
 def _rebalance(nav, current, weights, prices, cost_bps):
@@ -24,7 +25,7 @@ def _rebalance(nav, current, weights, prices, cost_bps):
     return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee, traded
 
 
-def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
+def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_limit=None):
     """Fractional research portfolios, rebalance only on supplied decision dates."""
     if not isfinite(cost_bps) or not 0 <= cost_bps <= 100:
         raise ValueError("单边费用须在 0 至 100 个基点之间")
@@ -46,10 +47,13 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
                 or not set(weights).issubset(closes.columns) for k, weights in group.items())):
             raise ValueError("策略或标的覆盖不一致，零权重也须保留")
     names = ["dynamic", "static", "benchmark", "cash", *("strategy:"+k for k in first)]
+    if loss_limit is not None:
+        names.append("stress")
     cash = dict.fromkeys(names, 1.)
     units = {k: {} for k in names}
     curves = {k: [1.] for k in names}
     costs = dict.fromkeys(names, 0.)
+    turnover = dict.fromkeys(names, 0.)
     log = []
     reviews = []
     checkpoints = {}
@@ -73,8 +77,9 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
             frozen["unchanged"] = (cash["dynamic"], units["dynamic"], 0., 0.)
             for name, weights in pending.items():
                 nav = value(name, prices)
-                cash[name], units[name], fee, _ = _rebalance(nav, units[name], weights, prices, cost_bps)
+                cash[name], units[name], fee, traded = _rebalance(nav, units[name], weights, prices, cost_bps)
                 costs[name] += fee
+                turnover[name] += traded / nav
             log[-1]["execution"] = day.isoformat()
             for horizon in (5, 20, 60):
                 checkpoints.setdefault(i + horizon - 1, []).append(
@@ -96,6 +101,16 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
                       universe=universe, strategies=group, held=held)
         if plan["status"] != "evaluated":
             raise ValueError("历史不足，无法公平对照")
+        if loss_limit is not None:
+            own = {s: float(q * prices[s] / curves["stress"][-1])
+                   for s, q in units["stress"].items()}
+            stress = stress_decision(session=day, closes=closes.iloc[:i+1], benchmark=benchmark,
+                                     universe=universe, strategies=group, held=own,
+                                     loss_limit=loss_limit)
+            if stress["status"] != "evaluated":
+                raise ValueError(stress["message"])
+            plan["stress"] = stress
+            pending["stress"] = stress["target"]
         plan["execution"] = None
         plan["evidence"] = evidence(reviews)
         log.append(plan)
@@ -109,13 +124,13 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10):
     for name, path in curves.items():
         drawdown = np.array(path) / np.maximum.accumulate(path) - 1
         results[name] = dict(net_return=path[-1]-1, drawdown=float(drawdown.min()),
-                             costs=float(costs[name]))
+                             costs=float(costs[name]), turnover=float(turnover[name]))
     return dict(start=log[0]["session"], end=closes.index[-1].isoformat(),
                 cost_bps=cost_bps, results=results, decisions=log, reviews=reviews,
                 evidence=evidence(reviews))
 
 
-def demo():
+def demo(*, cost_bps=10):
     from prism_trader.data.demo_source import demo_daily_bars
 
     universe = ["XLF.US", "XLK.US", "XLV.US", "XLE.US", "XLI.US"]
@@ -135,7 +150,8 @@ def demo():
             group[str(days)] = {s: .32 if s in top else 0. for s in universe}
         snapshots[day] = group
     return dict(source="合成行情示例，不代表真实表现",
-                **replay(opens, closes, snapshots, benchmark, universe))
+                **replay(opens, closes, snapshots, benchmark, universe,
+                         cost_bps=cost_bps, loss_limit=.03))
 
 
 if __name__ == "__main__":
