@@ -79,8 +79,15 @@ def _simulate(opens, closes, start, orders, cost_bps):
                             exposure=fsum(weights.values()), fee=float(fee)))
         flat += not shares
         curve.append(nav(closes.iloc[i]))
+    # Carry the account over year boundaries; the initial NAV is the first base.
+    years = {}
+    base = curve[0]
+    for offset, day in enumerate(closes.index[start+1:], 1):
+        if offset == len(curve)-1 or closes.index[start+offset+1].year != day.year:
+            years[str(day.year)] = float(curve[offset]/base - 1)
+            base = curve[offset]
     return np.array(curve)*CAPITAL, dict(turnover=float(turnover), fees=float(fees),
-                                          cash_days=flat, orders=log)
+                                         cash_days=flat, orders=log, annual=years)
 
 
 def compare(frames, universe, benchmark, replay):

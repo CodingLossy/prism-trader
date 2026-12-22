@@ -67,3 +67,23 @@ def test_baselines_reconcile_and_future_cannot_change_previous_orders():
         return [o for o in row["orders"] if o["execution"] < days[-20].isoformat()]
     for k in original:
         assert early(original[k]) == early(altered[k])
+
+
+def test_warmup_not_in_account_and_annual_returns_link():
+    days = pd.bdate_range("2019-01-01", "2021-03-31").date
+    frames = {}
+    for i, symbol in enumerate([*POOL, B]):
+        p = 100 + np.arange(len(days)) * (i+1) * .05
+        frames[symbol] = pd.DataFrame({"open":p, "close":p}, index=days)
+    start = next(i for i, day in enumerate(days) if day.year == 2020)
+    replay = momentum_replay(frames, POOL, B, first_signal=days[start])
+    assert replay["start"] == days[start].isoformat()
+    assert not replay["reviews"][0]["signal"] < replay["start"]
+    assert all(row["current"] == 0 for row in replay["decisions"][0]["positions"].values())
+    for result in compare(frames, POOL, B, replay).values():
+        assert result["orders"][0]["execution"] == days[start+1].isoformat()
+        assert set(result["annual"]) == {"2020", "2021"}
+        assert np.prod([1+r for r in result["annual"].values()]) == pytest.approx(1+result["net_return"])
+    for invalid in (days[0], days[start+1]):
+        with pytest.raises(ValueError, match="预热"):
+            momentum_replay(frames, POOL, B, first_signal=invalid)

@@ -13,12 +13,12 @@ from prism_trader.backtest import reentry_lab, reversal_lab, sector_lab
 from prism_trader.paper.shadow import momentum_replay
 
 
-def load_history(folder, sessions):
+def load_history(folder, sessions, *, symbols=sector_lab.SYMBOLS):
     dates = pd.DatetimeIndex(sessions)
     if len(dates) < 420 or not dates.is_unique or not dates.is_monotonic_increasing or dates.hasnans:
         raise ValueError("交易日历无效或不足 420 日")
     bars, hashes = {}, {}
-    for symbol in sector_lab.SYMBOLS:
+    for symbol in symbols:
         path = folder / (symbol + ".csv")
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{symbol} 文件缺失或不是普通文件")
