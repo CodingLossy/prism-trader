@@ -54,14 +54,59 @@ export function useBook(scope, fileMemory) {
     error:state.store === store ? state.error : null, persistent:!!scope};
 }
 
+function QuoteLine({name,ctx}) {
+  const {s,data,now} = ctx;
+  const live = data.quotes?.stocks?.find(r => r.symbol === name);
+  const row = quote(data,name,now);
+  const scan = data.watch.stocks?.find(r => canonical(r.symbol) === name);
+  const currency = name.endsWith('.US') ? 'USD' : 'HKD';
+  if (!row) {
+    const status = live?.status || scan?.status;
+    const label = status === 'blocked' || status === '行情未通过核验，暂停价格提醒' ? '核验未通过' :
+      status === 'expired' || live?.price || scan?.price || scan?.quote_at ? '报价已过期' :
+      status ? '暂无有效报价' : '数据源未收录';
+    return <Text style={s.note}>{label}</Text>;
+  }
+  const change = row.change_pct;
+  const age = Math.max(0, Math.floor((now-Date.parse(row.quote_at))/60000));
+  const source = live ? '长桥' : ctx.offline ? '离线' : ctx.live ? '盯盘' : '虚构演示';
+  return <View>
+    <View style={s.row}>
+      <Text style={s.value}>{money(row.price)} {currency}</Text>
+      <Text style={[s.label,{color:Number.isFinite(change) && change<0?s.colors.red:s.colors.green}]}>
+        {Number.isFinite(change) ? (change>0?'+':'')+change.toFixed(2)+'%' : '涨跌幅暂无'}
+      </Text>
+    </View>
+    <Text style={s.note}>{source} · {new Date(row.quote_at).toLocaleString('zh-CN',{hour12:false})}
+      {age >= 1 ? ' · '+age+' 分钟前' : ''}</Text>
+  </View>;
+}
+
 function SymbolRow({name, ctx}) {
-  const {s, data, now, detail} = ctx;
-  const row = quote(data, name, now);
+  const {s, detail} = ctx;
   return <Pressable accessibilityRole="button" accessibilityLabel={'查看 '+name} onPress={() => detail(name)}
-    style={[s.row,{minHeight:48}]}>
-    <Text style={s.symbol}>{name}</Text>
-    <Text style={s.linkText}>{row ? money(row.price) : '等待同步'}  ›</Text>
+    style={s.entry}>
+    <Text style={s.symbol}>{name}  ›</Text>
+    <QuoteLine name={name} ctx={ctx}/>
   </Pressable>;
+}
+
+function Quotes({ctx}) {
+  const {s,data,live,offline,now,Action,connect,demoOnly,discover} = ctx;
+  const symbols = [...new Set([...(data.quotes?.stocks || []), ...(data.watch.stocks || [])]
+    .map(row => canonical(row.symbol)).filter(Boolean))];
+  const source = offline ? '离线快照 · 不能刷新行情' : !live ? '虚构演示 · 非真实行情' :
+    data.quotes?.status === 'unavailable' ? '长桥暂不可用 · 仅显示有效盯盘快照' :
+    data.quotes ? '长桥与盯盘快照 · 行情可能延迟' : '盯盘快照 · 行情可能延迟';
+  return <View style={[s.guide,{marginBottom:16}]}>
+    <Text style={s.symbol}>行情速览</Text>
+    <Text style={s.note}>{source}</Text>
+    {!symbols.length && <Text style={s.note}>{data.watch.status === 'expired' ? '采集已过期，请更新数据源。' : '暂无报价，请检查采集状态。'}</Text>}
+    {symbols.sort((a,b) => Number(!!quote(data,b,now))-Number(!!quote(data,a,now)))
+      .slice(0,4).map(name => <SymbolRow key={name} name={name} ctx={ctx}/>)}
+    {symbols.length>4 && <Action title="查看全部标的" onPress={discover}/>}
+    {!demoOnly && !live && <Action title={offline?'管理离线文件':'连接私人行情服务'} onPress={connect}/>}
+  </View>;
 }
 
 export function Home({ctx}) {
@@ -70,6 +115,7 @@ export function Home({ctx}) {
   const markets = usable(data.study,now) ? data.study.radar : {};
   const brief = closeBriefs(data, now);
   return <>
+    <Quotes ctx={ctx}/>
     <LocalPaper ctx={ctx}/>
     <Pressable accessibilityRole="button" onPress={() => research(1)} style={[s.hero,{marginTop:0}]}>
       <Text style={s.caption}>市场雷达　/　近 20 日  ›</Text>
@@ -88,7 +134,7 @@ export function Home({ctx}) {
       <Pressable accessibilityRole="button" style={s.link} onPress={discover}><Text style={s.linkText}>＋ 添加自选</Text></Pressable>
     </View>
     {!book.watch.length && <Text style={s.note}>在「发现」中添加代码，未收录的标的会等待同步。</Text>}
-    {book.watch.map((name,i) => <View key={name} style={{borderBottomWidth:1,borderColor:s.colors.divider}}>
+    {book.watch.map((name,i) => <View key={name}>
       <SymbolRow name={name} ctx={ctx}/>
       {sorting && <View style={[s.row,{paddingBottom:8}]}>
         <Action title="上移" disabled={disabled || i===0} onPress={() => update({type:'up',symbol:name})}/>
@@ -126,13 +172,12 @@ export function Discover({ctx, selected}) {
     </>;
   }
   const watched = book.watch.includes(selected);
-  const row = quote(data,selected,now);
+
   const analyzed = studySymbol(data,selected,now);
   const news = fresh(data.watch,now) ? data.watch.news?.filter(n => canonical(n.symbol)===selected) : [];
   return <View style={{gap:12}}>
     <Text style={s.symbol}>{selected}</Text>
-    <Text style={s.value}>{row ? money(row.price)+(selected.endsWith('.US')?' USD':' HKD') : '暂无有效报价 · 等待同步'}</Text>
-    {row && <Text style={s.note}>报价时间 {new Date(row.quote_at).toLocaleString('zh-CN')}</Text>}
+    <QuoteLine name={selected} ctx={ctx}/>
     <View style={s.row}>
       <Action title={watched?'移出自选':'加入自选'} selected={!watched} disabled={disabled}
         onPress={() => update({type:watched?'unwatch':'watch',symbol:selected})}/>
