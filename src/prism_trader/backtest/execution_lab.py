@@ -6,6 +6,7 @@ import pandas as pd
 
 from prism_trader.backtest.sector_lab import CAPITAL, _metrics
 from prism_trader.backtest.reentry_lab import _schedule
+from prism_trader.backtest.regime_attribution import attribute, states
 
 
 def _finance(requests, prices, cash, rate, whole):
@@ -99,10 +100,12 @@ def compare(frames, universe, benchmark, replay):
     market = {s: frames[s] for s in universe}
     reference, _ = simulate({benchmark:frames[benchmark]}, start, {start:{benchmark:.98}},
                             cost, "fractional")
-    runs = {}
-    for key, orders in schedules.items():
-        runs[key] = {}
-        for mode in ("fractional", "whole", "delayed", "retry"):
-            path, details = simulate(market, start, orders, cost, mode)
-            runs[key][mode] = dict(**_metrics(path, reference), **details)
+    labels = states(adjusted[benchmark], start)
+    runs = {k: {} for k in schedules}
+    for mode in ("fractional", "whole", "delayed", "retry"):
+        books = {k: simulate(market, start, orders, cost, mode) for k, orders in schedules.items()}
+        baseline = books["dynamic"][0]
+        for key, (path, details) in books.items():
+            runs[key][mode] = dict(**_metrics(path, reference), **details,
+                                   regimes=attribute(labels, path, baseline))
     return runs
