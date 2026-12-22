@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from prism_trader.backtest import reversal_lab, sector_lab
+from prism_trader.backtest import reentry_lab, reversal_lab, sector_lab
 from prism_trader.paper.shadow import momentum_replay
 
 
@@ -58,7 +58,8 @@ def evaluate(bars):
         runs["shadow"].append(dict(cost_bps=cost, start=replay["start"], end=replay["end"],
                                    signals=len(decisions), unknown=len(decisions)-len(grouped),
                                    caps=sum(any(g["weight"] > .5 for g in groups) for groups in grouped),
-                                   results=replay["results"]))
+                                   results=replay["results"],
+                                   reentry=reentry_lab.compare(frames, universe, "SPY.US", replay)))
         if cost == 10:
             primary = replay
     return runs, primary
