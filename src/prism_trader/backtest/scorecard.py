@@ -93,3 +93,65 @@ def verdict(rows):
     if any(r["net"] < -1e-10 or r["draw"] < -1e-10 for r in rows):
         return "执行条件敏感"
     return "需前瞻复核"
+
+REGIMES = {"up_low": "上涨低波", "up_high": "上涨高波", "weak_low": "偏弱低波", "weak_high": "偏弱高波"}
+
+
+def _checked_regimes(run):
+    groups = run["regimes"]
+    if not isinstance(groups, dict) or groups.keys() != REGIMES.keys():
+        raise ValueError("市场环境分组不完整")
+    for row in groups.values():
+        days = row["days"]
+        if type(days) is not int or days < 0:
+            raise ValueError("分组交易日数无效")
+        for name in ("net_contribution", "gap_contribution", "mean_daily", "mean_edge"):
+            value = row[name]
+            if not days and name.startswith("mean_"):
+                if value is not None:
+                    raise ValueError("空组不能计算均值")
+            elif type(value) not in (int, float) or not isfinite(value) or (not days and value != 0):
+                raise ValueError("分组指标无效")
+    if (not any(r["days"] for r in groups.values()) or
+            not isclose(sum(r["net_contribution"] for r in groups.values()),
+                        run["net_return"], abs_tol=1e-10)):
+        raise ValueError("分组贡献与期末净收益不符")
+    return groups
+
+
+def allocation_attribution(balance, strategy):
+    """Compare eight execution assumptions, never pool them as independent samples."""
+    if strategy not in ("inverse", "parity"):
+        raise ValueError("仅支持资金配置实验")
+    results = [balance[w][str(c)]["results"] for w in WINDOWS for c in COSTS]
+    if not any("regimes" in rows[key][m] for rows in results
+               for key in ("dynamic", "inverse", "parity") for m in MODES):
+        return {}
+    output = {}
+    for window in WINDOWS:
+        records = {k: {} for k in REGIMES}
+        for cost, mode in product(COSTS, MODES):
+            runs = balance[window][str(cost)]["results"]
+            first, second = runs[strategy][mode], runs["dynamic"][mode]
+            if "regimes" not in first or "regimes" not in second:
+                raise ValueError("部分执行条件缺少市场分组")
+            trial, base = _checked_regimes(first), _checked_regimes(second)
+            for name, samples in records.items():
+                a, b = trial[name], base[name]
+                days = a["days"]
+                if days != b["days"] or (samples and days != next(iter(samples.values()))["days"]):
+                    raise ValueError("各组交易日数不一致")
+                if (b["gap_contribution"] != 0 or (days and b["mean_edge"] != 0)
+                        or not isclose(a["gap_contribution"], a["net_contribution"] - b["net_contribution"],
+                                       abs_tol=1e-10)
+                        or (days and not isclose(a["mean_edge"], a["mean_daily"] - b["mean_daily"],
+                                                 abs_tol=1e-10))):
+                    raise ValueError("分组差值与原动态对照不符")
+                samples[cost, mode] = a
+        output[window] = {}
+        for name, samples in records.items():
+            primary = samples[10, "whole"]
+            gaps = [s["gap_contribution"] for s in samples.values()]
+            output[window][name] = dict(days=primary["days"], gap=primary["gap_contribution"], mean=primary["mean_edge"],
+                                        low=min(gaps), high=max(gaps))
+    return output

@@ -64,3 +64,60 @@ def test_no_phantom_changes_and_negative_verdict():
     assert verdict(rows) == "执行条件敏感"
     rows[0]["net"] = -.01
     assert verdict(rows) == "存在收益或回撤退步"
+
+
+def regime_reports():
+    risk, balance = reports()
+    for window in WINDOWS:
+        for cost in COSTS:
+            results = balance[window][str(cost)]["results"]
+            for key in ("dynamic", "inverse", "parity"):
+                for mode, run in results[key].items():
+                    gap = .01 if key == "parity" else 0.
+                    if mode == "retry":
+                        gap *= -2
+                    run["net_return"] += gap
+                    run["regimes"] = {
+                        "up_low":dict(days=2, net_contribution=.2+gap, gap_contribution=gap,
+                                      mean_daily=.1+gap/2, mean_edge=gap/2),
+                        **{k:dict(days=0, net_contribution=0, gap_contribution=0, mean_daily=None,
+                                  mean_edge=None) for k in ("up_high","weak_low","weak_high")}}
+    return risk, balance
+
+
+def test_regime_table_keeps_primary_and_alternatives_separate():
+    from prism_trader.backtest.scorecard import allocation_attribution
+
+    risk, balance = regime_reports()
+    data = allocation_attribution(balance, "parity")
+    assert data["early"]["up_low"] == dict(days=2, gap=.01, mean=.005, low=-.02, high=.01)
+    assert data["late"]["weak_low"]["mean"] is None
+    render = run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"research_scorecard.py"))["render"]
+    page = render(risk, balance)
+    assert page.count("无观察") == 18 and "-2.00 至 +1.00" in page
+    assert "+50.000" in page
+
+
+@pytest.mark.parametrize("field,value", [
+    ("days", True), ("days", 3), ("mean_daily", float("nan")), ("mean_edge", -.1),
+    ("net_contribution", .3), ("gap_contribution", 0.)])
+def test_regime_values_must_reconcile(field, value):
+    from prism_trader.backtest.scorecard import allocation_attribution
+
+    _, balance = regime_reports()
+    balance["seen"]["20"]["results"]["parity"]["delayed"]["regimes"]["up_low"][field] = value
+    with pytest.raises(ValueError):
+        allocation_attribution(balance, "parity")
+
+
+def test_no_partial_or_invented_regimes():
+    from prism_trader.backtest.scorecard import allocation_attribution
+
+    _, balance = regime_reports()
+    row = balance["late"]["10"]["results"]["dynamic"]["whole"]
+    row["regimes"]["weak_high"]["mean_daily"] = 0.
+    with pytest.raises(ValueError):
+        allocation_attribution(balance, "inverse")
+    del row["regimes"]
+    with pytest.raises(ValueError):
+        allocation_attribution(balance, "parity")
