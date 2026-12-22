@@ -51,6 +51,7 @@ def timeline(run, history=()):
         report = reports.get(day, {})
         frames.append(dict(day=day, market=snapshot, budget=plan["budget"], cash=plan["cash"],
                            reason=plan["message"], rows=rows,
+                           participation=plan.get("participation"), concentration=plan.get("concentration"),
                            lifecycle=plan.get("lifecycle"),
                            stress=stress and stress["message"], note=report.get("note"),
                            strategies={k: v["message"] for k, v in report.get("strategies", {}).items()}))

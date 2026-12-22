@@ -32,6 +32,7 @@ table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}td,th{
 <p><small>收盘时拟定目标，下一开盘才模拟成交。预算限制策略参与比例，最终仓位还受个股上限与策略留白影响。</small></p></section>
 <section><h2>风险与机会</h2><div id="risk"></div></section>
 </div>
+<section id="breadth"><h2>领涨标的还能延续吗</h2><div id="leaders"></div></section>
 <section id="allocation"><h2>如果暂停落后的策略</h2><div id="sizing"></div></section>
 <section id="study"><h2>最近哪些策略在赚钱</h2><div id="strategies"></div></section>
 <section><div class="line"><h2>当时的选择，后来怎样了</h2><select id="horizon" aria-label="观察期"><option value="5">5 个交易日</option><option selected value="20">20 个交易日</option><option value="60">60 个交易日</option></select></div>
@@ -86,6 +87,25 @@ function show(i){
  const skipped=f.rows.filter(r=>r.vote>0 && r.target===0);
  if(skipped.length)add(el('risk'),'p',skipped.map(r=>r.symbol).join('、')+' 有策略支持，但本期基础目标仍为零。','delta');
  if(f.stress){add(el('risk'),'p','独立情景组合','delta');add(el('risk'),'p',f.stress)}
+ if(f.concentration){
+  add(el('risk'),'p','相关性分组实验','delta');
+  add(el('risk'),'p',f.concentration.message);
+  add(el('risk'),'small','近 60 日收益相关系数达到 0.80 的标的连成一组，每组上限 50%。无法估算时沿用基础目标。');
+ }
+ const leaders=el('leaders');leaders.replaceChildren();el('breadth').hidden=!f.participation;
+ if(f.participation){
+  add(leaders,'p',f.participation.message);
+  if(f.participation.blocks){
+   const table=add(leaders,'table','');
+   const head=add(table,'tr','');
+   for(const title of ['到期日','领涨标的','净收益','等权','盈利数'])add(head,'th',title);
+   for(const b of f.participation.blocks){
+    const tr=add(table,'tr','');
+    for(const v of [b.end,b.leader,decimal(b.leader_net),decimal(b.equal_net),b.positive+'/'+b.total])add(tr,'td',v);
+   }
+   add(leaders,'small','每段选此前 20 日涨幅第一的标的，次日开盘至第 5 日收盘，计入买卖成本。仅 4 段观察，不能推断资金流向。');
+  }
+ }
  const life=f.lifecycle, sizing=el('sizing');
  el('allocation').hidden=!life;sizing.replaceChildren();
  if(life){

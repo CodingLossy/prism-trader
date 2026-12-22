@@ -14,6 +14,7 @@ from prism_trader.paper.attribution import attribution, evidence
 from prism_trader.paper.decision import decide
 from prism_trader.paper.stress import stress_decision
 from prism_trader.paper.lifecycle import Lifecycle
+from prism_trader.paper.market_diagnostics import concentration, participation
 
 
 def _rebalance(nav, current, weights, prices, cost_bps):
@@ -27,7 +28,8 @@ def _rebalance(nav, current, weights, prices, cost_bps):
     return max(0., remaining), {s: v / prices[s] for s, v in target.items()}, fee, traded
 
 
-def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_limit=None, lifecycle=False):
+def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_limit=None,
+           lifecycle=False, diagnostics=False):
     """Fractional research portfolios, rebalance only on supplied decision dates."""
     if not isfinite(cost_bps) or not 0 <= cost_bps <= 100:
         raise ValueError("单边费用须在 0 至 100 个基点之间")
@@ -54,6 +56,8 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
     tracker = Lifecycle(first) if lifecycle else None
     if tracker:
         names.extend(("lifecycle", "matched"))
+    if diagnostics:
+        names.extend(("cluster", "cluster_matched"))
     cash = dict.fromkeys(names, 1.)
     units = {k: {} for k in names}
     curves = {k: [1.] for k in names}
@@ -123,11 +127,24 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
         if tracker:
             plan["lifecycle"] = tracker.allocation(plan)
             pending["lifecycle"] = plan["lifecycle"]["target"]
-            # Match risky exposure at the next open without picking individual sleeves.
-            original = fsum(row["target"] for row in plan["positions"].values())
-            ratio = fsum(pending["lifecycle"].values()) / original if original else 0.
-            pending["matched"] = {s: row["target"] * ratio for s, row in plan["positions"].items()}
-            plan["lifecycle"]["matched"] = pending["matched"]
+        if diagnostics:
+            plan["participation"] = participation(opens.iloc[:i+1], closes.iloc[:i+1], universe, cost_bps)
+            cluster = concentration(closes.iloc[:i+1], plan)
+            plan["concentration"] = cluster
+            if cluster["status"] != "evaluated":
+                # Preserve the base targets when correlation cannot be estimated.
+                pending["cluster"] = {s: r["target"] for s, r in plan["positions"].items()}
+            else:
+                pending["cluster"] = cluster["target"]
+        if tracker or diagnostics:
+            original = {s: row["target"] for s, row in plan["positions"].items()}
+            exposure = fsum(original.values())
+            for book, control in (("lifecycle", "matched"), ("cluster", "cluster_matched")):
+                if book in pending:
+                    ratio = fsum(pending[book].values()) / exposure if exposure else 0.
+                    pending[control] = {s: w * ratio for s, w in original.items()}
+                    if book == "lifecycle":
+                        plan["lifecycle"]["matched"] = pending[control]
         plan["execution"] = None
         plan["evidence"] = evidence(reviews)
         log.append(plan)
@@ -168,7 +185,7 @@ def demo(*, cost_bps=10):
         snapshots[day] = group
     return dict(source="合成行情示例，不代表真实表现",
                 **replay(opens, closes, snapshots, benchmark, universe,
-                         cost_bps=cost_bps, loss_limit=.03, lifecycle=True))
+                         cost_bps=cost_bps, loss_limit=.03, lifecycle=True, diagnostics=True))
 
 
 if __name__ == "__main__":
