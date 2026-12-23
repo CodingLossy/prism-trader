@@ -139,3 +139,35 @@ uv run prism-trader xcheck --recent 30
 
 注意：腾讯接口没有官方文档和服务保证，可能变化或限流；接口格式变了会在报告里看到"返回格式无法识别"和一段原文。
 腾讯不提供每手股数，备用时沿用库里已有的值。
+
+## 验证安装后的 CLI
+
+在干净的源码检出目录执行以下 PowerShell 命令。使用新的输出目录，避免旧版 wheel 混入验收。请使用 Python 3.12。首次同步需要能访问依赖源，缓存齐全时可给 uv build 和 uv sync 加 --offline。
+
+    $out = "dist/cli-$([guid]::NewGuid())"
+    uv build --out-dir $out
+    if ($LASTEXITCODE) { throw "构建失败" }
+    python scripts/check_release.py $out
+    if ($LASTEXITCODE) { throw "发行文件检查失败" }
+    $wheel = Get-ChildItem -LiteralPath $out -Filter *.whl
+    $envDir = Join-Path (Resolve-Path $out) "installed"
+    $oldEnv = $env:UV_PROJECT_ENVIRONMENT
+    try {
+        $env:UV_PROJECT_ENVIRONMENT = $envDir
+        uv sync --frozen --no-dev --no-install-project
+        if ($LASTEXITCODE) { throw "锁定依赖安装失败" }
+        $py = Join-Path $envDir "Scripts/python.exe"
+        uv pip install --offline --python $py --no-deps $wheel.FullName
+        if ($LASTEXITCODE) { throw "wheel 安装失败" }
+        uv pip check --python $py
+        if ($LASTEXITCODE) { throw "依赖不兼容" }
+        $cli = Join-Path $envDir "Scripts/prism-trader.exe"
+        & $cli --help
+        if ($LASTEXITCODE) { throw "CLI 启动失败" }
+        & $cli daily --help
+        if ($LASTEXITCODE) { throw "daily 帮助加载失败" }
+    } finally {
+        $env:UV_PROJECT_ENVIRONMENT = $oldEnv
+    }
+
+构建输出包含源码包和 wheel。若 uv 报缓存目录拒绝访问，先检查运行环境是否允许写入缓存。若离线安装提示找不到稳定版本，请确认锁文件对应的包已在缓存中。直接安装 wheel 时解析器可能缺少索引元数据，上述流程先按锁文件安装运行依赖，再安装 wheel 并检查兼容性。帮助命令不执行采集或模拟任务。
