@@ -152,7 +152,7 @@ def cmd_demo_data(args: argparse.Namespace) -> int:
         store.save_lot_sizes({s: pool.lot_size(s) for s in pool.symbols})
         for adjust in adjusts:
             result = store.ingest(bars, source="demo", adjust=adjust, note="合成演示数据")
-    print("⚠ 写入的是随机生成的假行情，只用于跑通流程")
+    print("注意：写入的是随机生成的假行情，只用于跑通流程")
     _print_ingest(result)
     return 0
 
@@ -193,7 +193,7 @@ def _warn_flags(store: BarStore, symbols: list[str], start: date | None, end: da
     flags = store.flags(symbols, start, end)
     if flags.empty:
         return
-    print(f"\n⚠ {label}的数据里有 {len(flags)} 个交叉核对标记的可疑数据点（长桥和腾讯不一致，或长桥缺这一天）：")
+    print(f"\n注意：{label}的数据里有 {len(flags)} 个交叉核对标记的可疑数据点（长桥和腾讯不一致，或长桥缺这一天）：")
     for line in flags_summary(flags):
         print(f"  {line}")
     print("  单日差异对均线类策略影响很小；结论接近临界值时，留意这些日子。详情：prism-trader coverage --issues")
@@ -300,14 +300,14 @@ def cmd_hypo_test(args: argparse.Namespace) -> int:
     with BarStore(args.db) as store:
         rec = hy.test(h, store, ledger, as_of=args.as_of, force=args.force, pools_file=args.pools_file)
         _warn_flags(store, load_pool(h.pool, args.pools_file).symbols, h.test[0], h.test[1], "检验段")
-    flag = "（⚠ 重复检验）" if rec["retest"] else ""
+    flag = "（重复检验）" if rec["retest"] else ""
     if "demo" in rec["data_sources"]:
-        print("⚠ 使用了合成的演示数据，结论没有意义，只用于验证流程")
+        print("注意：使用了合成的演示数据，结论没有意义，只用于验证流程")
     print(f"{h.id}「{h.title}」样本外检验{flag}: 参数 {rec['params']} | 区间 {rec['data_range'][0]} ~ {rec['data_range'][1]}")
     for m in rec["markets"]:
         print(f"\n[{m['market']}] {'通过' if m['passed'] else '失败'}")
         for c in m["checks"]:
-            print(f"  {'✓' if c['passed'] else '✗'} {c['detail']}")
+            print(f"  {'[OK]' if c['passed'] else '[X]'} {c['detail']}")
     print(f"\n结论: {'通过' if rec['passed'] else '失败'}（已写入台账 {args.ledger}，无论成败都保留）")
     return 0
 
@@ -563,7 +563,7 @@ def _print_plan(plan) -> None:
             if check["name"] == "risk_budget" and check["passed"]:
                 print(f"         {check['detail']}")
         for reason in item.decision.failed_reasons:
-            print(f"         ✗ {reason}")
+            print(f"         未通过：{reason}")
     if plan.executed:
         print(f"\n已提交 {len(plan.receipts)} 笔模拟订单（参考价为信号日收盘，实际在下一交易日开盘成交）:")
         for r in plan.receipts:
@@ -729,7 +729,7 @@ def cmd_paper_reconcile(args: argparse.Namespace) -> int:
         return 0
     print(f"{r.hypothesis_id} 模拟盘与回测对账（{r.start_date} ~ {r.end_date}）：一致 {r.matched} 笔，不一致 {len(r.mismatched)} 笔")
     for f in r.fills:
-        mark = "✓" if f.ok else "✗"
+        mark = "[OK]" if f.ok else "[X]"
         print(f"  {mark} {f.fill_date} {f.side:<4} {f.symbol:<8} 模拟盘 {f.paper_qty}@{f.paper_price} | "
               f"回测 {f.backtest_qty}@{f.backtest_price}  {f.status}")
     for m, e in r.equity.items():
@@ -921,7 +921,7 @@ def _print_watch_snapshot(snap: dict) -> None:
             tags = (" ".join(f"#{t}" for t in n.get("tags") or []))
             print(f"  [{n['published_at']}] {n['symbol']} ({n['sentiment']}|{n['source']}) {n['title']} {tags}")
     for nr in snap.get("notify_results") or []:
-        mark = "✓" if nr["ok"] else "✗"
+        mark = "[OK]" if nr["ok"] else "[X]"
         print(f"  微信推送 [{nr['channel']}] {mark} {nr['detail']}")
 
 
@@ -944,7 +944,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
         )
         ok_all = True
         for r in res:
-            mark = "✓" if r.ok else "✗"
+            mark = "[OK]" if r.ok else "[X]"
             print(f"[{r.channel}] {mark} {r.detail}")
             ok_all = ok_all and r.ok
         return 0 if ok_all else 1
@@ -1017,13 +1017,13 @@ def cmd_watch_order(args: argparse.Namespace) -> int:
         f"≈ {res['notional']:,.2f} {res['currency']} | 通道: {res['broker']}"
     )
     if res["approved"]:
-        print("风控检查: ✓ 通过")
+        print("风控检查: 通过")
         if res["executed"] and res["receipt"]:
             print(f"已提交订单: {res['receipt']['order_id']}（状态 {res['receipt']['status']}）")
         else:
             print("确认无误后，追加 `--execute` 参数即可提交模拟盘订单。")
     else:
-        print("风控检查: ✗ 拒绝")
+        print("风控检查: 拒绝")
         for r in res["reasons"]:
             print(f"  - {r}")
         return 1
