@@ -12,7 +12,7 @@ import { Backup, Discover, Home, Portfolio, Strategy, useBook } from './Portfoli
 import { canonical } from './portfolio';
 import Journal from './JournalScreen';
 import AccountScreen from './AccountScreen';
-import {advanceSession, eventKey, mark} from './todaySession';
+import {advanceSession, eventKey, mark, syncHistory} from './todaySession';
 import {replayCard} from './replay';
 import {todayBrief} from './today';
 import SnapshotReview from './SnapshotReview';
@@ -154,6 +154,23 @@ function Watch({ watch, now }) {
     </View>)}
     {!watch.news?.length && <Text style={s.note}>暂无资讯</Text>}
   </>;
+}
+
+function SyncHistory({snapshots}) {
+  const s = useStyles();
+  return <View style={s.guide}>
+    <Text style={s.label}>本次连接 · 最近成功同步</Text>
+    {syncHistory(snapshots).map(({generated,received,receipt},i) => {
+      return <View key={generated} style={{gap:3}}>
+        <Text style={s.body}>{i ? '上一版' : '当前版'} · {stamp(received)}</Text>
+        <Text style={s.note}>生成于 {stamp(generated)}</Text>
+        {receipt && <Text style={s.note}>{receipt.kind} · 响应正文 {(receipt.bytes/1024).toFixed(1)} KiB
+          {receipt.sections ? ' · 复用'+receipt.sections : ''}</Text>}
+        {receipt?.kind === '回退全量' && <Text style={s.note}>增量校验未通过，已重新获取完整快照。</Text>}
+      </View>;
+    })}
+    <Text style={s.note}>仅保留两个不同版本，断开后清空。同步不会延长报价有效期。</Text>
+  </View>;
 }
 
 function Health({ data, now }) {
@@ -358,7 +375,7 @@ function Desk() {
       }
     }
   }
-  async function refresh() {
+  async function refresh(mode) {
     if (demoOnly || offline || pending.current) return;
     if (!session.current) {
       const hint = connectionHint(address, key, deviceName);
@@ -378,7 +395,7 @@ function Desk() {
         auth = await pair(fetch, auth, controller.signal, deviceName);
         if (pending.current !== controller) return;
       }
-      const result = await requestSummary(fetch, auth, controller.signal);
+      const result = await requestSummary(fetch, auth, controller.signal, mode === 'full');
       if (pending.current !== controller) return;
       if (!session.current) open(landingTab(result, Date.now()));
       session.current = advanceSession(auth, result, Date.now());
@@ -577,7 +594,11 @@ function Desk() {
             setAutoSync(!autoSync);
             setError('');
           }}/>
-          <Action title="立即同步" disabled={busy} onPress={refresh}/>
+          <View style={s.row}>
+            <Action title="立即同步" disabled={busy} onPress={refresh}/>
+            <Action title="重新获取全量" disabled={busy} onPress={() => refresh('full')}/>
+          </View>
+          <SyncHistory snapshots={session.current.snapshots}/>
         </View>}
         {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
         <Action title={busy ? '取消连接' : live ? '断开连接' : '读取快照'} selected

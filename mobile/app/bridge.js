@@ -176,6 +176,13 @@ function retrySync(session, reason, now) {
 
 // Metadata lives only as long as its validated in-memory snapshot.
 const revisions = new WeakMap();
+const receipts = new WeakMap();
+const sectionLabels = {daily:'日报',watch:'盯盘',research:'研究同步',coverage:'覆盖统计',
+  study:'研究面板',paper_curves:'模拟曲线',close_briefs:'收盘简报'};
+
+function syncReceipt(data) {
+  return receipts.get(data) || null;
+}
 const sections = ['daily','watch','research','coverage','study','paper_curves','close_briefs'];
 
 function restore(packet, base, previous) {
@@ -195,10 +202,16 @@ function restore(packet, base, previous) {
   return raw;
 }
 
-async function requestSummary(fetch, auth, signal) {
+async function requestSummary(fetch, auth, signal, forceFull = false) {
+  let bytes = 0;
+  function record(data, kind, reused = []) {
+    const sections = reused.map(k => sectionLabels[k]).join('、');
+    receipts.set(data,Object.freeze({kind,bytes,sections}));
+    return data;
+  }
   const previous = auth.snapshots?.[0]?.data;
   const saved = revisions.get(previous);
-  const base = saved && saved.key === auth.key && saved.endpoint === auth.endpoint &&
+  const base = !forceFull && saved && saved.key === auth.key && saved.endpoint === auth.endpoint &&
     saved.account === auth.accountId && saved.device === auth.deviceId ? saved.cursor : 'v1';
   async function read(version) {
     const headers = {Authorization:'Bearer ' + auth.key};
@@ -211,22 +224,25 @@ async function requestSummary(fetch, auth, signal) {
     if (!response.ok) throw Error('http');
     if (Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('size');
     const raw = await response.text();
-    if (raw.length > MAX_BYTES || new TextEncoder().encode(raw).length > MAX_BYTES) throw Error('size');
+    if (raw.length > MAX_BYTES) throw Error('size');
+    const length = new TextEncoder().encode(raw).length;
+    if (length > MAX_BYTES) throw Error('size');
+    bytes += length;
     return raw;
   }
   const raw = await read(base);
   let packet;
   try { packet = JSON.parse(raw); } catch { throw Error('snapshot'); }
-  if (packet?.schema !== 'prism.sync.v1') return remoteSnapshot(raw,auth);
+  if (packet?.schema !== 'prism.sync.v1') return record(remoteSnapshot(raw,auth),'全量');
   try {
     const result = remoteSnapshot(restore(packet,base,previous),auth);
     revisions.set(result,{cursor:packet.cursor,key:auth.key,endpoint:auth.endpoint,
       account:auth.accountId,device:auth.deviceId});
-    return result;
+    return record(result,packet.reuse.length ? '增量' : '全量',packet.reuse);
   } catch (e) {
     if (e.message !== 'snapshot' || signal?.aborted) throw e;
     // One ordinary full read. No retries on authentication, clock or network failures.
-    return remoteSnapshot(await read(null),auth);
+    return record(remoteSnapshot(await read(null),auth),'回退全量');
   }
 }
 
@@ -306,4 +322,4 @@ function diagnosis(part, now) {
   return part.status === 'partial' ? '部分记录不可用。' : '';
 }
 
-module.exports = { retrySync, MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope, connectionHint };
+module.exports = { syncReceipt, retrySync, MAX_BYTES, snapshot, requestSummary, readPickedFile, landingTab, diagnosis, pair, revoke, syncDue, devices, revokeDevice, storageScope, connectionHint };

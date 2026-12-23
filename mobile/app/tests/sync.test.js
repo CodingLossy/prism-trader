@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {sample} = require('../desk');
-const {requestSummary} = require('../bridge');
+const {requestSummary,syncReceipt} = require('../bridge');
 const {advanceSession} = require('../todaySession');
 
 const auth = {key:'key',endpoint:'https://fixture.invalid/v1/summary'};
@@ -36,6 +36,10 @@ test('rebuild and validate only retained sections without extending expiry', asy
       cursor,['watch','research'],next);
   },session);
   assert.deepEqual(data,expected);
+  assert.equal(syncReceipt(data).kind,'增量');
+  assert.equal(syncReceipt(data).sections,'盯盘、研究同步');
+  assert.deepEqual(Object.keys(syncReceipt(data)).sort(),['bytes','kind','sections']);
+  assert.equal(syncReceipt(JSON.parse(JSON.stringify(data))),null);
   assert.notEqual(data.watch,session.snapshots[0].data.watch);
   assert.equal(session.snapshots[0].data.daily.status,'ok');
   assert.equal(advanceSession(session,data,2).snapshots.length,2);
@@ -53,6 +57,8 @@ test('version gaps, conflicts and disallowed sections fall back to one full read
       return new Response(JSON.stringify(source()));
     },session);
     assert.equal(calls,2);
+    assert.equal(syncReceipt(result).kind,'回退全量');
+    assert.ok(syncReceipt(result).bytes > Buffer.byteLength(JSON.stringify(source())));
     assert.deepEqual(result,source());
   }
 });
@@ -82,4 +88,30 @@ test('reconstructed UTF-8 payload is subject to the full snapshot size cap', asy
   await assert.rejects(requestSummary(async () => reply(changed,cursor,['watch'],next),session), /size/);
   assert.equal(session.snapshots.length,1);
   assert.equal(session.snapshots[0].data.daily.note,undefined);
+});
+
+test('explicit full refresh renegotiates versions and keeps the last validated snapshot on failure', async () => {
+  const session = await start();
+  const prior = session.snapshots[0].data;
+  const receipt = syncReceipt(prior);
+  const data = await requestSummary(async (_,options) => {
+    assert.equal(options.headers['X-Prism-Sync'],'v1');
+    return reply(source());
+  },session,undefined,true);
+  const raw = await reply(source()).text();
+  assert.deepEqual(syncReceipt(data),{kind:'全量',sections:'',bytes:Buffer.byteLength(raw)});
+  await assert.rejects(requestSummary(async () => new Response('',{status:503}),session,undefined,true));
+  assert.equal(syncReceipt(prior),receipt);
+  assert.equal(session.snapshots.length,1);
+});
+
+test('sync history exposes only timestamps and receipt, no account or payload data', async () => {
+  const {syncHistory} = require('../todaySession');
+  const session = await start();
+  const copy = syncHistory(session.snapshots);
+  assert.equal(copy.length,1);
+  assert.deepEqual(Object.keys(copy[0]).sort(),['generated','receipt','received']);
+  assert.equal(copy[0].receipt.kind,'全量');
+  assert.doesNotMatch(JSON.stringify(copy),/ORBIT|key|cursor|endpoint|fixture|account/);
+  assert.deepEqual(syncHistory([]),[]);
 });
