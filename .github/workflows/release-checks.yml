@@ -55,6 +55,23 @@ jobs:
           tests/test_paper_trading.py tests/test_portfolio_decision.py tests/test_portfolio_stress.py
       - run: uv build --out-dir dist/release-check
       - run: python scripts/check_release.py dist/release-check
+      - name: Install the built CLI wheel with locked runtime dependencies
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/cli-wheel
+        run: |
+          uv sync --frozen --no-dev --no-install-project
+          py="$UV_PROJECT_ENVIRONMENT/bin/python"
+          uv pip install --offline --python "$py" --no-deps dist/release-check/*.whl
+          uv pip check --python "$py"
+      - name: Start the installed CLI outside the source checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          unset PYTHONPATH
+          cli="$RUNNER_TEMP/cli-wheel/bin/prism-trader"
+          "$cli" --help > prism-help.txt
+          "$cli" daily --help > prism-daily-help.txt
+          grep -F -- 'daily-sync' prism-help.txt
+          grep -F -- '--replay' prism-daily-help.txt
       - run: npm audit --audit-level=moderate
         working-directory: mobile/app
       - name: Verify the journal backup and review contract
