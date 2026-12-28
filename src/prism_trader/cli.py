@@ -464,28 +464,61 @@ def cmd_radar(args: argparse.Namespace) -> int:
     return int(all(group["status"] == "unavailable" for group in report["markets"].values()))
 
 
+def _read_unique_json_mapping(path: Path):
+    def unique_pairs(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("输入文件含重复键名")
+        return dict(pairs)
+
+    return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_pairs)
+
+
 def cmd_portfolio_risk(args: argparse.Namespace) -> int:
     from prism_trader.research.portfolio import run
 
-    def unique_pairs(pairs):
-        if len(dict(pairs)) != len(pairs):
-            raise ValueError("输入文件含重复股票代码")
-        return dict(pairs)
-
-    def read_mapping(path):
-        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_pairs)
-
     if args.weights:
-        weights = read_mapping(args.weights)
+        weights = _read_unique_json_mapping(args.weights)
     else:
         symbols = load_pool(args.pool or "global_multi_asset", args.pools_file).symbols
         if not symbols or len(symbols) != len(set(symbols)):
             raise ValueError("股票池为空或含重复代码")
         weights = {symbol: 1/len(symbols) for symbol in symbols}
-    shocks = read_mapping(args.shocks) if args.shocks else None
+    shocks = _read_unique_json_mapping(args.shocks) if args.shocks else None
     if args.shocks and shocks is None:
         raise ValueError("情景输入不能为空")
     result = run(args.db, weights, args.end, args.window, shocks, daily=_daily(args))
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "ok" else 1
+
+
+def cmd_portfolio_stress(args: argparse.Namespace) -> int:
+    from prism_trader.research.portfolio import run_stress
+
+    if args.weights:
+        weights = _read_unique_json_mapping(args.weights)
+    else:
+        symbols = load_pool(args.pool or "global_multi_asset", args.pools_file).symbols
+        if not symbols or len(symbols) != len(set(symbols)):
+            raise ValueError("股票池为空或含重复代码")
+        weights = {symbol: 1/len(symbols) for symbol in symbols}
+    try:
+        windows = tuple(int(part.strip()) for part in args.windows.split(",") if part.strip())
+    except ValueError as exc:
+        raise ValueError("windows 必须为逗号分隔的正整数") from exc
+    episodes = json.loads(args.episodes.read_text(encoding="utf-8-sig")) if args.episodes else None
+    result = run_stress(args.db, weights, args.end, windows=windows, episodes=episodes, daily=_daily(args))
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "ok" else 1
+
+
+def cmd_portfolio_compare(args: argparse.Namespace) -> int:
+    from prism_trader.research.portfolio import run_compare
+
+    portfolios = _read_unique_json_mapping(args.portfolios)
+    shocks = _read_unique_json_mapping(args.shocks) if args.shocks else None
+    if args.shocks and shocks is None:
+        raise ValueError("情景输入不能为空")
+    result = run_compare(args.db, portfolios, args.end, window=args.window, shocks=shocks, daily=_daily(args))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
     return 0 if result["status"] == "ok" else 1
 
@@ -747,10 +780,59 @@ def cmd_analog(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "ok" else 1
 
 
+def cmd_analog_pool(args: argparse.Namespace) -> int:
+    from prism_trader.research.analog_pool import run
+
+    pool = load_pool(args.pool, args.pools_file)
+    weights = _read_unique_json_mapping(args.weights) if args.weights else None
+    result = run(
+        args.db,
+        args.symbol,
+        pool.symbols,
+        args.end,
+        weights=weights,
+        take=args.take,
+        stop=args.stop,
+        k=args.k,
+        n_sims=args.sims,
+        dd_limit=args.dd_limit,
+        daily=_daily(args),
+    )
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    return 0 if result["status"] == "ok" else 1
+
+
 def cmd_journal_review(args: argparse.Namespace) -> int:
     from prism_trader.research.journal_review import run
 
-    print(json.dumps(run(args.db, args.backup, args.details, daily=_daily(args)), ensure_ascii=False, allow_nan=False))
+    print(json.dumps(
+        run(args.db, args.backup, args.details, behavior=args.behavior, daily=_daily(args)),
+        ensure_ascii=False, allow_nan=False,
+    ))
+    return 0
+
+
+def cmd_dossier(args: argparse.Namespace) -> int:
+    from prism_trader.research.dossier import build_dossier, render_markdown
+
+    markets = ("US", "HK") if args.market == "ALL" else (args.market,)
+    data = build_dossier(
+        args.db,
+        args.pools_file,
+        args.ledger,
+        radar_pool=args.radar_pool,
+        portfolio_pool=args.portfolio_pool,
+        markets=markets,
+        end=args.end,
+        daily=_daily(args),
+    )
+    output = json.dumps(data, ensure_ascii=False, allow_nan=False) if args.json else render_markdown(data)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(output, encoding="utf-8")
+        print(f"已导出只读研究简报: {args.out}")
+    else:
+        print(output)
     return 0
 
 
@@ -1205,6 +1287,24 @@ def build_parser() -> argparse.ArgumentParser:
     daily_args(p)
     p.set_defaults(func=cmd_portfolio_risk)
 
+    p = sub.add_parser("portfolio-stress", help="只读历史极端窗口压力测试与自定义历史情景复盘")
+    inputs = p.add_mutually_exclusive_group()
+    inputs.add_argument("--pool", help="等权池，默认 global_multi_asset")
+    inputs.add_argument("--weights", type=Path, help="股票代码到权重的本地 JSON 文件")
+    p.add_argument("--windows", default="5,20,60", help="逗号分隔的滚动窗口交易日数，默认 5,20,60")
+    p.add_argument("--episodes", type=Path, help="自定义历史情景列表 JSON（name/start/end）")
+    p.add_argument("--end", type=_date)
+    daily_args(p)
+    p.set_defaults(func=cmd_portfolio_stress)
+
+    p = sub.add_parser("portfolio-compare", help="只读多组合风险对比、组合相关性与压力差额")
+    p.add_argument("--portfolios", type=Path, required=True, help="命名组合到权重映射的本地 JSON 文件")
+    p.add_argument("--shocks", type=Path, help="覆盖全部组合标的的压力冲击 JSON 文件")
+    p.add_argument("--window", type=int, default=252)
+    p.add_argument("--end", type=_date)
+    daily_args(p)
+    p.set_defaults(func=cmd_portfolio_compare)
+
     p = sub.add_parser("dashboard", help="启动 Prism Trader 本地网页看板")
     p.add_argument("--pool", default="default", help="股票池名字（见 config/pools.toml）")
     p.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
@@ -1257,11 +1357,36 @@ def build_parser() -> argparse.ArgumentParser:
     daily_args(p)
     p.set_defaults(func=cmd_analog)
 
+    p = sub.add_parser("analog-pool", help="只读多维特征跨股相似走势检索与区块自助情景模拟")
+    p.add_argument("symbol")
+    p.add_argument("--pool", default="default", help="同市场跨股检索池名称（见 config/pools.toml）")
+    p.add_argument("--weights", type=Path, help="可选自定义因子权重 JSON（shape/volatility/trend/drawdown/relative）")
+    p.add_argument("--end", type=_date, help="行情截止日 YYYY-MM-DD")
+    p.add_argument("--take", type=float, default=.05, help="上界幅度，0.05 表示 5%%")
+    p.add_argument("--stop", type=float, default=.05, help="下界幅度，0.05 表示 5%%")
+    p.add_argument("--k", type=int, default=15, help="选取的相似片段数量（默认 15）")
+    p.add_argument("--sims", type=int, default=1000, help="区块自助情景模拟次数（默认 1000）")
+    p.add_argument("--dd-limit", type=float, default=.10, help="情景模拟关注的最大回撤阈值（默认 0.10）")
+    daily_args(p)
+    p.set_defaults(func=cmd_analog_pool)
+
     p = sub.add_parser("journal-review", help="仅在本地核对手机日记与后续行情，不写回备份")
     p.add_argument("backup", type=Path, help="手机导出的 prism.journal.backup.v1 JSON 文件")
     p.add_argument("--details", action="store_true", help="额外显示股票代码、日期和各期行情")
+    p.add_argument("--behavior", action="store_true", help="附加自动复盘纪律、自评校准度与追涨/逆势行为分析")
     daily_args(p)
     p.set_defaults(func=cmd_journal_review)
+
+    p = sub.add_parser("dossier", help="只读导出综合研究简报（市场状态模型、组合压力测试与通过假设汇总）")
+    p.add_argument("--radar-pool", default="broad", help="市场雷达股票池名称（默认 broad）")
+    p.add_argument("--portfolio-pool", default="global_multi_asset", help="组合风险与压力测试股票池（默认 global_multi_asset）")
+    p.add_argument("--market", type=str.upper, choices=["US", "HK", "ALL"], default="ALL")
+    p.add_argument("--ledger", type=Path, default=Path("research/ledger.jsonl"))
+    p.add_argument("--end", type=_date)
+    p.add_argument("--json", action="store_true", help="输出 JSON 而非 Markdown")
+    p.add_argument("--out", type=Path, help="可选，将简报写入指定文件路径")
+    daily_args(p)
+    p.set_defaults(func=cmd_dossier)
 
     p = sub.add_parser("mcp", help="启动只读 MCP 服务器（stdio），供 AI 客户端查询；不能下单或改数据")
     p.set_defaults(func=cmd_mcp)

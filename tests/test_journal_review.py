@@ -112,3 +112,46 @@ def test_real_mobile_export_cli_and_flag(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["markets"]["US"]["windows"]["20"]["counts"] == {"gap": 1}
     assert path.read_bytes() == data and db.stat().st_mtime_ns == before
+
+
+def test_behavior_analysis_calibration_timing_and_privacy(tmp_path):
+    now = ms("2023-06-01")
+    dates = pd.bdate_range("2023-01-02", periods=90).date
+    # Stock rallies > 10% in first 25 days, then rises further
+    c_stock = np.linspace(100.0, 140.0, 90)
+    stock = pd.DataFrame(dict(open=c_stock, close=c_stock * 1.005, high=c_stock * 1.01, low=c_stock * 0.99), index=dates)
+    c_bench = np.full(90, 100.0)
+    bench = pd.DataFrame(dict(open=c_bench, close=c_bench, high=c_bench * 1.002, low=c_bench * 0.998), index=dates)
+    price_frames = {"ABC.US": stock, "DEF.US": stock.copy(), "SPY.US": bench}
+
+    # Entry 1: after 25 sessions (chasing >5% pre-return), reviewed "支持" (aligned since excess > 0)
+    t1 = ms(f"{dates[25].isoformat()} 10:00")
+    # Entry 2: after 50 sessions, reviewed "反驳" (misaligned since excess > 0)
+    t2 = ms(f"{dates[50].isoformat()} 10:00")
+    # Entry 3: after 55 sessions on DEF.US, unreviewed
+    t3 = ms(f"{dates[55].isoformat()} 10:00")
+
+    rows = read_backup(save(tmp_path, [
+        entry(symbol="ABC.US", at=t1, review=dict(at=now, outcome="支持", evidence="private1")),
+        entry(symbol="ABC.US", at=t2, review=dict(at=now, outcome="反驳", evidence="private2")),
+        entry(symbol="DEF.US", at=t3, review=None),
+    ]), now)
+
+    report = review(rows, price_frames, now, details=False, behavior=True)
+    # Privacy check: no symbols or free text leaked
+    dumped = json.dumps(report)
+    for forbidden in ("ABC.US", "DEF.US", "SECRET", "private1", "private2"):
+        assert forbidden not in dumped
+
+    beh = report["behavior"]
+    assert beh["review_discipline"]["settled20"] == 3
+    assert beh["review_discipline"]["reviewed_settled20"] == 2
+    assert beh["review_discipline"]["overdue20"] == 1
+    assert beh["review_discipline"]["completion_rate"] == pytest.approx(2 / 3)
+    assert beh["outcome_calibration"]["evaluated"] == 2
+    assert beh["outcome_calibration"]["aligned"] == 1
+    assert beh["outcome_calibration"]["alignment_rate"] == pytest.approx(0.5)
+    assert beh["entry_timing"]["chasing"]["count"] == 3
+    assert beh["concentration"]["unique_symbols"] == 2
+    assert beh["concentration"]["top1_share"] == pytest.approx(2 / 3)
+    assert beh["concentration"]["hhi"] == pytest.approx((2 / 3) ** 2 + (1 / 3) ** 2)

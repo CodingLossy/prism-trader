@@ -164,6 +164,92 @@ def replay(opens, closes, snapshots, benchmark, universe, *, cost_bps=10, loss_l
                 evidence=evidence(reviews))
 
 
+def evaluate_oos(
+    opens,
+    closes,
+    snapshots,
+    benchmark,
+    universe,
+    split_date,
+    *,
+    cost_bps=10,
+    double_cost_bps=20,
+    loss_limit=None,
+):
+    """Frozen-parameter out-of-sample comparison of dynamic vs static allocation."""
+    if not snapshots:
+        raise ValueError("缺少策略快照")
+    in_sample_keys = [d for d in sorted(snapshots) if d <= split_date]
+    oos_keys = [d for d in sorted(snapshots) if d > split_date]
+    if not in_sample_keys or not oos_keys:
+        raise ValueError("split_date 必须将快照划分为非空的样本内和样本外两部分")
+
+    oos_snaps = {d: snapshots[d] for d in oos_keys}
+    base_run = replay(
+        opens, closes, oos_snaps, benchmark, universe,
+        cost_bps=cost_bps, loss_limit=loss_limit,
+    )
+    double_run = replay(
+        opens, closes, oos_snaps, benchmark, universe,
+        cost_bps=double_cost_bps, loss_limit=loss_limit,
+    )
+
+    dyn = base_run["results"]["dynamic"]
+    sta = base_run["results"]["static"]
+    bmk = base_run["results"]["benchmark"]
+    dyn2 = double_run["results"]["dynamic"]
+    sta2 = double_run["results"]["static"]
+
+    # Missed rebound cost over settled 20-session reviews where static gained more than dynamic
+    missed = [
+        max(0.0, float(r["ungated"] - r["chosen"]))
+        for r in base_run["reviews"]
+        if r["horizon"] == 20 and r["ungated"] > 0
+    ]
+    missed_avg = float(fmean(missed)) if missed else 0.0
+    missed_max = float(max(missed)) if missed else 0.0
+
+    dd_improvement = float(dyn["drawdown"] - sta["drawdown"])
+    net_diff = float(dyn["net_return"] - sta["net_return"])
+    net_diff_2x = float(dyn2["net_return"] - sta2["net_return"])
+    dd_imp_2x = float(dyn2["drawdown"] - sta2["drawdown"])
+
+    if len(oos_keys) < 6:
+        verdict = "inconclusive"
+    elif dd_imp_2x >= 0.0 and net_diff_2x >= -0.05:
+        verdict = "pass"
+    else:
+        verdict = "fail"
+
+    return dict(
+        schema="prism.shadow.oos.v1",
+        split_date=split_date.isoformat(),
+        in_sample_decisions=len(in_sample_keys),
+        oos_decisions=len(oos_keys),
+        oos_start=base_run["start"],
+        oos_end=base_run["end"],
+        cost_bps=cost_bps,
+        double_cost_bps=double_cost_bps,
+        oos_results=dict(dynamic=dyn, static=sta, benchmark=bmk),
+        dynamic_vs_static=dict(
+            net_return_diff=net_diff,
+            drawdown_improvement=dd_improvement,
+            turnover_diff=float(dyn["turnover"] - sta["turnover"]),
+            cost_diff=float(dyn["costs"] - sta["costs"]),
+            missed_rebound_20d_mean=missed_avg,
+            missed_rebound_20d_max=missed_max,
+            missed_rebound_samples=len(missed),
+        ),
+        double_cost_sensitivity=dict(
+            net_return_diff=net_diff_2x,
+            drawdown_improvement=dd_imp_2x,
+            dynamic_net_return=float(dyn2["net_return"]),
+            static_net_return=float(sta2["net_return"]),
+        ),
+        verdict=verdict,
+    )
+
+
 def demo(*, cost_bps=10):
     from prism_trader.data.demo_source import demo_daily_bars
 

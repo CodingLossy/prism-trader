@@ -75,8 +75,34 @@ def test_all_tools_are_read_only_and_none_can_trade(project):
         "overview", "get_bars", "data_quality", "hypotheses", "hypothesis_detail",
         "current_signals", "paper_status", "daily_report", "recent_backtests", "run_backtest", "agent_review",
         "macro_indicators", "watch_snapshot", "watch_review", "event_insights", "research_brief", "event_study",
+        "portfolio_stress", "portfolio_compare", "analog_pool",
     }
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
+
+
+def test_new_research_mcp_tools_are_read_only(project):
+    from prism_trader.mcp_server import build_server
+
+    db = project / "data" / "market.duckdb"
+    before = _digest(db)
+    server = build_server(project)
+
+    stress_res = _call(
+        server,
+        "portfolio_stress",
+        {"weights": {"SPY.US": 0.6, "QQQ.US": 0.4}, "windows": [5, 20], "source": "demo"},
+    )
+    assert stress_res["schema"] == "prism.portfolio.stress.v1"
+    assert stress_res["status"] == "ok"
+
+    cmp_res = _call(
+        server,
+        "portfolio_compare",
+        {"portfolios": {"a": {"SPY.US": 0.8, "QQQ.US": 0.2}, "b": {"SPY.US": 0.2, "QQQ.US": 0.8}}, "window": 60, "source": "demo"},
+    )
+    assert cmp_res["schema"] == "prism.portfolio.compare.v1"
+    assert cmp_res["status"] == "ok"
+    assert _digest(db) == before
 
 
 def test_research_brief_filters_private_and_expired_data(tmp_path):
@@ -187,7 +213,7 @@ def test_stdio_session_end_to_end(project):
 
     tools, res, bt, err = asyncio.run(run())
     assert err.is_error and "库里没有 NOPE.US" in err.content[0].text
-    assert len(tools.tools) == 17
+    assert len(tools.tools) == 20
     assert any(t.name == "event_insights" and t.annotations.read_only_hint for t in tools.tools)
     assert not res.is_error and "P001" in res.content[0].text
     assert not bt.is_error and "探索性回测" in bt.content[0].text

@@ -76,7 +76,33 @@ def window(stock, base):
                 low_from_open=float(stock[:, 2].min()/entry-1))
 
 
-def review(rows, frames, now_ms, details=False):
+def _pre_return(prices_arr, start, lookback=20):
+    if start < lookback:
+        return None
+    window_bars = prices_arr[start - lookback:start]
+    if not np.isfinite(window_bars).all() or (window_bars <= 0).any():
+        return None
+    first_close = float(window_bars[0, 3])
+    last_close = float(window_bars[-1, 3])
+    if first_close <= 0:
+        return None
+    return last_close / first_close - 1.0
+
+
+def _bucket_stats(bucket_map, labels):
+    out = {}
+    for label in labels:
+        items = bucket_map[label]
+        nonoverlap_vals = [val for val, inc in items if inc]
+        out[label] = dict(
+            count=len(items),
+            nonoverlapping=len(nonoverlap_vals),
+            median_excess20=float(median(nonoverlap_vals)) if len(nonoverlap_vals) >= 5 else None,
+        )
+    return out
+
+
+def review(rows, frames, now_ms, details=False, behavior=False):
     outcomes = Counter(row[3] for row in rows)
     result = dict(schema="prism.journal.review.v1", total=len(rows), unit="decimal",
                   reviewed=len(rows)-outcomes[None], unreviewed=outcomes[None],
@@ -84,6 +110,15 @@ def review(rows, frames, now_ms, details=False):
                   due20=[], data_mode="latest_revisions")
     if details:
         result["entries"] = []
+
+    settled20 = 0
+    reviewed_settled20 = 0
+    cal_eval = 0
+    cal_aligned = 0
+    by_outcome = {name: [] for name in OUTCOMES}
+    timing_buckets = {name: [] for name in ("chasing", "neutral", "contrarian", "unknown")}
+    regime_buckets = {name: [] for name in ("up", "down", "unknown")}
+
     for market, ref in BENCHMARK.items():
         group = [row for row in rows if row[2].endswith("." + market)]
         if not group:
@@ -118,8 +153,34 @@ def review(rows, frames, now_ms, details=False):
                     if include:
                         reserved[symbol, n] = end
                         excess[n].append(info["excess"])
-                    if n == 20 and outcome is None:
-                        result["due20"].append(number)
+                    if n == 20:
+                        settled20 += 1
+                        if outcome is None:
+                            result["due20"].append(number)
+                        else:
+                            reviewed_settled20 += 1
+                            by_outcome[outcome].append((info["excess"], include))
+                            if outcome in ("支持", "反驳"):
+                                cal_eval += 1
+                                if (outcome == "支持" and info["excess"] > 0) or (outcome == "反驳" and info["excess"] < 0):
+                                    cal_aligned += 1
+                        if behavior:
+                            pre_stock = _pre_return(prices[symbol], start)
+                            if pre_stock is None:
+                                timing_buckets["unknown"].append((info["excess"], include))
+                            elif pre_stock > 0.05:
+                                timing_buckets["chasing"].append((info["excess"], include))
+                            elif pre_stock < -0.05:
+                                timing_buckets["contrarian"].append((info["excess"], include))
+                            else:
+                                timing_buckets["neutral"].append((info["excess"], include))
+                            pre_bench = _pre_return(prices[ref], start)
+                            if pre_bench is None:
+                                regime_buckets["unknown"].append((info["excess"], include))
+                            elif pre_bench > 0:
+                                regime_buckets["up"].append((info["excess"], include))
+                            else:
+                                regime_buckets["down"].append((info["excess"], include))
                 item["windows"][str(n)] = info
             if details:
                 result["entries"].append(item)
@@ -131,15 +192,46 @@ def review(rows, frames, now_ms, details=False):
         result["markets"][market] = dict(benchmark=ref, windows=periods,
                                          last_session=dates[-1].isoformat() if dates else None)
     result["due20"].sort()
+
+    if behavior:
+        sym_counts = Counter(row[2] for row in rows)
+        total_rows = len(rows)
+        if total_rows:
+            top_counts = sorted(sym_counts.values(), reverse=True)
+            concentration = dict(
+                unique_symbols=len(sym_counts),
+                top1_share=float(top_counts[0] / total_rows),
+                top3_share=float(sum(top_counts[:3]) / total_rows),
+                hhi=float(sum((c / total_rows) ** 2 for c in top_counts)),
+            )
+        else:
+            concentration = dict(unique_symbols=0, top1_share=None, top3_share=None, hhi=None)
+        result["behavior"] = dict(
+            review_discipline=dict(
+                settled20=settled20,
+                reviewed_settled20=reviewed_settled20,
+                overdue20=len(result["due20"]),
+                completion_rate=float(reviewed_settled20 / settled20) if settled20 else None,
+            ),
+            outcome_calibration=dict(
+                evaluated=cal_eval,
+                aligned=cal_aligned,
+                alignment_rate=float(cal_aligned / cal_eval) if cal_eval else None,
+                by_outcome=_bucket_stats(by_outcome, OUTCOMES),
+            ),
+            entry_timing=_bucket_stats(timing_buckets, ("chasing", "neutral", "contrarian", "unknown")),
+            market_regime=_bucket_stats(regime_buckets, ("up", "down", "unknown")),
+            concentration=concentration,
+        )
     return result
 
 
-def run(db, backup, details=False, *, daily=DailySource()):
+def run(db, backup, details=False, behavior=False, *, daily=DailySource()):
     now = pd.Timestamp.now(tz="UTC")
     now_ms = now.value // 1_000_000
     rows = read_backup(backup, now_ms)
     if not rows:
-        return dict(review([], {}, now_ms, details), daily=daily.describe())
+        return dict(review([], {}, now_ms, details, behavior=behavior), daily=daily.describe())
     if not daily.available(db):
         raise ValueError("本地行情库不存在")
     symbols = {row[2] for row in rows}
@@ -149,4 +241,4 @@ def run(db, backup, details=False, *, daily=DailySource()):
         frame.index = pd.Index(frame.index.tz_convert(split_symbol(symbol)[1].tz).date)
         marked = pd.to_datetime(flags.loc[flags.symbol == symbol, "trade_date"]).dt.date
         frame.loc[frame.index.isin(marked), :] = math.nan
-    return dict(review(rows, frames, now_ms, details), daily=info)
+    return dict(review(rows, frames, now_ms, details, behavior=behavior), daily=info)

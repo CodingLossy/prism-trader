@@ -38,7 +38,7 @@ def _targets(closes, i, window):
     return weights
 
 
-def _simulate(dates, opens, closes, signals, end, window, bps, *, targets=_targets):
+def _simulate(dates, opens, closes, signals, end, window, bps, *, targets=_targets, whole_shares=False):
     shares = np.zeros(len(SYMBOLS))
     cash = CAPITAL
     equity = [cash]
@@ -57,6 +57,11 @@ def _simulate(dates, opens, closes, signals, end, window, bps, *, targets=_targe
                 weights = targets(closes, i, window)
             value = cash + shares @ opens[j]
             target = weights * value
+            if whole_shares:
+                new_shares = np.floor(target / opens[j])
+                target = new_shares * opens[j]
+            else:
+                new_shares = target / opens[j]
             trade = target - shares * opens[j]
             gross = np.abs(trade).sum()
             turnover += gross / value
@@ -65,7 +70,7 @@ def _simulate(dates, opens, closes, signals, end, window, bps, *, targets=_targe
             cash = value - target.sum() - charge
             if cash < 0:
                 raise ArithmeticError("资金不足")
-            shares = target / opens[j]
+            shares = new_shares
             orders.append(dict(signal=str(dates[i].date()), execution=str(dates[j].date()),
                                targets={SYMBOLS[k]: float(weights[k]) for k in np.flatnonzero(weights)},
                                cash=float(cash), cost=float(charge)))
@@ -122,6 +127,77 @@ def _compare_models(dates, opens, closes, signals, models, targets, primary, *, 
                                   for k in range(252, len(v), 21)]
     return dict(status="仅供研究，未通过样本外验证", primary=primary, currency="USD",
                 start=str(dates[signals[0]+1].date()), end=str(dates[-1].date()), runs=runs)
+
+
+def walk_forward_oos(bars, *, whole_shares=True, train_sessions=252, test_sessions=63, bps=10):
+    """Rolling out-of-sample evaluation: select best lookback on train window, evaluate on next OOS block."""
+    if train_sessions < 126 or test_sessions < 21:
+        raise ValueError("训练期需不少于 126 个交易日，留出期需不少于 21 个交易日")
+    dates, opens, closes = _prices(bars)
+    changes = np.flatnonzero(dates[1:].month != dates[:-1].month) + 1
+    signals = [int(i) for i in changes if i >= max(LOOKBACKS) and i + 1 < len(dates)]
+    if not signals:
+        return dict(schema="prism.sector_lab.oos.v1", status="insufficient", folds=[])
+
+    start_pos = signals[0] + train_sessions
+    folds = []
+    pos = start_pos
+    while pos + test_sessions < len(dates):
+        train_start = pos - train_sessions
+        train_sigs = [s for s in signals if train_start <= s < pos - 1]
+        test_sigs = [s for s in signals if pos <= s < pos + test_sessions - 1]
+        if not train_sigs or not test_sigs:
+            pos += test_sessions
+            continue
+        best_lb = None
+        best_ret = None
+        for lb in LOOKBACKS:
+            curve, _ = _simulate(dates, opens, closes, train_sigs, pos, lb, bps, whole_shares=whole_shares)
+            ret = float(curve[-1] / CAPITAL - 1.0)
+            if best_ret is None or ret > best_ret:
+                best_ret = ret
+                best_lb = lb
+        test_end = min(len(dates), pos + test_sessions)
+        sel_curve, sel_info = _simulate(dates, opens, closes, test_sigs, test_end, best_lb, bps, whole_shares=whole_shares)
+        spy_curve, _ = _simulate(dates, opens, closes, test_sigs, test_end, "SPY", bps, whole_shares=whole_shares)
+        eq_curve, _ = _simulate(dates, opens, closes, test_sigs, test_end, "equal", bps, whole_shares=whole_shares)
+        sel_ret = float(sel_curve[-1] / CAPITAL - 1.0)
+        spy_ret = float(spy_curve[-1] / CAPITAL - 1.0)
+        eq_ret = float(eq_curve[-1] / CAPITAL - 1.0)
+        folds.append(dict(
+            train_end=str(dates[pos - 1].date()),
+            test_start=str(dates[test_sigs[0] + 1].date()),
+            test_end=str(dates[test_end - 1].date()),
+            selected_lookback=int(best_lb),
+            train_net_return=float(best_ret),
+            oos_net_return=sel_ret,
+            spy_net_return=spy_ret,
+            equal_net_return=eq_ret,
+            excess_spy=sel_ret - spy_ret,
+            excess_equal=sel_ret - eq_ret,
+            turnover=float(sel_info["turnover"]),
+        ))
+        pos += test_sessions
+
+    if not folds:
+        return dict(schema="prism.sector_lab.oos.v1", status="insufficient", folds=[])
+    comp_oos = float(np.prod([1.0 + f["oos_net_return"] for f in folds]) - 1.0)
+    comp_spy = float(np.prod([1.0 + f["spy_net_return"] for f in folds]) - 1.0)
+    comp_eq = float(np.prod([1.0 + f["equal_net_return"] for f in folds]) - 1.0)
+    return dict(
+        schema="prism.sector_lab.oos.v1",
+        status="ok",
+        whole_shares=bool(whole_shares),
+        cost_bps=bps,
+        folds_count=len(folds),
+        compounded_oos_return=comp_oos,
+        compounded_spy_return=comp_spy,
+        compounded_equal_return=comp_eq,
+        compounded_excess_spy=comp_oos - comp_spy,
+        compounded_excess_equal=comp_oos - comp_eq,
+        win_rate_vs_spy=float(np.mean([f["excess_spy"] > 0 for f in folds])),
+        folds=folds,
+    )
 
 
 if __name__ == "__main__":

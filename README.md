@@ -78,7 +78,7 @@ npm run web
 
 ## 查看组合风险
 
-运行 `uv run prism-trader portfolio-risk` 查看默认八资产等权组合的风险贡献、相关性与尾部损失。也可传入本地权重和假设冲击，详见[使用说明与验证](research/portfolio_risk_validation.md)。
+运行 `uv run prism-trader portfolio-risk` 查看默认八资产等权组合的风险贡献、相关性与尾部损失。也可传入本地权重和假设冲击，详见[使用说明与验证](research/portfolio_risk_validation.md)。进阶只读对比与历史压力测试可使用 `uv run prism-trader portfolio-compare --portfolios portfolios.json` 与 `uv run prism-trader portfolio-stress`，跨股多维走势匹配与情景模拟可使用 `uv run prism-trader analog-pool AAPL.US`，一键导出本地只读综合研报可使用 `uv run prism-trader dossier --out results/dossier.md`。
 
 ## 事件影响研究
 
@@ -95,7 +95,7 @@ npm run web
 美股和港股的量化研究系统。底座是 [NautilusTrader](https://nautilustrader.io)（Rust 核心的事件驱动交易引擎），
 数据来自[长桥 OpenAPI](https://open.longbridge.com)，研究纪律参考了 [PrismQuant](https://github.com/Alan-su712/PrismQuant) 的思路。
 
-> 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（17 个工具）、个股短线盯盘与真实持仓/事件复盘，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
+> 当前已完成第四阶段及扩展能力：**数据层与 Yahoo/腾讯交叉核对、FRED 官方宏观通道、假设登记与样本外检验、只读本地看板、多假设独立模拟盘与硬风控/全局熔断开关、只读 MCP 服务器（20 个工具）、个股短线盯盘与真实持仓/事件复盘、多组合风险对比与历史压力测试、多维跨股相似走势与情景模拟、自动复盘行为分析，以及 Muse 轻量部署套件**。还没有实盘自动下单功能。
 
 ## 进阶文档导航
 
@@ -278,6 +278,8 @@ uv run prism-trader mcp
 | `event_insights` | 从本地归档读取事件、来源证据和历史反应，配合 `explain_events` 提示词使用 |
 | `event_study` | 统计首次发现后 1、5、20 日异常收益。指定 form 时只做 SEC 历史重建。 |
 | `watch_snapshot` / `watch_review` | 个股短线盯盘最新快照（含真实持仓估值与多源新闻）及事件账本事后收益复盘（只读） |
+| `portfolio_stress` / `portfolio_compare` | 历史极端窗口压力测试（滚动 5/20/60 日最差亏损与回本天数）及多组合风险对比与相关性（只读） |
+| `analog_pool` | 多维特征跨股相似走势检索与确定性区块自助情景模拟（只读） |
 
 **接入 AI 客户端**：先在 PowerShell 里运行 `where.exe uv` 找到 uv 的完整路径，然后在客户端的 MCP 配置文件里加入
 （路径换成你自己的，反斜杠要写两个）：
@@ -323,6 +325,12 @@ src/prism_trader/
     strategies/ma_cross.py             示例策略：双均线（快线取 1 即为趋势过滤）
   research/
     hypothesis.py                      假设登记、训练、检验、台账
+    analog.py / analog_pool.py         单股与多维跨股相似走势匹配、区块自助情景模拟
+    portfolio.py                       单组合风险归因、多组合对比与历史压力测试
+    radar.py                           市场趋势、广度、两状态 HMM 与综合市场状态模型
+    event_study.py                     事件与财报异常收益研究及结构化影响摘要
+    journal_review.py                  手机决策日记本地复盘与行为偏差分析
+    dossier.py                         只读综合研究简报（Markdown / JSON）导出
   dashboard/
     server.py                          看板 HTTP 服务（标准库，只读）
     analytics.py                       看板数据组装
@@ -355,9 +363,10 @@ results/                               回测输出和运行记录（不提交�
 - [x] 第二阶段：假设登记、训练段选参、检验段一次性判定、台账
 - [x] 本地网页看板：信号、检验表现、台账、行情、数据质量
 - [x] 第三阶段：接长桥模拟盘，风控和全局熔断开关（本地多假设隔离模拟盘闭环 + 长桥模拟盘硬锁适配器）
-- [x] 第四阶段：只读 MCP 服务器（17 个只读工具），让 AI 查数据、宏观、盯盘和回测，但不能下单
+- [x] 第四阶段：只读 MCP 服务器（20 个只读工具），让 AI 查数据、宏观、盯盘、组合压力与回测，但不能下单
 - [x] 宏观与多资产扩展：接入美联储 FRED 官方宏观通道（强制 T+1 滞后），完成美股跨资产（`H010`）与港股低波防守（`H013`）样本外检验并接入独立模拟账本
 - [x] 短线盯盘与轻量部署：`config/watch.toml` 个股计划与真实持仓浮盈亏跟踪、多源新闻与港交所/美股公告汇总、事件账本事后复盘（接入 `daily` 与看板）及 `muse/` 零重依赖套件
+- [x] 本地进阶研究引擎收官：多组合风险对比与历史压力测试（`portfolio-compare` / `portfolio-stress`）、多维特征跨股走势匹配与区块自助情景模拟（`analog-pool`）、自动复盘行为偏差分析（`journal-review --behavior`）、综合市场状态模型（`radar --validate`）、冻结参数样本外评估（`paper.shadow.evaluate_oos`）、板块整股滚动样本外验证（`backtest.sector_lab.walk_forward_oos`）、财报事件影响结构化摘要（`research.event_study.summarize_earnings_impact`）及只读综合研报导出（`dossier`）
 
 ## 免责声明
 

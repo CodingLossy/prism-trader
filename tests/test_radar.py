@@ -104,3 +104,20 @@ def test_cli_separates_markets_respects_cutoff_and_flags(tmp_path, capsys):
     args.end = None
     assert args.func(args) == 1
     assert db.stat().st_mtime_ns == before
+
+
+def test_regime_model_classification_and_validate_output():
+    frame = panel(530)
+    res = radar.analyze(frame, "US", validate=True)
+    assert "regime_model" in res
+    rm = res["regime_model"]
+    assert rm["label"] in ("bull_calm", "bull_volatile", "transition")
+    assert rm["trend_state"] == "bull"
+
+    # Bear volatile check via direct classifier
+    bear_v = radar.classify_regime("down", {"status": "ok", "advancing20": 0.2}, -0.15, 0.85, {"high_probability": 0.8})
+    assert bear_v["label"] == "bear_volatile"
+    assert bear_v["persistence_20d"] is not None and 0.5 < bear_v["persistence_20d"] < 1.0
+
+    insuff = radar.classify_regime(None, {"status": "insufficient"}, None, None, None)
+    assert insuff["label"] == "insufficient"

@@ -463,6 +463,64 @@ def build_server(root: Path | None = None) -> MCPServer:
             raise ToolError(out["error"])
         return out
 
+    @server.tool(annotations=READ_ONLY)
+    def portfolio_stress(
+        weights: dict[str, float],
+        windows: list[int] | None = None,
+        end: str | None = None,
+        source: str = "derived",
+    ) -> dict[str, Any]:
+        """只读历史极端窗口压力测试：输出滚动 5/20/60 日最差累计亏损、最大回撤、逐资产损失贡献与回本交易日数。"""
+        from prism_trader.data.daily import DailySource
+        from prism_trader.research.portfolio import run_stress
+
+        try:
+            end_d = date.fromisoformat(end) if end else None
+            win_tuple = tuple(windows) if windows is not None else (5, 20, 60)
+            return _plain(run_stress(db_path, weights, end=end_d, windows=win_tuple, daily=DailySource(source=source)))
+        except (ValueError, FileNotFoundError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @server.tool(annotations=READ_ONLY)
+    def portfolio_compare(
+        portfolios: dict[str, dict[str, float]],
+        window: int = 252,
+        end: str | None = None,
+        source: str = "derived",
+    ) -> dict[str, Any]:
+        """只读多组合风险对比：对齐共同有效交易日，输出各组合波动率、VaR/CVaR、组合相关性与相对基准差额。"""
+        from prism_trader.data.daily import DailySource
+        from prism_trader.research.portfolio import run_compare
+
+        try:
+            end_d = date.fromisoformat(end) if end else None
+            return _plain(run_compare(db_path, portfolios, end=end_d, window=window, daily=DailySource(source=source)))
+        except (ValueError, FileNotFoundError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @server.tool(annotations=READ_ONLY)
+    def analog_pool(
+        symbol: str,
+        pool: str = "default",
+        weights: dict[str, float] | None = None,
+        k: int = 15,
+        sims: int = 500,
+        end: str | None = None,
+        source: str = "derived",
+    ) -> dict[str, Any]:
+        """只读多维特征跨股相似走势检索与区块自助情景模拟（严格防未来函数，不构成投资建议）。"""
+        from prism_trader.data.daily import DailySource
+        from prism_trader.research.analog_pool import run as run_analog_pool
+
+        try:
+            syms = pool_symbols(pool)
+            end_d = date.fromisoformat(end) if end else None
+            return _plain(run_analog_pool(
+                db_path, symbol, syms, end=end_d, weights=weights, k=k, n_sims=sims, daily=DailySource(source=source),
+            ))
+        except (ValueError, FileNotFoundError) as exc:
+            raise ToolError(str(exc)) from exc
+
     return server
 
 

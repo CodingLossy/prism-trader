@@ -82,6 +82,12 @@ Start-ScheduledTask -TaskName prism-trader-daily
 | `report [--json]` | 只读一键总览：FRED 宏观、通过策略信号与独立模拟账本、短线真实持仓与事件复盘 |
 | `watch [--once / --loop --notify]` | 个股短线盘中盯盘：长桥实时报价与资金流、多源新闻/公告、触价提醒与事件账本落盘 |
 | `python -m prism_trader.watch plan-set / plan-rm / review` | 零重依赖短线 CLI（供本地或 `muse/` 空间安全修改计划、同步真实持仓成本与复盘事件胜率） |
+| `portfolio-stress [--pool / --weights --windows --episodes]` | 只读历史极端窗口压力测试（滚动 5/20/60 日最差亏损、逐资产贡献、回本天数与自定义历史情景） |
+| `portfolio-compare --portfolios 文件 [--shocks 文件]` | 只读多组合风险对比（对齐共同交易日、波动率与 VaR/CVaR 差额、组合间相关性矩阵） |
+| `analog-pool 代码 [--pool 池名 --weights 文件 --sims N]` | 只读多维特征跨股相似走势检索与确定性区块自助情景模拟（严格防未来函数） |
+| `journal-review 备份文件 [--details --behavior]` | 本地核对手机日记与后续行情；加 `--behavior` 附加复盘纪律、自评校准度与追涨/逆势行为分析 |
+| `radar [--market US/HK/ALL --validate]` | 只读市场趋势、广度与波动雷达；加 `--validate` 附加综合市场状态模型与 20 日状态持续概率 |
+| `dossier [--radar-pool --portfolio-pool --out 文件 --json]` | 只读导出综合研究简报（汇总市场状态模型、组合压力测试与通过样本外检验的假设台账） |
 
 股票池在 `config/pools.toml` 里定义，可以自己加。
 

@@ -186,3 +186,44 @@ def run(db, symbol, form=None, *, mapping=None, daily=DailySource()):
     available = any(w["status"] == "available" for g in groups.values() for w in g["windows"].values())
     return dict(report, status="available" if available else "insufficient",
                 last_session=str(dates[-1].date()), groups=groups)
+
+
+def summarize_earnings_impact(report: dict) -> dict:
+    """Build a structured, injection-safe summary of post-event CAR statistics without inferring text."""
+    if not isinstance(report, dict) or report.get("schema") != "prism.event-study.v1":
+        raise ValueError("需要 prism.event-study.v1 格式的事件研究报告")
+    highlights = []
+    for topic_name, group in sorted(report.get("groups", {}).items()):
+        windows_summary = {}
+        for horizon in ("1", "5", "20"):
+            w = group.get("windows", {}).get(horizon)
+            if not isinstance(w, dict):
+                continue
+            if w.get("status") != "available":
+                windows_summary[horizon] = dict(status="insufficient", n=w.get("n", 0))
+            else:
+                ci = w.get("mean_car95")
+                direction = "positive" if w["mean_car"] > 0 else "negative" if w["mean_car"] < 0 else "flat"
+                significant = bool(ci is not None and (ci[0] > 0 or ci[1] < 0))
+                windows_summary[horizon] = dict(
+                    status="available",
+                    n=w["n"],
+                    mean_car=w["mean_car"],
+                    median_car=w["median_car"],
+                    positive_fraction=w["positive_fraction"],
+                    direction=direction,
+                    ci95_excludes_zero=significant,
+                )
+        highlights.append(dict(topic=topic_name, windows=windows_summary))
+    return dict(
+        schema="prism.event-impact.v1",
+        symbol=report.get("symbol"),
+        benchmark=report.get("benchmark"),
+        source=report.get("source"),
+        form=report.get("form"),
+        status=report.get("status"),
+        eligible_events=report.get("eligible_events", 0),
+        excluded=report.get("excluded", {}),
+        highlights=highlights,
+        boundary_note=GUIDE,
+    )

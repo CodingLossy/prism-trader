@@ -110,6 +110,49 @@ def breadth(frame):
                 above_ma20=float((last > columns.tail(20).mean()).mean()))
 
 
+def classify_regime(trend, breadth_info, drawdown60, vol_percentile, hmm_model=None):
+    """Combine trend, breadth, drawdown, and optional 2-state HMM into a discrete market regime."""
+    if trend is None:
+        return dict(label="insufficient", trend_state="unknown", volatility_state="unknown",
+                    persistence_20d=None)
+    breadth_ok = isinstance(breadth_info, dict) and breadth_info.get("status") == "ok"
+    adv = breadth_info.get("advancing20") if breadth_ok else None
+
+    if trend == "up" and (adv is None or adv >= 0.5) and (drawdown60 is None or drawdown60 > -0.10):
+        trend_state = "bull"
+    elif trend == "down" or (drawdown60 is not None and drawdown60 <= -0.10):
+        trend_state = "bear"
+    else:
+        trend_state = "neutral"
+
+    persistence = None
+    if isinstance(hmm_model, dict) and hmm_model.get("high_probability") is not None:
+        p_high = float(hmm_model["high_probability"])
+        vol_state = "high" if p_high >= 0.5 else "low"
+        future_high = 0.5 + (p_high - 0.5) * (2 * STAY - 1) ** np.arange(1, HORIZON + 1)
+        persistence = float(future_high.mean() if vol_state == "high" else (1.0 - future_high).mean())
+    elif vol_percentile is not None:
+        vol_state = "high" if vol_percentile >= 0.7 else "low"
+    else:
+        vol_state = "unknown"
+
+    if vol_state == "unknown":
+        label = "transition"
+    elif trend_state == "bull":
+        label = "bull_volatile" if vol_state == "high" else "bull_calm"
+    elif trend_state == "bear":
+        label = "bear_volatile" if vol_state == "high" else "bear_calm"
+    else:
+        label = "transition"
+
+    return dict(
+        label=label,
+        trend_state=trend_state,
+        volatility_state=vol_state,
+        persistence_20d=persistence,
+    )
+
+
 def analyze(prices, market, validate=False):
     benchmark = BENCHMARKS[market]
     if prices.empty or not prices.index.is_unique or not prices.index.is_monotonic_increasing:
@@ -142,6 +185,11 @@ def analyze(prices, market, validate=False):
         result["volatility_percentile"] = float(((past < current) & ~tied).mean() + .5*tied.mean())
     complete = (result["breadth"]["status"] == "ok" and result["trend"] is not None
                 and result["volatility_percentile"] is not None)
+    if validate:
+        result["regime_model"] = classify_regime(
+            result["trend"], result["breadth"], result["drawdown60"],
+            result["volatility_percentile"], result.get("experimental_hmm"),
+        )
     return dict(result, status="ok" if complete else "partial")
 
 
